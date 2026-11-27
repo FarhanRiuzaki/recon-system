@@ -23,11 +23,11 @@ const columns = () => ({
   replacedRows: integer("replaced_rows"),
   previousId: uuid("previous_id"),
   errorMessage: text("error_message"),
-  startedAt: timestamp("started_at", { withTimezone: true }).notNull(),
+  startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
   finishedAt: timestamp("finished_at", { withTimezone: true }),
   downloadedAt: timestamp("downloaded_at", { withTimezone: true }),
-  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
-  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 });
 
 function build(schema: string, name: string) {
