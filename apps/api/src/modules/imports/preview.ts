@@ -1,6 +1,7 @@
-// Preview (spec §4.2): one MIS date read through the host connection as a run reads it, nothing written. The rows,
-// their count and hash (as a run would record), the first PREVIEW_ROWS mapped with their problems, and the rows the
-// code rules keep out. Within the interactive deadline; 60 a minute per user; one log line.
+// Preview (spec §4.2): one MIS date of one query card read through the host connection as a run reads it, nothing
+// written. The card's rows, their count and hash (the one a run records when the feed has one card), the first
+// PREVIEW_ROWS mapped through the card's mapping with their problems, and the rows the code rules keep out. Within the
+// interactive deadline; 60 a minute per user; one log line.
 import type { ImportFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
 import { PREVIEW_COUNT_CAP, PREVIEW_ROWS } from "@starterkit/shared/imports";
 import { ApiError, tooManyAttempts } from "../../kernel/errors";
@@ -17,20 +18,24 @@ import { readDate } from "./source";
 const PREVIEW_SECONDS = 9;
 const previews = new RateLimiter("import-preview", 60, 60_000);
 
-export async function preview(ctx: Ctx, spec: ImportFeedSpec, date: string): Promise<ImportPreviewDto> {
+/** `queryId`: the card to read; the first one when left out. */
+export async function preview(ctx: Ctx, spec: ImportFeedSpec, date: string, queryId?: string): Promise<ImportPreviewDto> {
   const wait = await previews.hit(ctx.user.id);
   if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
-  if (!spec.query || !spec.readinessQuery) throw new ApiError("bad_request", "Write the query and the readiness query to preview a date.");
+  if (!spec.queries?.length || !spec.readinessQuery) throw new ApiError("bad_request", "Write the query and the readiness query to preview a date.");
+  const card = queryId === undefined ? spec.queries[0]! : spec.queries.find((q) => q.id === queryId);
+  if (!card) throw new ApiError("bad_request", `The feed has no query ${queryId}. Save the query first, or preview another one.`);
   const cred = await hostCredential();
   let result = "error";
   try {
-    const read = await within(connectorOf(cred.options, cred.password), PREVIEW_SECONDS, (c) => readDate(c, spec, date, PREVIEW_COUNT_CAP));
-    if (!read.ready) {
+    const dated = await within(connectorOf(cred.options, cred.password), PREVIEW_SECONDS, (c) => readDate(c, spec.readinessQuery!, [card], date, PREVIEW_COUNT_CAP));
+    if (!dated.ready) {
       result = "not_ready";
       return { ready: false, columns: [], rows: [], total: 0, capped: false, hash: null, mapped: [], unmapped: [] };
     }
     result = "ok";
-    const compiled = spec.mapping?.length ? compileAll(spec.mapping) : null;
+    const read = dated.cards[0]!;
+    const compiled = card.mapping?.length ? compileAll(card.mapping) : null;
     if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
     const unmapped = new Map<string, number>();
     const mapped: ImportPreviewDto["mapped"] = [];
@@ -53,6 +58,6 @@ export async function preview(ctx: Ctx, spec: ImportFeedSpec, date: string): Pro
     }
     throw e;
   } finally {
-    log.info({ userId: ctx.user.id, date, result }, "import preview");
+    log.info({ userId: ctx.user.id, date, queryId: card.id, result }, "import preview");
   }
 }

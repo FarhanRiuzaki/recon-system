@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportMapping",
+  "maxItems": 200,
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "column": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      },
+      "expr": {
+        "type": "string",
+        "maxLength": 1000
+      }
+    },
+    "required": [
+      "column",
+      "expr"
+    ],
+    "additionalProperties": false
+  }
+}

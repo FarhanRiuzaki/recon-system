@@ -1,13 +1,13 @@
 import { describe, expect, it } from "bun:test";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { blockers, feedChanges, renamesHistory, validateRow } from "../../rules";
+import { blockers, codesInTwoCards, feedChanges, renamesHistory, twiceReadMessage, validateRow } from "../../rules";
 
 const watch: ImportFeedSpec = { kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:00", graceMinutes: 30 } };
 const full: ImportFeedSpec = {
-  ...watch, query: "the query",
+  ...watch, queries: [{ id: "q1", name: "Query 1", query: "the query", mapping: [{ column: "x", expr: "row.x" }] }],
   readinessQuery: "the readiness query",
   table: { name: "stg_kai_host", columns: [{ name: "x", type: "integer", required: true }], dedupe: [{ column: "x", normalize: false }] },
-  mapping: [{ column: "x", expr: "row.x" }], schedule: { crons: ["30 6 * * *"], maxMinutes: 30 },
+  schedule: { crons: ["30 6 * * *"], maxMinutes: 30 },
 };
 
 describe("blockers: what keeps a feed's scheduler off", () => {
@@ -23,8 +23,11 @@ describe("blockers: what keeps a feed's scheduler off", () => {
     expect(blockers(full, "adopted", true)).toEqual([]);
   });
 
-  it("an empty mapping counts as missing", () => {
-    expect(blockers({ ...full, mapping: [] }, "created", true)).toEqual(["Map the table's columns."]);
+  it("an empty mapping counts as missing; with several cards, every card needs its mapping", () => {
+    const q1 = full.queries![0]!;
+    expect(blockers({ ...full, queries: [{ ...q1, mapping: [] }] }, "created", true)).toEqual(["Map the table's columns."]);
+    expect(blockers({ ...full, queries: [q1, { id: "q2", name: "Fees", query: "the other query" }] }, "created", true)).toEqual(["Map the table's columns."]);
+    expect(blockers({ ...full, queries: [q1, { id: "q2", name: "Fees", query: "the other query", mapping: q1.mapping }] }, "created", true)).toEqual([]);
     expect(blockers(full, "created", false)).toEqual(["Save the host connection (Feeds, Host connection)."]);
   });
 });
@@ -75,5 +78,27 @@ describe("validateRow", () => {
     expect(validateRow({ ...ok, amount: "1234567890123456789" }, table)).toEqual(["amount doesn't fit numeric(18,2): 1234567890123456789"]);
     expect(validateRow({ ...ok, amount: "12.50" }, table)).toEqual([]);
     expect(validateRow({ ...ok, n: "2147483648" }, table)).toEqual(['n must be a whole number (integer), got "2147483648"']);
+  });
+});
+
+describe("codesInTwoCards: a code the rows of two cards hold would load twice", () => {
+  const card = (name: string, codes: (string | null)[], column = "TLBTCD") => ({ name, columns: [column, "X"], rows: codes.map((c) => ({ [column]: c, X: "1" })) });
+
+  it("finds each code two or more cards read, with their names in card order; a card's own repeats don't count", () => {
+    expect(codesInTwoCards([card("A", ["4624", "4624", "4625"]), card("B", ["4700"])], "TLBTCD")).toEqual([]);
+    expect(codesInTwoCards([card("A", ["4624", " 4625 "]), card("B", ["4625", "4700"]), card("C", ["4625", "4624"])], "TLBTCD"))
+      .toEqual([{ code: "4624", cards: ["A", "C"] }, { code: "4625", cards: ["A", "B", "C"] }]);
+  });
+
+  it("reads the column in the card's own letter case; a card without it is left out", () => {
+    expect(codesInTwoCards([card("A", ["1"], "tlbtcd"), card("B", ["1"])], "TLBTCD")).toEqual([{ code: "1", cards: ["A", "B"] }]);
+    expect(codesInTwoCards([card("A", ["1"], "OTHER"), card("B", ["1"])], "TLBTCD")).toEqual([]);
+  });
+
+  it("the sentence names each code and its cards, five at most", () => {
+    expect(twiceReadMessage("TLBTCD", [{ code: "4624", cards: ["A", "B"] }])).toBe("A code read by two queries would load twice, so nothing was loaded: TLBTCD 4624 (A, B). Keep each code in one query.");
+    const many = Array.from({ length: 7 }, (_, i) => ({ code: String(i), cards: ["A", "B"] }));
+    expect(twiceReadMessage("TLBTCD", many)).toContain("TLBTCD 4 (A, B); 2 more. Keep");
+    expect(twiceReadMessage("TLBTCD", [{ code: "", cards: ["A", "B"] }])).toContain("TLBTCD (empty) (A, B)");
   });
 });

@@ -3,7 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import { useState } from "react";
-import { BlockedButton, EmptyState, Facts, Failure, Panel, StaleNotice } from "@starterkit/ui/ds";
+import { BlockedButton, EmptyState, Facts, Failure, FormFooter, Panel, StaleNotice } from "@starterkit/ui/ds";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import { Reveal } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
@@ -13,22 +13,24 @@ import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BRAND } from "@starterkit/shared/brand";
 import type { ImportConnectionDto, ImportFeedDto } from "@starterkit/shared/contracts/imports";
-import { codeRulesFromQuery, labelOf } from "@starterkit/shared/imports";
+import { canonicalJson, codeRulesFromQueries, labelOf } from "@starterkit/shared/imports";
 import { errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
 import { saveSpec } from "./feed-api";
 import { useHostConnection } from "./host-connection";
 import { LeaveGuard } from "./leave-guard";
+import { QueryCards } from "./query-cards";
+import { type CardDraft, cardsOf, copiedCards, OVERLAP_REASON, overlapProblem, queriesOf, validateCards, withOneCard } from "./query-cards-model";
 import { QueryField, QueryText } from "./query-field";
 import { QueryTest } from "./query-test";
+import { cardLabel, namesText } from "./table-model";
 
 export { useHostConnection } from "./host-connection";
 
 // The connection dialog opens on a click only: it loads then, not with the page (bundle budget, DEC-040).
 const HostConnectionDialog = dynamic(() => import("./host-connection-dialog").then((m) => m.HostConnectionDialog), { ssr: false });
 
-const QUERY_NOTE = "The rows of the feed for one MIS date. Their columns are what the mapping reads.";
 const READY_NOTE = "Any row means the DWH has loaded the date; none is Not ready, checked again at the next run.";
 
 /** The host connection's settings as text (never its password). */
@@ -50,28 +52,48 @@ const FACTS_SHAPE = (
 
 /**
  * The Query step of a feed (spec §4.2): the shared host connection (read here, edited in its dialog by `import.manage`),
- * the feed's query and readiness query, and Test query. A reader without `import.manage` sees both as text.
+ * the feed's query cards (owner 27 Nov: one per group of transaction codes that read alike, each with its own Test
+ * query), its one readiness query, and Save queries: refused while two cards read the same code, and the code rules
+ * read again from every card (a code kept keeps its verified flag); a card added takes the first card's mapping. A
+ * reader without `import.manage` sees the cards and the readiness query as text, and can still test each card.
  */
 export function SourceTab({ feed }: { feed: ImportFeedDto }) {
   const { can } = useAuth();
   const qc = useQueryClient();
   const manage = can("import.manage");
   const conn = useHostConnection();
+  const saved = feed.spec.queries ?? [];
+  const [initial] = useState(() => cardsOf(feed.spec));
   const [editing, setEditing] = useState(false);
-  const [query, setQuery] = useState(feed.spec.query ?? "");
+  const [cards, setCards] = useState<CardDraft[]>(initial);
   const [ready, setReady] = useState(feed.spec.readinessQuery ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const dirty = query !== (feed.spec.query ?? "") || ready !== (feed.spec.readinessQuery ?? "");
+  const [checked, setChecked] = useState(false);
+  const readyDirty = ready !== (feed.spec.readinessQuery ?? "");
+  const dirty = readyDirty || canonicalJson(cards) !== canonicalJson(initial);
+  const problems = validateCards(cards, { optional: true });
+  const overlap = overlapProblem(cards);
+  const shown = checked ? problems : {};
 
   async function save() {
+    if (busy) return;
+    if (Object.keys(problems).length) {
+      setChecked(true);
+      requestAnimationFrame(() => document.querySelector<HTMLElement>('#src-cards [aria-invalid="true"]')?.focus());
+      return;
+    }
     setBusy(true);
     setError(null);
     try {
-      // the code rules follow the query's lists of transaction codes; a code kept keeps its verified flag
-      const codeRules = codeRulesFromQuery(query, labelOf(feed.spec.historySource), feed.spec.codeRules?.rules ?? []);
-      await saveSpec(feed, { query: query.trim() || undefined, readinessQuery: ready.trim() || undefined, codeRules });
-      toast("Saved the queries.");
+      const queries = queriesOf(cards, saved);
+      const copied = copiedCards(cards, saved);
+      // the code rules follow every card's lists of transaction codes; a code kept keeps its verified flag
+      const { codeRules } = codeRulesFromQueries(queries ?? [], labelOf(feed.spec.historySource), feed.spec.codeRules?.rules ?? []);
+      await saveSpec(feed, { queries, readinessQuery: ready.trim() || undefined, codeRules });
+      toast(copied.length
+        ? `Saved the queries. ${namesText(copied.map((c) => cardLabel(c, cards.indexOf(c))))} ${copied.length === 1 ? "maps" : "map"} as ${saved.find((q) => q.mapping)!.name} does for now: check ${copied.length === 1 ? "its" : "their"} sources under Table and mapping.`
+        : "Saved the queries.");
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
     } catch (e) {
       setError(errorText(e));
@@ -83,6 +105,15 @@ export function SourceTab({ feed }: { feed: ImportFeedDto }) {
   const connAction = manage && conn.data !== undefined
     ? <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(true)}><Icon icon={EditIcon} />{conn.data ? "Edit host connection" : "Set host connection"}</Button>
     : undefined;
+  /** A card's own test: the saved card while it and the readiness query are as saved, else the card as edited, alone. */
+  const test = (c: CardDraft, i: number) => {
+    const asSaved = !readyDirty && canonicalJson(saved.find((q) => q.id === c.id)?.query ?? null) === canonicalJson(c.query);
+    return (
+      <QueryTest id={`src-${c.id}-test`} queryId={c.id} cardName={cards.length > 1 ? cardLabel(c, i) : undefined}
+        spec={asSaved ? undefined : withOneCard({ ...feed.spec, readinessQuery: ready }, c, i)} feedId={asSaved ? feed.id : undefined}
+        onNoConnection={manage ? () => setEditing(true) : undefined} />
+    );
+  };
 
   return (
     <div className="grid gap-section">
@@ -102,30 +133,33 @@ export function SourceTab({ feed }: { feed: ImportFeedDto }) {
           </Reveal>
         )}
       </Panel>
-      <Panel title="Queries" description="One plain SELECT each, for one MIS date. Filter on :julian_mis_date (YYYYDDD) or :mis_date.">
-        {manage ? (
-          <div className="grid gap-4">
-            <QueryField id="feed-query" label="Query" note={QUERY_NOTE} value={query} onChange={setQuery} rows={8} />
-            <QueryField id="feed-ready" label="Readiness query" note={READY_NOTE} value={ready} onChange={setReady} rows={3} />
-            {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
-            <div>
-              <BlockedButton type="button" reason={dirty ? null : "Change a query to save."} disabled={busy} aria-busy={busy || undefined} onClick={() => void save()}>
+      <Panel cards title="Query cards" count={cards.length}
+        description="One plain SELECT per card, for one MIS date: filter on :julian_mis_date (YYYYDDD) or :mis_date. Each card reads a group of transaction codes that read alike and has its own sources in Table and mapping; a code belongs to one card only.">
+        <div id="src-cards">
+          <QueryCards cards={cards} onChange={setCards} idPrefix="src" errors={shown} test={test} readOnly={!manage} until="save the queries"
+            hasMapping={(id) => !!saved.find((q) => q.id === id)?.mapping?.length} />
+        </div>
+      </Panel>
+      <Panel title="Readiness query" description="One for the feed, whatever its cards: run before them for each MIS date.">
+        {manage ? <QueryField id="feed-ready" label="Readiness query" note={READY_NOTE} value={ready} onChange={setReady} rows={3} />
+          : <QueryText label="Readiness query" value={ready} />}
+      </Panel>
+      {manage && (
+        <div className="grid gap-3">
+          {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
+          <FormFooter sticky={false}
+            primary={
+              <BlockedButton type="button" reason={!dirty ? "Change a query to save." : overlap ? OVERLAP_REASON : null} disabled={busy} aria-busy={busy || undefined}
+                onBlockedPress={overlap ? () => document.getElementById("src-queries")?.focus() : undefined} onClick={() => void save()}>
                 {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save queries
               </BlockedButton>
-            </div>
-          </div>
-        ) : (
-          <Facts items={[
-            { label: "Query", value: <QueryText label="Query" value={query} /> },
-            { label: "Readiness query", value: <QueryText label="Readiness query" value={ready} /> },
-          ]} />
-        )}
-      </Panel>
-      <Panel title="Test the query" description="Runs it for one MIS date as a run would read it: nothing is written.">
-        <QueryTest id="src-test" spec={dirty ? { ...feed.spec, query, readinessQuery: ready } : undefined} feedId={dirty ? undefined : feed.id}
-          onNoConnection={manage ? () => setEditing(true) : undefined} />
-      </Panel>
-      <LeaveGuard dirty={dirty && !busy} what="the queries" />
+            }
+            cancel={dirty ? (
+              <Button type="button" variant="ghost" disabled={busy} onClick={() => { setCards(initial); setReady(feed.spec.readinessQuery ?? ""); setChecked(false); setError(null); }}>Discard changes</Button>
+            ) : undefined} />
+        </div>
+      )}
+      <LeaveGuard dirty={manage && dirty && !busy} what="the queries" />
       {editing && <HostConnectionDialog connection={conn.data ?? null} onClose={() => setEditing(false)} />}
     </div>
   );

@@ -12,7 +12,7 @@ import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { ImportAdoptDto, ImportFeedDto, ImportTableDdlDto } from "@starterkit/shared/contracts/imports";
-import { canonicalJson, codeRulesFromQuery, COLUMN_TYPES, type ColumnType, labelOf } from "@starterkit/shared/imports";
+import { canonicalJson, codeRulesFromQueries, COLUMN_TYPES, type ColumnType, labelOf } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
@@ -21,26 +21,31 @@ import { feedUrl } from "./feed-api";
 import { LeaveGuard } from "./leave-guard";
 import { QueryTest } from "./query-test";
 import { CodeRulesEditor, rulesChip } from "./table-code-rules";
-import { TableMappingEditor } from "./table-columns-editor";
+import { CardPick, TableMappingEditor } from "./table-columns-editor";
 import {
-  columnNameProblem, columnOf, draftOf, editRule, errorLabels, sameSize, SIZE_LABEL, sizeKind, sizeProblem, specWith, SYSTEM_COLUMNS_TEXT, type TableDraft, validateDraft, valueOf,
+  cardRefs, cardToFix, columnNameProblem, columnOf, draftOf, draftValue, editRule, errorLabels, hasTable, sameSize, savedValue, SIZE_LABEL, sizeKind, sizeProblem, specWith,
+  SYSTEM_COLUMNS_TEXT, type TableDraft, validateDraft, valueOf,
 } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
 
 const tableChip = statusChips<ImportFeedDto["tableState"]>({ missing: ["check", "Not created or adopted"], created: ["ready", "Created"], adopted: ["ready", "Adopted"] });
 const SAVE_FIRST = "Save the table and mapping first.";
 const SAVE_CHANGES = "Save your changes first: this works on the saved table.";
+const NO_CARDS = "Write the query on the Query tab first: each query card keeps its own sources.";
 const busyIcon = (on: boolean) => on && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />;
 
-/** The draft read from the feed: its code rules, or the ones its query names when it has none yet. */
+/** The draft read from the feed: its code rules, or the ones its query cards name when it has none yet. */
 const initialDraft = (feed: ImportFeedDto): TableDraft =>
-  draftOf(feed.spec, codeRulesFromQuery(feed.spec.query ?? "", labelOf(feed.spec.historySource))?.rules ?? []);
+  draftOf(feed.spec, codeRulesFromQueries(feed.spec.queries ?? [], labelOf(feed.spec.historySource)).codeRules?.rules ?? []);
+
 
 /**
  * Table and mapping (owner 27 Nov: query first, then the fields of the new table): test the query for its columns;
  * define the new staging table, one line per column with its source (TableMappingEditor); the code rules that gate a
  * date (CodeRulesEditor); Save; Test mapping on what is on screen; then the table itself: Create it, or Adopt one that
  * exists, and once it exists Add a column. The tab remounts when the feed or its table changes (feed-page.tsx key).
+ * Query cards: each card has its own tested columns, sources and Test mapping; the tab shows one card at a time, the
+ * same one in every panel (a "Query card" switch with two or more cards).
  */
 export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
   const { can } = useAuth();
@@ -50,28 +55,37 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
   const fixed = feed.tableState !== "missing";
   const [initial] = useState<TableDraft>(() => initialDraft(feed));
   const [draft, setDraft] = useState<TableDraft>(initial);
-  const [queryColumns, setQueryColumns] = useState<string[]>([]);
+  const cards = cardRefs(feed.spec);
+  const hasCards = !!feed.spec.queries?.length;
+  const multi = cards.length > 1;
+  const [card, setCard] = useState(cards[0]!.id);
+  const [queryColumns, setQueryColumns] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [checked, setChecked] = useState(false);
   const [reveal, setReveal] = useState(0);
-  const value = valueOf(draft);
-  const saved = { table: t ?? null, mapping: feed.spec.mapping ?? null, codeRules: feed.spec.codeRules ?? null };
+  const value = valueOf(draft, cards);
   // jsonb reorders keys: compare without key order, else a saved definition still reads as changed (and Create/Adopt stay blocked)
-  const dirty = canonicalJson(value) !== canonicalJson(saved);
-  // edited here (not only the code rules read from the query on opening): what Discard and the leave guard are about
-  const edited = canonicalJson(value) !== canonicalJson(valueOf(initial));
+  const dirty = canonicalJson(draftValue(feed.spec, draft)) !== canonicalJson(savedValue(feed.spec));
+  // edited here (not only the code rules read from the query, or a card's sources taken from the first card, on
+  // opening): what Discard and the leave guard are about
+  const edited = canonicalJson(draftValue(feed.spec, draft)) !== canonicalJson(draftValue(feed.spec, initial));
   // a viewer edits nothing: the codes read from the query on opening are no change of theirs
   const unsaved = manage && dirty;
-  const problems = validateDraft(draft);
+  const problems = validateDraft(draft, cards);
   const shown = checked ? problems : {};
   const hasProblems = Object.keys(problems).length > 0;
 
   async function save(e: FormEvent) {
     e.preventDefault();
     // a dialog inside the form (Start again from) submits its own form: React bubbles that submit through the portal
-    if (e.target !== e.currentTarget || !dirty || busy) return;
-    if (hasProblems) { setChecked(true); setReveal((n) => n + 1); return; }
+    if (e.target !== e.currentTarget || !dirty || noCards || busy) return;
+    if (hasProblems) {
+      setChecked(true);
+      setCard((c) => cardToFix(draft, cards, c) ?? c);
+      setReveal((n) => n + 1);
+      return;
+    }
     setBusy("save");
     setError(null);
     try {
@@ -84,13 +98,23 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
       setBusy(null);
     }
   }
-  const readCodes = () => setDraft((d) => ({ ...d, rules: codeRulesFromQuery(feed.spec.query ?? "", labelOf(feed.spec.historySource), d.rules)?.rules ?? [] }));
+  const readCodes = () => setDraft((d) => ({ ...d, rules: codeRulesFromQueries(feed.spec.queries ?? [], labelOf(feed.spec.historySource), d.rules).codeRules?.rules ?? [] }));
+  // without a query card the sources have nowhere to go: the table waits for the query
+  const noCards = !hasCards && hasTable(draft) ? NO_CARDS : null;
+  const toolbar = multi ? <CardPick cards={cards} value={card} onChange={setCard} /> : undefined;
   const chip = rulesChip(manage ? draft.rules : feed.spec.codeRules?.rules ?? []);
 
   return (
     <div className="grid gap-section">
-      <Panel title="Query columns" description="Test the saved query on a MIS date: its columns become the sources a column can take.">
-        <QueryTest id="tm-query" feedId={feed.id} onColumns={setQueryColumns} />
+      <Panel title="Query columns" toolbar={toolbar}
+        description={multi ? "Test a saved query card on a MIS date: its columns become the sources a column can take in that card." : "Test the saved query on a MIS date: its columns become the sources a column can take."}>
+        {/* one test per card, the others kept (not shown) so each card's result stays while another is looked at */}
+        {cards.map((c) => (
+          <div key={c.id} hidden={c.id !== card}>
+            <QueryTest id={`tm-query-${c.id}`} feedId={feed.id} queryId={hasCards ? c.id : undefined} cardName={multi ? c.name : undefined}
+              onColumns={(cols) => setQueryColumns((q) => ({ ...q, [c.id]: cols }))} />
+          </div>
+        ))}
       </Panel>
 
       <form noValidate onSubmit={(e) => void save(e)} aria-label="Table and mapping" className="grid gap-section">
@@ -99,15 +123,17 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
           <div className="grid gap-4">
             {checked && <ErrorSummary errors={shown} idPrefix="tm" labels={errorLabels(draft)} />}
             {fixed && <Notice>The table is {feed.tableState}, so its name and columns stay as they are. A column&apos;s source can still change, and you can add an optional column under Staging table.</Notice>}
-            <TableMappingEditor value={draft} onChange={setDraft} queryColumns={queryColumns} errors={shown} reveal={reveal} fixed={fixed} readOnly={!manage} idPrefix="tm" />
+            {manage && noCards && <Notice tone="warn">{NO_CARDS}</Notice>}
+            <TableMappingEditor value={draft} onChange={setDraft} queryColumns={queryColumns} cards={cards} card={card} onCard={setCard}
+              errors={shown} reveal={reveal} fixed={fixed} readOnly={!manage} idPrefix="tm" />
           </div>
         </Panel>
 
         <Panel title="Code rules" actions={chip ? <StatusChip {...chip} /> : undefined}
           description="One per transaction code the query reads: where its rows come from and their transaction type. A date with a code not verified yet fails: tick Verified once Test mapping shows the code's rows come out right.">
-          {manage && !feed.spec.codeRules && draft.rules.length > 0 && <div className="mb-4"><Notice>Read from the query and not saved yet: they are saved with the table and mapping.</Notice></div>}
+          {manage && !feed.spec.codeRules && draft.rules.length > 0 && <div className="mb-4"><Notice>Read from {multi ? "the queries" : "the query"} and not saved yet: they are saved with the table and mapping.</Notice></div>}
           <CodeRulesEditor rules={manage ? draft.rules : feed.spec.codeRules?.rules ?? []} readOnly={!manage} onChange={(code, patch) => setDraft((d) => editRule(d, code, patch))}
-            onReadAgain={feed.spec.query ? readCodes : null} />
+            onReadAgain={hasCards ? readCodes : null} from={multi ? "the queries" : "the query"} />
         </Panel>
 
         {manage && (
@@ -115,7 +141,7 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
             {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
             <FormFooter sticky={false}
               primary={
-                <BlockedButton type="submit" reason={dirty ? null : "Nothing changed yet."} disabled={!!busy} aria-busy={busy === "save" || undefined}>
+                <BlockedButton type="submit" reason={!dirty ? "Nothing changed yet." : noCards} disabled={!!busy} aria-busy={busy === "save" || undefined}>
                   {busyIcon(busy === "save")}Save table and mapping
                 </BlockedButton>
               }
@@ -127,8 +153,14 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
       </form>
 
       {(t || (manage && value.table)) && (
-        <Panel title="Test mapping" description="The query's rows for a MIS date as the table would get them, with each row's problems. Nothing is written.">
-          <QueryTest id="tm-mapped" spec={unsaved ? specWith(feed.spec, draft) : undefined} feedId={unsaved ? undefined : feed.id} mapped />
+        <Panel title="Test mapping" toolbar={toolbar}
+          description={multi ? "A query card's rows for a MIS date as the table would get them through its sources, with each row's problems. Nothing is written." : "The query's rows for a MIS date as the table would get them, with each row's problems. Nothing is written."}>
+          {cards.map((c) => (
+            <div key={c.id} hidden={c.id !== card}>
+              <QueryTest id={`tm-mapped-${c.id}`} spec={unsaved ? specWith(feed.spec, draft) : undefined} feedId={unsaved ? undefined : feed.id}
+                queryId={hasCards ? c.id : undefined} cardName={multi ? c.name : undefined} mapped />
+            </div>
+          ))}
         </Panel>
       )}
 
@@ -272,7 +304,7 @@ function AddColumn({ feed, dirty }: { feed: ImportFeedDto; dirty: boolean }) {
     }
     setBusy(true);
     setError(null);
-    const column = columnOf({ id: "new", ...extra, required: false, allowed: "", expr: "" });
+    const column = columnOf({ id: "new", ...extra, required: false, allowed: "", exprs: {} });
     try {
       await api(feedUrl(feed.id, "table/columns"), { method: "POST", body: JSON.stringify({ column }) });
       toast(`Added ${column.name}. Pick its source under Table and mapping.`);

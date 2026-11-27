@@ -3,6 +3,7 @@ import { SQL } from "bun";
 import { copyFile, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { migrate } from "../../src/db/migrate";
 
 const url = process.env.DATABASE_URL!;
@@ -66,6 +67,37 @@ describe("migrate", () => {
       expect(got[old].spec_hash).toBe("h1");
       expect(got[now].spec).toEqual({ calendar: "id-default", input: fresh });
       expect(got[none].spec).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  it("0084 turns a feed's query and mapping into its first query card, and leaves a spec without a query without cards", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "migrations-"));
+    try {
+      const src = join(import.meta.dir, "../../drizzle");
+      const file = FILES.find((x) => x.startsWith("0084"))!;
+      for (const f of FILES.filter((x) => x < "0084")) await copyFile(join(src, f), join(dir, f));
+      await migrate(db, dir);
+      const base = { kind: "db_host", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 } };
+      const mapping = [{ column: "ref_id", expr: "row.TLBDS1" }];
+      const specs = {
+        full: { ...base, historySource: "KAI_TLHIST", query: "SELECT 1 WHERE x = :julian_mis_date", readinessQuery: "SELECT 1", mapping, codeRules: null },
+        queryOnly: { ...base, historySource: "GARUDA_TLHIST", query: "SELECT 2 WHERE x = :mis_date" },
+        mappingOnly: { ...base, historySource: "INDO_TLHIST", mapping },
+        watch: { ...base, historySource: "WATCH_TLHIST" },
+      };
+      const ids = Object.fromEntries(Object.keys(specs).map((k) => [k, Bun.randomUUIDv7()]));
+      for (const [k, spec] of Object.entries(specs)) await db`insert into import_feeds (id, name, spec) values (${ids[k]}, ${k}, ${spec})`;
+      await copyFile(join(src, file), join(dir, file));
+      expect(await migrate(db, dir)).toEqual([file]);
+      const got = Object.fromEntries((await db`select name, spec from import_feeds`).map((r: { name: string; spec: unknown }) => [r.name, r.spec]));
+      expect(got.full).toEqual({ ...base, historySource: "KAI_TLHIST", readinessQuery: "SELECT 1", codeRules: null, queries: [{ id: "q1", name: "Query 1", query: "SELECT 1 WHERE x = :julian_mis_date", mapping }] });
+      expect(got.queryOnly).toEqual({ ...base, historySource: "GARUDA_TLHIST", queries: [{ id: "q1", name: "Query 1", query: "SELECT 2 WHERE x = :mis_date" }] });
+      expect(got.mappingOnly).toEqual({ ...base, historySource: "INDO_TLHIST" });
+      expect(got.watch).toEqual(specs.watch);
+      // what it wrote is a spec the contract accepts
+      for (const s of Object.values(got)) expect(ImportFeedSpec.safeParse(s).success).toBe(true);
     } finally {
       await rm(dir, { recursive: true });
     }

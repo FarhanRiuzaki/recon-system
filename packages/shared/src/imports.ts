@@ -5,6 +5,11 @@
 export const STG_TABLE_NAME = /^(?=.{1,63}$)stg_[a-z0-9]+(_[a-z0-9]+)*_host$/;
 /** A target column: a lower case identifier, at most 63 characters. */
 export const COLUMN_NAME = /^[a-z][a-z0-9_]{0,62}$/;
+/** A query card's id: q1, q2 … (stable: its mapping and its test keep it when cards are renamed or reordered). */
+export const QUERY_CARD_ID = /^q[1-9]\d{0,2}$/;
+export const QUERY_CARD_NAME_MAX = 60;
+/** Query cards a feed may have. */
+export const QUERY_CARDS_MAX = 10;
 /** `import_file_history.source` of a feed, as import-host writes it (`KAI_TLHIST`); never changes once used. */
 export const HISTORY_SOURCE = /^[A-Z][A-Z0-9_]{1,62}$/;
 /** The batch prefix of `import_file_history.file_name` (`<prefix>:<YYYY-MM-DD>`, import-host: `HISTORY_TLHIST`). */
@@ -131,15 +136,17 @@ export function hostBillerParts(i: HostBillerInput) {
   const ints = (xs: number[]) => xs.map((x) => String(Math.trunc(x))).join(", ");
   const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
   const cols = [...HOST_BILLER_DWH_COLUMNS, ...extra.filter((e) => !(HOST_BILLER_DWH_COLUMNS as readonly string[]).includes(e))];
+  const query = `SELECT ${cols.join(", ")}\nFROM [dbo].[HISTORY_TLHIST]\nWHERE JULIAN_MIS_DATE = :julian_mis_date\n  AND (TLBTCD IN (${ints(i.hostCodes)}) OR (TLBTCD IN (${ints(i.dwhCodes)}) AND RMAPID = ${lit(i.provider)}))`;
+  const mapping = [...HOST_BILLER_MAPPING.map((m) => ({ ...m })), ...extra.map((e) => ({ column: e.toLowerCase(), expr: `row.${e}` }))];
   return {
-    query: `SELECT ${cols.join(", ")}\nFROM [dbo].[HISTORY_TLHIST]\nWHERE JULIAN_MIS_DATE = :julian_mis_date\n  AND (TLBTCD IN (${ints(i.hostCodes)}) OR (TLBTCD IN (${ints(i.dwhCodes)}) AND RMAPID = ${lit(i.provider)}))`,
+    // one card: every code of a host biller reads alike (import-host's one query per feed)
+    queries: [{ id: "q1", name: "Query 1", query, mapping }],
     readinessQuery: "SELECT TOP (1) 1 AS loaded FROM [dbo].[HISTORY_TLHIST] WHERE JULIAN_MIS_DATE = :julian_mis_date",
     table: {
       name: i.table,
       columns: [...HOST_BILLER_COLUMNS.map((c) => ({ ...c })), ...extra.map((e) => ({ name: e.toLowerCase(), type: "numeric" as const, required: false }))],
       dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })),
     },
-    mapping: [...HOST_BILLER_MAPPING.map((m) => ({ ...m })), ...extra.map((e) => ({ column: e.toLowerCase(), expr: `row.${e}` }))],
     codeRules: {
       column: "TLBTCD",
       rules: [
@@ -170,7 +177,8 @@ type CodeRule = { code: string; sourceType: string; transactionType: string; ver
  * it fails until its mapping is checked (import-host's gate). Null when the query has no TLBTCD list.
  */
 export function codeRulesFromQuery(query: string, label: string, current: readonly CodeRule[] = []): { column: string; rules: CodeRule[] } | null {
-  const lists = [...query.matchAll(/\bTLBTCD\s+IN\s*\(([\d\s,]+)\)(\s+AND\s+RMAPID\b)?/gi)];
+  // the column bare, quoted ("TLBTCD") or bracketed ([TLBTCD]), as SQL Server and the stand-ins spell it
+  const lists = [...query.matchAll(/\bTLBTCD["\]]?\s+IN\s*\(([\d\s,]+)\)(\s+AND\s+["[]?RMAPID\b)?/gi)];
   if (!lists.length) return null;
   const seen = new Map<string, CodeRule>();
   for (const m of lists) {
@@ -193,4 +201,27 @@ export function canonicalJson(value: unknown): string {
     v && typeof v === "object" && !Array.isArray(v)
       ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
       : v);
+}
+
+/** The next free card id after `ids` (q1, q2 …). */
+export function nextQueryCardId(ids: readonly string[]): string {
+  const used = ids.map((id) => Number(id.slice(1))).filter(Number.isFinite);
+  return `q${(used.length ? Math.max(...used) : 0) + 1}`;
+}
+
+/**
+ * The code rules of every card together: each card's TLBTCD lists, a rule kept as it was for a code still listed.
+ * `overlap`: codes two cards both read (their rows would load twice; a save is refused).
+ */
+export function codeRulesFromQueries(queries: readonly { query: string }[], label: string, current: readonly CodeRule[] = []): { codeRules: { column: string; rules: CodeRule[] } | null; overlap: string[] } {
+  const rules = new Map<string, CodeRule>();
+  const overlap = new Set<string>();
+  for (const q of queries) {
+    const mine = codeRulesFromQuery(q.query, label, current);
+    for (const r of mine?.rules ?? []) {
+      if (rules.has(r.code)) overlap.add(r.code);
+      else rules.set(r.code, r);
+    }
+  }
+  return { codeRules: rules.size ? { column: "TLBTCD", rules: [...rules.values()] } : null, overlap: [...overlap] };
 }

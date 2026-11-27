@@ -5,26 +5,27 @@ import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
 import { asc, eq } from "drizzle-orm";
 import { resetData } from "../../../../../test/helpers/app";
-import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY } from "../../../../../test/helpers/dwh";
+import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY, TLHIST_COLUMNS } from "../../../../../test/helpers/dwh";
 import { historyRow, resetStaging, STAGING_SCHEMA, stagingSql } from "../../../../../test/helpers/staging";
 import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
 import { connectorFor } from "../../../ingest";
 import { importsHooks } from "../../connections";
 import { type FeedRow, processDate, runJob, slotOf } from "../../engine";
+import { batchHash, contentHash } from "../../hash";
 import { importChecks, importConnections, importFeeds, importRuns } from "../../schema";
 import { batchRows, setRerun } from "../../staging/history";
 import { staging } from "../../staging/pool";
 import { createTable } from "../../staging/table";
+import { readDate } from "../../source";
 
 const D = "2026-11-03";
 const J = 2026307;
 const FILE = `HISTORY_TLHIST:${D}`;
 const spec: ImportFeedSpec = {
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-11-02", due: { time: "06:30", graceMinutes: 30 },
-  query: KAI_QUERY, readinessQuery: READY_QUERY,
+  queries: [{ id: "q1", name: "Query 1", query: KAI_QUERY, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) }], readinessQuery: READY_QUERY,
   table: { name: "stg_kai_host", columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) },
-  mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })),
   codeRules: { column: "TLBTCD", rules: [
     { code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true },
     { code: "4625", sourceType: "HOST", transactionType: "KAI", verified: false },
@@ -140,6 +141,71 @@ describe("processDate", () => {
       importsHooks.connect = before;
     }
     expect((await checks())[0]!.message!.startsWith(CONNECTION_FAILED)).toBe(true);
+  });
+});
+
+describe("query cards (owner 27 Nov): every card of a feed loads as one batch", () => {
+  const cols = TLHIST_COLUMNS.map((c) => `"${c}"`).join(", ");
+  const where = (codes: string) => `FROM "HISTORY_TLHIST" WHERE "JULIAN_MIS_DATE" = :julian_mis_date AND "TLBTCD" IN (${codes})`;
+  const verified = (codes: string[]) => ({ column: "TLBTCD", rules: codes.map((code) => ({ code, sourceType: "HOST", transactionType: "KAI", verified: true })) });
+  // card two reads a column of its own and maps remark from it
+  const two = {
+    id: "q2", name: "Fees", query: `SELECT ${cols}, 'fee' AS "KIND" ${where("4625")}`,
+    mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "remark" ? { column: "remark", expr: 'row.KIND + " " + trimmed(row.TLBTPN)' } : { ...m })),
+  };
+  const one = { id: "q1", name: "Payments", query: `SELECT ${cols} ${where("4624")}`, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) };
+  const withCards = async (queries: NonNullable<ImportFeedSpec["queries"]>, codes = ["4624", "4625"]) => {
+    const s: ImportFeedSpec = { ...spec, queries, codeRules: verified(codes) };
+    [feed] = await db.update(importFeeds).set({ spec: s }).where(eq(importFeeds.id, feed.id)).returning() as [FeedRow];
+    return s;
+  };
+  const remarks = async () => (await stagingSql().unsafe(`select transaction_code as code, remark from "${STAGING_SCHEMA}".stg_kai_host order by transaction_code`)) as { code: string; remark: string }[];
+
+  it("two cards: the rows of both in the one table, each through its own mapping; one history row with the counts summed", async () => {
+    const s = await withCards([one, two]);
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBF16: 2 }), kaiRow(J, { TLBTCD: 4625, TLBF16: 3 }), kaiRow(J, { TLBTCD: 4733, TLBF16: 4 })]);
+    expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
+    expect(await remarks()).toEqual([
+      { code: "4624", remark: "KAI PAY 104655 X" }, { code: "4624", remark: "KAI PAY 104655 X" }, { code: "4625", remark: "fee KAI PAY 104655 X" },
+    ]);
+    const hs = await batchRows(staging(), "KAI_TLHIST", FILE);
+    expect(hs.map((h) => [h.status, h.fileSize, h.totalRows, h.insertedRows])).toEqual([["IMPORTED", 3, 3, 3]]);
+    expect(await checks()).toMatchObject([{ result: "imported", rows: 3, inserted: 3, replaced: 0 }]);
+    // the batch's hash covers both cards, each line under its card's id
+    const read = await readDate(dwh.connect(), READY_QUERY, s.queries!, D);
+    if (!read.ready) throw new Error("not ready");
+    expect(read.cards.map((c) => [c.id, c.rows.length])).toEqual([["q1", 2], ["q2", 1]]);
+    expect(hs[0]!.fileHash).toBe(batchHash(read.cards));
+    // the same content read again is the same batch
+    expect(await processDate(db, feed, D, manual)).toBe("SKIPPED");
+  });
+
+  it("a feed of one card records import-host's hash of its query, unchanged by cards", async () => {
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBF16: 2 })]);
+    expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
+    const read = await readDate(dwh.connect(), READY_QUERY, spec.queries!, D);
+    if (!read.ready) throw new Error("not ready");
+    const [h] = await batchRows(staging(), "KAI_TLHIST", FILE);
+    expect(h!.fileHash).toBe(contentHash(read.cards[0]!.columns, read.cards[0]!.rows));
+  });
+
+  it("a code two cards both read fails the date before anything is written, and says which", async () => {
+    // saved around the check on save (it refuses this spec): a run must hold the line on its own
+    await withCards([one, { ...two, name: "Wide", query: `SELECT ${cols}, 'fee' AS "KIND" ${where("4624, 4625")}` }]);
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBTCD: 4625, TLBF16: 3 })]);
+    expect(await processDate(db, feed, D, manual)).toBe("FAILED");
+    expect(await remarks()).toEqual([]);
+    const [h] = await batchRows(staging(), "KAI_TLHIST", FILE);
+    const message = "A code read by two queries would load twice, so nothing was loaded: TLBTCD 4624 (Payments, Wide). Keep each code in one query.";
+    expect([h!.status, h!.errorMessage]).toEqual(["FAILED", message]);
+    expect((await checks()).at(-1)).toMatchObject({ result: "failed", rows: 3, message });
+  });
+
+  it("a card's invalid row is named by its card", async () => {
+    await withCards([one, two]);
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBTCD: 4625, TLBF16: 3, TLBDC1: "X" })]);
+    expect(await processDate(db, feed, D, manual)).toBe("FAILED");
+    expect((await checks()).at(-1)!.message).toBe('Validation failed: 1 of 2 rows invalid. First: Fees: drcr must be D or C, got "X"');
   });
 });
 

@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { canonicalJson, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starterkit/shared/imports";
 import {
-  addRow, cleared, columnNameProblem, columnOf, draftOf, EMPTY_DRAFT, editRow, editRule, errorLabels, fromQuery, hostLayout, nextId, queryColumnOf,
-  readColumn, removeRow, rowIdOf, sizeOf, sizeProblem, specWith, type TableDraft, tableNameProblem, toggleDedupe, toggleNormalize, typeText,
-  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize,
+  addRow, cardRefs, cardToFix, cleared, columnNameProblem, columnOf, draftOf, draftValue, EMPTY_DRAFT, editRow, editRule, errorLabels, exprIn, fromQuery, hostLayout, nextId, queryColumnOf,
+  readColumn, removeRow, rowIdOf, sameSources, savedValue, setSource, sizeOf, sizeProblem, specWith, type TableDraft, tableNameProblem, toggleDedupe, toggleNormalize, typeText,
+  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard,
 } from "./table-model";
 
 const spec = (over: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
@@ -20,28 +20,32 @@ const saved = {
     ],
     dedupe: [{ column: "amount", normalize: false }, { column: "ref_id", normalize: true }],
   },
-  mapping: [{ column: "ref_id", expr: "row.TLBF15" }, { column: "amount", expr: "scale(row.TLBF04, -2)" }, { column: "drcr", expr: "" }],
+  queries: [{
+    id: "q1", name: "Host codes", query: "SELECT * FROM t WHERE TLBTCD IN (4624)",
+    mapping: [{ column: "ref_id", expr: "row.TLBF15" }, { column: "amount", expr: "scale(row.TLBF04, -2)" }, { column: "drcr", expr: "" }],
+  }],
   codeRules: { column: "TLBTCD", rules: [{ code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true }] },
 };
 
 describe("table draft ↔ spec", () => {
   it("a saved definition reads back the same (jsonb key order aside), so it isn't changed", () => {
     const d = draftOf(spec(saved));
-    expect(d.rows.map((r) => [r.id, r.name, r.size, r.allowed, r.expr])).toEqual([
+    expect(d.rows.map((r) => [r.id, r.name, r.size, r.allowed, exprIn(r, "q1")])).toEqual([
       ["c1", "ref_id", "", "", "row.TLBF15"], ["c2", "amount", "18,2", "", "scale(row.TLBF04, -2)"], ["c3", "drcr", "1", "D, C", ""],
     ]);
     expect(d.dedupe).toEqual([{ id: "c2", normalize: false }, { id: "c1", normalize: true }]);
-    expect(canonicalJson(valueOf(d))).toBe(canonicalJson(saved));
+    expect(canonicalJson(draftValue(spec(saved), d))).toBe(canonicalJson(savedValue(spec(saved))));
+    expect(canonicalJson(specWith(spec(saved), d))).toBe(canonicalJson(spec(saved)));
   });
 
   it("a numeric without a scale stays without one", () => {
     const col = { name: "fee", type: "numeric" as const, precision: 18, required: false };
     expect(sizeOf(col)).toBe("18");
-    expect(columnOf({ id: "c1", name: "fee", type: "numeric", size: "18", required: false, allowed: "", expr: "" })).toEqual(col);
+    expect(columnOf({ id: "c1", name: "fee", type: "numeric", size: "18", required: false, allowed: "", exprs: {} })).toEqual(col);
   });
 
   it("a size the type can't take is left out; types read as SQL", () => {
-    expect(columnOf({ id: "c1", name: "d", type: "date", size: "4", required: true, allowed: "", expr: "" })).toEqual({ name: "d", type: "date", required: true });
+    expect(columnOf({ id: "c1", name: "d", type: "date", size: "4", required: true, allowed: "", exprs: {} })).toEqual({ name: "d", type: "date", required: true });
     expect(typeText({ type: "numeric", size: "18, 2" })).toBe("numeric(18,2)");
     expect(typeText({ type: "date", size: "4" })).toBe("date");
   });
@@ -52,11 +56,12 @@ describe("table draft ↔ spec", () => {
     expect(draftOf(spec(), fallback).rules).toEqual(fallback);
   });
 
-  it("a draft without a name or columns defines no table: the spec keeps only the code rules", () => {
+  it("a draft without a name or columns defines no table: the spec keeps only the code rules, and its cards no mapping", () => {
     const d: TableDraft = { ...EMPTY_DRAFT, rules: saved.codeRules.rules };
-    expect(valueOf(d)).toEqual({ table: null, mapping: null, codeRules: saved.codeRules });
+    expect(valueOf(d)).toEqual({ table: null, mappings: null, codeRules: saved.codeRules });
     const out = specWith(spec(saved), d);
-    expect("table" in out || "mapping" in out).toBe(false);
+    expect("table" in out).toBe(false);
+    expect(out.queries!.map((q) => [q.id, q.name, "mapping" in q])).toEqual([["q1", "Host codes", false]]);
     expect(out.codeRules).toEqual(saved.codeRules);
     expect(specWith(spec(), EMPTY_DRAFT).codeRules).toBeNull();
   });
@@ -68,7 +73,7 @@ describe("edits keep the dedupe key with its rows", () => {
   it("a renamed column stays in the key under its new name", () => {
     const next = editRow(d, "c1", { name: "reference" });
     expect(valueOf(next).table!.dedupe).toEqual([{ column: "amount", normalize: false }, { column: "reference", normalize: true }]);
-    expect(valueOf(next).mapping![0]).toEqual({ column: "reference", expr: "row.TLBF15" });
+    expect(valueOf(next).mappings!.q1![0]).toEqual({ column: "reference", expr: "row.TLBF15" });
   });
 
   it("a removed column leaves the key; no orphan is saved", () => {
@@ -86,7 +91,7 @@ describe("edits keep the dedupe key with its rows", () => {
 
   it("a new row takes the next free id, never one in use", () => {
     expect(nextId(removeRow(d, "c2").rows)).toBe("c4");
-    expect(addRow(d).rows.at(-1)).toMatchObject({ id: "c4", name: "", type: "varchar", expr: "" });
+    expect(addRow(d).rows.at(-1)).toMatchObject({ id: "c4", name: "", type: "varchar", exprs: {} });
     expect(nextId([])).toBe("c1");
   });
 
@@ -108,7 +113,7 @@ describe("starts", () => {
   it("the query's columns: lower case names reading each column as it is", () => {
     const d = fromQuery({ ...EMPTY_DRAFT, name: "stg_kai_host" }, ["TLBTCD", "MIS DATE"]);
     expect(d.name).toBe("stg_kai_host");
-    expect(d.rows.map((r) => [r.name, r.expr])).toEqual([["tlbtcd", "row.TLBTCD"], ["mis date", 'row["MIS DATE"]']]);
+    expect(d.rows.map((r) => [r.name, exprIn(r, "q1")])).toEqual([["tlbtcd", "row.TLBTCD"], ["mis date", 'row["MIS DATE"]']]);
     expect(d.dedupe).toEqual([]);
   });
 
@@ -167,7 +172,7 @@ describe("checks, said on the field that fixes them", () => {
 
   it("a required column needs a source; columns, a dedupe key and allowed values within limits", () => {
     const d = draftOf(spec(saved));
-    expect(validateDraft(editRow(d, "c1", { expr: " " }))).toEqual({ "c1-source": expect.stringMatching(/needs a source/) });
+    expect(validateDraft(setSource(d, "c1", "q1", " "))).toEqual({ "c1-source": expect.stringMatching(/needs a source/) });
     expect(validateDraft(editRow(d, "c3", { allowed: "x".repeat(101) }))).toHaveProperty("c3-allowed");
     expect(validateDraft({ ...d, dedupe: [] })).toHaveProperty("dedupe");
     expect(validateDraft(cleared(d))).toEqual({ columns: expect.stringMatching(/at least one column/) });
@@ -178,5 +183,81 @@ describe("checks, said on the field that fixes them", () => {
     expect([rowIdOf("c12-size"), rowIdOf("name"), rowIdOf("dedupe")]).toEqual(["c12", null, null]);
     const labels = errorLabels(addRow(d));
     expect([labels.name, labels["c2-size"], labels["c4-name"]]).toEqual(["Table name", "amount, size", "Column 4, name"]);
+  });
+});
+
+describe("query cards: one list of columns, a source per card", () => {
+  const two = spec({
+    ...saved,
+    queries: [
+      saved.queries[0]!,
+      { id: "q2", name: "DWH codes", query: "SELECT * FROM t WHERE TLBTCD IN (4785) AND RMAPID = 'X'", mapping: [{ column: "ref_id", expr: "row.TLBDS1" }, { column: "amount", expr: "scale(row.TLBF04, -2)" }, { column: "drcr", expr: "row.TLBDC1" }] },
+    ],
+  });
+  const cards = cardRefs(two);
+
+  it("the cards of a spec, or the one to come", () => {
+    expect(cards).toEqual([{ id: "q1", name: "Host codes" }, { id: "q2", name: "DWH codes" }]);
+    expect(cardRefs(spec())).toEqual([{ id: "q1", name: "Query 1" }]);
+  });
+
+  it("draftOf and specWith round trip with two cards: each card keeps its own mapping", () => {
+    const d = draftOf(two);
+    expect(d.rows.map((r) => [r.name, r.exprs])).toEqual([
+      ["ref_id", { q1: "row.TLBF15", q2: "row.TLBDS1" }], ["amount", { q1: "scale(row.TLBF04, -2)", q2: "scale(row.TLBF04, -2)" }], ["drcr", { q1: "", q2: "row.TLBDC1" }],
+    ]);
+    expect(canonicalJson(specWith(two, d))).toBe(canonicalJson(two));
+    expect(canonicalJson(draftValue(two, d))).toBe(canonicalJson(savedValue(two)));
+    const edited = specWith(two, setSource(d, "c3", "q2", "trimmed(row.TLBDC1)"));
+    expect(edited.queries!.map((q) => q.mapping!.find((m) => m.column === "drcr")!.expr)).toEqual(["", "trimmed(row.TLBDC1)"]);
+  });
+
+  it("a card saved without a mapping starts with the first card's sources, and that reads as a change to save", () => {
+    const { mapping: _m, ...bare } = two.queries![1]!;
+    const s = spec({ ...two, queries: [two.queries![0]!, bare] });
+    const d = draftOf(s);
+    expect(d.rows.map((r) => exprIn(r, "q2"))).toEqual(["row.TLBF15", "scale(row.TLBF04, -2)", ""]);
+    expect(canonicalJson(draftValue(s, d))).not.toBe(canonicalJson(savedValue(s)));
+    expect(sameSources(d, "q2", "q1")).toBe(true);
+  });
+
+  it("a card added takes the first card's sources; only the differences need editing; removed, its sources go", () => {
+    const d = draftOf(two);
+    const added = withCard(d, "q1", "q3");
+    expect(added.rows.map((r) => exprIn(r, "q3"))).toEqual(added.rows.map((r) => exprIn(r, "q1")));
+    expect(sameSources(added, "q3", "q1")).toBe(true);
+    expect(sameSources(setSource(added, "c1", "q3", "row.X"), "q3", "q1")).toBe(false);
+    expect(withoutCard(added, "q3").rows.every((r) => !("q3" in r.exprs))).toBe(true);
+  });
+
+  it("a start fills every card the same way", () => {
+    const d = fromQuery(EMPTY_DRAFT, ["A"], ["q1", "q2"]);
+    expect(d.rows[0]!.exprs).toEqual({ q1: "row.A", q2: "row.A" });
+    expect(hostLayout(EMPTY_DRAFT, ["q1", "q2"]).rows[0]!.exprs).toEqual({ q1: "row.TLBTCD", q2: "row.TLBTCD" });
+  });
+
+  it("a required column needs a source in every card; the problem names the cards without one", () => {
+    const d = draftOf(two);
+    expect(validateDraft(d, cards)).toEqual({});
+    const e = validateDraft(setSource(d, "c1", "q2", ""), cards);
+    expect(e["c1-source"]).toBe("A required column needs a source in every query card: pick one in DWH codes.");
+    const both = validateDraft(setSource(setSource(d, "c1", "q2", ""), "c1", "q1", ""), cards);
+    expect(both["c1-source"]).toMatch(/pick one in Host codes and DWH codes\.$/);
+    // an optional column may stay empty in a card
+    expect(validateDraft(setSource(d, "c3", "q2", ""), cards)).toEqual({});
+  });
+
+  it("after a blocked save, the card to show is one a required column has no source in, unless the one shown is", () => {
+    const d = setSource(draftOf(two), "c1", "q2", "");
+    expect(cardToFix(d, cards, "q1")).toBe("q2");
+    expect(cardToFix(d, cards, "q2")).toBeNull();
+    expect(cardToFix(draftOf(two), cards, "q1")).toBeNull();
+  });
+
+  it("a spec without cards keeps no mapping", () => {
+    const d = draftOf(spec(saved));
+    const out = specWith(spec({ ...saved, queries: undefined }), d);
+    expect(["table" in out, "queries" in out]).toEqual([true, false]);
+    expect(draftValue(spec({ ...saved, queries: undefined }), d).mappings).toBeNull();
   });
 });

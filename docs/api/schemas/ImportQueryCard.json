@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportQueryCard",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^q[1-9]\\d{0,2}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "query": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000
+    },
+    "mapping": {
+      "maxItems": 200,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "column": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,62}$"
+          },
+          "expr": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        },
+        "required": [
+          "column",
+          "expr"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "query"
+  ],
+  "additionalProperties": false
+}

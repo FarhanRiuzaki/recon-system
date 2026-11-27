@@ -34,7 +34,8 @@ const READY: ImportPreviewDto = {
   ready: true, columns: ["ACCT", "AMT"], rows: [{ ACCT: "1", AMT: "10" }, { ACCT: "2", AMT: null }], total: 2, capped: false,
   hash: "abcdef0123456789", mapped: [], unmapped: [],
 };
-const spec = (query: string) => ({ query, readinessQuery: "SELECT 1" }) as unknown as ImportFeedSpec;
+const spec = (query: string, more: { id: string; name: string; query: string }[] = []) =>
+  ({ queries: [{ id: "q1", name: "Query 1", query }, ...more], readinessQuery: "SELECT 1" }) as unknown as ImportFeedSpec;
 
 let root: Root | null = null;
 let qc: QueryClient;
@@ -64,13 +65,20 @@ describe("testKey and testBlock", () => {
     expect(testKey({ date: "2026-11-01", spec: spec("SELECT a"), mapped: true })).not.toBe(a);
     expect(testKey({ date: "2026-11-01", spec: spec("SELECT a"), feedId: "f1" })).toBe(a);
     expect(testKey({ date: "2026-11-01", feedId: "f1" })).not.toBe(testKey({ date: "2026-11-01", feedId: "f2" }));
+    // each query card's test is its own
+    expect(testKey({ date: "2026-11-01", feedId: "f1", queryId: "q1" })).not.toBe(testKey({ date: "2026-11-01", feedId: "f1", queryId: "q2" }));
   });
 
   it("says why Test can't run: no host connection, a query missing, no date", () => {
     expect(testBlock({ date: "2026-11-01", spec: spec("SELECT a"), noConnection: true })).toBe("Set the host connection first.");
     expect(testBlock({ date: "2026-11-01", spec: spec(" "), noConnection: false })).toBe("Write the query and the readiness query first.");
-    expect(testBlock({ date: "", noConnection: false })).toBe("Pick a MIS date first.");
-    expect(testBlock({ date: "2026-11-01", noConnection: false })).toBeNull();
+    expect(testBlock({ date: "", feedId: "f1", noConnection: false })).toBe("Pick a MIS date first.");
+    expect(testBlock({ date: "2026-11-01", feedId: "f1", noConnection: false })).toBeNull();
+    expect(testBlock({ date: "2026-11-01", noConnection: false })).toBe("Write the query first.");
+    // the card tested is the one whose query counts
+    const two = spec("SELECT a", [{ id: "q2", name: "Query 2", query: "" }]);
+    expect(testBlock({ date: "2026-11-01", spec: two, queryId: "q1", noConnection: false })).toBeNull();
+    expect(testBlock({ date: "2026-11-01", spec: two, queryId: "q2", noConnection: false })).toBe("Write the query and the readiness query first.");
   });
 });
 
@@ -84,6 +92,20 @@ describe("QueryTest", () => {
     expect(status()!.textContent).toContain("2 rows; 2 columns.");
     expect(table()).not.toBeNull();
     expect(calls.at(-1)!.url).toBe("/api/imports/feeds/preview");
+  });
+
+  it("sends the query card it tests, with the spec as edited or for the saved feed", async () => {
+    await mount({ spec: spec("SELECT a"), queryId: "q1" });
+    await act(async () => button("Test query").click());
+    await settle();
+    expect(JSON.parse(calls.at(-1)!.body!)).toMatchObject({ queryId: "q1" });
+    await act(async () => root?.unmount());
+    await mount({ feedId: "f1", queryId: "q2", cardName: "DWH codes" });
+    await act(async () => [...document.querySelectorAll("button")].find((b) => b.textContent === "Test query (DWH codes)")!.click());
+    await settle();
+    expect(calls.at(-1)!.url).toBe("/api/imports/feeds/f1/preview");
+    expect(JSON.parse(calls.at(-1)!.body!)).toEqual({ date: expect.any(String), queryId: "q2" });
+    expect(document.querySelector('table[aria-label="Query rows of DWH codes"]')).not.toBeNull();
   });
 
   it("takes a result off the screen once the query it ran changes, and hands columns only for the query on screen", async () => {

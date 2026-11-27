@@ -1,14 +1,14 @@
 // The read-only comparison of this engine against what import-host loaded (spec §10, plan Task 15): per MIS date, the
-// DWH rows mapped as a run would map them, against the rows of the date's IMPORTED batch in staging, column by column,
-// and the content hash against the batch's. Only SELECTs: the DWH through checkSelect, staging through its pool.
+// DWH rows of every query card mapped as a run would map them (each card through its own mapping), against the rows of
+// the date's IMPORTED batch in staging, column by column, and the batch's content hash against the batch's. Only SELECTs: the DWH through checkSelect, staging through its pool.
 import { and, eq } from "drizzle-orm";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import type { Tx } from "../../kernel/db";
 import { connectorOf, hostCredential } from "./connections";
 import type { FeedRow } from "./engine";
-import { contentHash } from "./hash";
+import { batchHash } from "./hash";
 import { compileAll, mapRow } from "./mapping";
-import { validateRow } from "./rules";
+import { codesInTwoCards, twiceReadMessage, validateRow } from "./rules";
 import { history } from "./staging/history-table";
 import { batchValues, keyOf } from "./staging/load";
 import { staging } from "./staging/pool";
@@ -18,7 +18,10 @@ export type DateComparison = {
   date: string;
   /** same: every row and column equal and the hash too; differs: see `differences`; no_batch: nothing IMPORTED in history; not_ready: the DWH has nothing yet. */
   result: "same" | "differs" | "no_batch" | "not_ready";
+  /** Rows the DWH gave, every card together. */
   dwhRows: number;
+  /** Rows each card gave, in card order. */
+  cards: { id: string; name: string; rows: number }[];
   stagingRows: number;
   hashSame: boolean | null;
   differences: string[];
@@ -41,31 +44,41 @@ function norm(v: string | null, type: string): string | null {
 export async function compareDate(on: Tx, feed: FeedRow, date: string, st: Tx = staging()): Promise<DateComparison> {
   const spec = feed.spec as ImportFeedSpec;
   const table = spec.table!;
+  if (!spec.queries?.length || !spec.readinessQuery || !table) throw new Error("The feed needs its queries, its readiness query and its table to be compared.");
   const cred = await hostCredential(on);
   const c = connectorOf(cred.options, cred.password);
   let read: Awaited<ReturnType<typeof readDate>>;
   try {
-    read = await readDate(c, spec, date);
+    read = await readDate(c, spec.readinessQuery, spec.queries, date);
   } finally {
     void c.close().catch(() => {});
   }
-  const base = { date, dwhRows: 0, stagingRows: 0, hashSame: null, differences: [] as string[] };
+  const base = { date, dwhRows: 0, cards: [] as DateComparison["cards"], stagingRows: 0, hashSame: null, differences: [] as string[] };
   if (!read.ready) return { ...base, result: "not_ready" };
+  const cards = read.cards;
+  const dwhRows = cards.reduce((n, c) => n + c.rows.length, 0);
+  const perCard = cards.map((c) => ({ id: c.id, name: c.name, rows: c.rows.length }));
   const h = history();
   const [batch] = await st.select({ id: h.id, hash: h.fileHash }).from(h)
     .where(and(eq(h.source, spec.historySource), eq(h.fileName, `${spec.batchPrefix}:${date}`), eq(h.status, "IMPORTED")));
-  if (!batch) return { ...base, dwhRows: read.rows.length, result: "no_batch" };
+  if (!batch) return { ...base, dwhRows, cards: perCard, result: "no_batch" };
   const differences: string[] = [];
-  const compiled = compileAll(spec.mapping ?? []);
-  if ("error" in compiled) throw new Error(`Mapping: ${compiled.column}: ${compiled.error}`);
+  // a code two cards read: a run fails the date, so this engine wouldn't load it as it reads now
+  const column = spec.codeRules?.column ?? "TLBTCD";
+  const twice = cards.length > 1 ? codesInTwoCards(cards, column) : [];
+  if (twice.length) differences.push(twiceReadMessage(column, twice));
   const ours = new Map<string, Record<string, string | null>>();
-  for (const raw of read.rows) {
-    const m = mapRow(raw, spec.codeRules, compiled);
-    if (!("values" in m)) { differences.push(`A DWH row isn't loadable: ${"unmapped" in m ? m.unmapped : m.error}`); continue; }
-    const errors = validateRow(m.values, table);
-    if (errors.length) { differences.push(`A DWH row is invalid: ${errors.join("; ")}`); continue; }
-    const k = JSON.stringify(keyOf(table, m.values));
-    if (!ours.has(k)) ours.set(k, m.values);
+  for (const card of cards) {
+    const compiled = compileAll(spec.queries?.find((q) => q.id === card.id)?.mapping ?? []);
+    if ("error" in compiled) throw new Error(`Mapping of ${card.name}: ${compiled.column}: ${compiled.error}`);
+    for (const raw of card.rows) {
+      const m = mapRow(raw, spec.codeRules, compiled);
+      if (!("values" in m)) { differences.push(`A DWH row isn't loadable: ${"unmapped" in m ? m.unmapped : m.error}`); continue; }
+      const errors = validateRow(m.values, table);
+      if (errors.length) { differences.push(`A DWH row is invalid: ${errors.join("; ")}`); continue; }
+      const k = JSON.stringify(keyOf(table, m.values));
+      if (!ours.has(k)) ours.set(k, m.values);
+    }
   }
   const theirs = new Map<string, Record<string, string | null>>();
   const stored = await batchValues(st, table, batch.id);
@@ -79,6 +92,6 @@ export async function compareDate(on: Tx, feed: FeedRow, date: string, st: Tx = 
     }
   }
   for (const k of theirs.keys()) if (!ours.has(k)) differences.push(`Key ${k}: in the batch, not mapped from the DWH now`);
-  const hashSame = contentHash(read.columns, read.rows) === batch.hash.trim();
-  return { date, dwhRows: read.rows.length, stagingRows: stored.length, hashSame, differences, result: differences.length || !hashSame ? "differs" : "same" };
+  const hashSame = batchHash(cards) === batch.hash.trim();
+  return { date, dwhRows, cards: perCard, stagingRows: stored.length, hashSame, differences, result: differences.length || !hashSame ? "differs" : "same" };
 }

@@ -3,6 +3,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
+import { eq } from "drizzle-orm";
 import { resetData } from "../../../../../test/helpers/app";
 import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY } from "../../../../../test/helpers/dwh";
 import { resetStaging, STAGING_SCHEMA, stagingSql } from "../../../../../test/helpers/staging";
@@ -18,9 +19,8 @@ const D = "2026-11-03";
 const J = 2026307;
 const spec: ImportFeedSpec = {
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-11-02", due: { time: "06:30", graceMinutes: 30 },
-  query: KAI_QUERY, readinessQuery: READY_QUERY,
+  queries: [{ id: "q1", name: "Query 1", query: KAI_QUERY, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) }], readinessQuery: READY_QUERY,
   table: { name: "stg_kai_host", columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) },
-  mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })),
   codeRules: { column: "TLBTCD", rules: [{ code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true }] },
 };
 let dwh: Awaited<ReturnType<typeof fakeDwh>>;
@@ -44,7 +44,22 @@ describe("compareDate", () => {
     await dwh.insert([kaiRow(J), kaiRow(J, { TLBF16: 2, TLTXOK: "N" })]);
     expect((await compareDate(db, feed, D)).result).toBe("no_batch");
     await processDate(db, feed, D, { trigger: "manual" });
-    expect(await compareDate(db, feed, D)).toEqual({ date: D, result: "same", dwhRows: 2, stagingRows: 2, hashSame: true, differences: [] });
+    expect(await compareDate(db, feed, D)).toEqual({ date: D, result: "same", dwhRows: 2, cards: [{ id: "q1", name: "Query 1", rows: 2 }], stagingRows: 2, hashSame: true, differences: [] });
+  });
+
+  it("a feed of two cards compares both against the one batch, and its hash over both", async () => {
+    const q1 = spec.queries![0]!;
+    const queries = [
+      { ...q1, name: "Payments", query: KAI_QUERY.replace("IN (4624, 4625)", "IN (4624)") },
+      { ...q1, id: "q2", name: "Fees", query: KAI_QUERY.replace("IN (4624, 4625)", "IN (4625)") },
+    ];
+    const codeRules = { column: "TLBTCD", rules: ["4624", "4625"].map((code) => ({ code, sourceType: "HOST", transactionType: "KAI", verified: true })) };
+    [feed] = await db.update(importFeeds).set({ spec: { ...spec, queries, codeRules } }).where(eq(importFeeds.id, feed.id)).returning() as [FeedRow];
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBTCD: 4625, TLBF16: 2 })]);
+    await processDate(db, feed, D, { trigger: "manual" });
+    expect(await compareDate(db, feed, D)).toEqual({
+      date: D, result: "same", dwhRows: 2, cards: [{ id: "q1", name: "Payments", rows: 1 }, { id: "q2", name: "Fees", rows: 1 }], stagingRows: 2, hashSame: true, differences: [],
+    });
   });
 
   it("reports a staging value that differs, a row staging lacks, and a DWH that changed since (the hash)", async () => {

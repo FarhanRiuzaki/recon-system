@@ -46,18 +46,18 @@ export const importsController = () =>
       if (!f) throw notFound("import feed");
       return f;
     }, { guard: "import.view" })
-    /** A spec as edited (not saved) read on one MIS date, nothing written. */
+    /** A spec as edited (not saved): one of its query cards read on one MIS date, nothing written. */
     .post("/v1/imports/feeds/preview", async (c) => {
       const b = await body(c, ImportPreviewSpecBody);
       checkSpec(b.spec);
-      return preview(c.ctx, b.spec, b.date);
+      return preview(c.ctx, b.spec, b.date, b.queryId);
     }, { guard: "import.view" })
-    /** The saved feed read on one MIS date, nothing written. */
+    /** The saved feed: one of its query cards read on one MIS date, nothing written. */
     .post("/v1/imports/feeds/:id/preview", async (c) => {
       const b = await body(c, ImportPreviewBody);
       const f = await feedById(idParam(c.params.id, "import feed"));
       if (!f) throw notFound("import feed");
-      return preview(c.ctx, f.spec, b.date);
+      return preview(c.ctx, f.spec, b.date, b.queryId);
     }, { guard: "import.view" })
     /** The target table: the DDL Create would run, Create, Adopt an existing one, add one nullable column. */
     .get("/v1/imports/feeds/:id/table/ddl", ({ params }) => tableDdl(idParam(params.id, "import feed")), { guard: "import.view" })

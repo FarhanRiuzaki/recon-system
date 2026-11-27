@@ -1,7 +1,7 @@
 // Feed config checks on save, and Preview over a HISTORY_TLHIST stand-in (test/helpers/dwh.ts): NOT READY, a real day,
 // the hash, the mapped rows with their problems, the code gate, the 50-row cut.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import type { ImportFeedDto, ImportFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
+import type { ImportFeedDto, ImportFeedSpec, ImportPreviewDto, ImportQueryCard } from "@starterkit/shared/contracts/imports";
 import { HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY, TLHIST_COLUMNS } from "../../../../../test/helpers/dwh";
@@ -13,9 +13,8 @@ const D = "2026-11-03";
 const J = 2026307;
 const spec = (more: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 },
-  query: KAI_QUERY, readinessQuery: READY_QUERY,
+  queries: [{ id: "q1", name: "Query 1", query: KAI_QUERY, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) }], readinessQuery: READY_QUERY,
   table: { name: "stg_kai_host", columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) },
-  mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })),
   codeRules: { column: "TLBTCD", rules: [
     { code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true },
     { code: "4625", sourceType: "HOST", transactionType: "KAI", verified: false },
@@ -38,6 +37,9 @@ beforeEach(async () => {
   await call("PUT", "/v1/imports/connections/host", { token: sa, body: { engine: "mssql", host: "dwh", port: 1433, database: "stg_host", user: "u", tls: false, connectTimeoutSeconds: 5, statementTimeoutSeconds: 60, password: "p" } });
 });
 
+/** The spec's one card with `more`. */
+const card = (more: Partial<ImportQueryCard> = {}): ImportFeedSpec => spec({ queries: [{ ...spec().queries![0]!, ...more }] });
+
 const create = (s: object, name = "KAI host") => call("POST", "/v1/imports/feeds", { token: sa, body: { name, spec: s } });
 const message = async (r: Response) => ((await r.json()) as { error: { message: string } }).error.message;
 const preview = async (s: ImportFeedSpec, date = D) => {
@@ -54,16 +56,16 @@ describe("a feed's spec is checked on save", () => {
   });
 
   it.each([
-    [{ query: "select * into x from t where d = :julian_mis_date" }, "Query: The query must be a plain SELECT: INTO isn't allowed."],
-    [{ query: 'SELECT "TLBTCD" FROM "HISTORY_TLHIST"' }, "Query: filter on one MIS date with :julian_mis_date (or :mis_date)."],
-    [{ readinessQuery: "select 1; select 2" }, "Readiness query: The query must be one SELECT, without ';'."],
-    [{ mapping: [...HOST_BILLER_MAPPING, { column: "nope", expr: "row.A" }] }, "Mapping: nope isn't a column of the table."],
-    [{ mapping: HOST_BILLER_MAPPING.filter((m) => m.column !== "ref_id") }, "Mapping: ref_id is required, so it needs an expression."],
-    [{ mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "rc" ? { column: "rc", expr: "exec(row.A)" } : m)) }, "Mapping: rc: The function exec() is not allowed."],
-    [{ codeRules: { column: "TLBXX", rules: [] } }, "Code rules: the query doesn't select TLBXX."],
-    [{ schedule: { crons: ["30 6 * * *", "30 6 * * *"], maxMinutes: 30 } }, "Schedule: a cron is listed twice."],
-  ] as [Partial<ImportFeedSpec>, string][])("refuses %o", async (more, why) => {
-    const r = await create(spec(more));
+    [card({ query: "select * into x from t where d = :julian_mis_date" }), "Query: The query must be a plain SELECT: INTO isn't allowed."],
+    [card({ query: 'SELECT "TLBTCD" FROM "HISTORY_TLHIST"' }), "Query: filter on one MIS date with :julian_mis_date (or :mis_date)."],
+    [spec({ readinessQuery: "select 1; select 2" }), "Readiness query: The query must be one SELECT, without ';'."],
+    [card({ mapping: [...HOST_BILLER_MAPPING, { column: "nope", expr: "row.A" }] }), "Mapping: nope isn't a column of the table."],
+    [card({ mapping: HOST_BILLER_MAPPING.filter((m) => m.column !== "ref_id") }), "Mapping: ref_id is required, so it needs an expression."],
+    [card({ mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "rc" ? { column: "rc", expr: "exec(row.A)" } : m)) }), "Mapping: rc: The function exec() is not allowed."],
+    [spec({ codeRules: { column: "TLBXX", rules: [] } }), "Code rules: the query doesn't select TLBXX."],
+    [spec({ schedule: { crons: ["30 6 * * *", "30 6 * * *"], maxMinutes: 30 } }), "Schedule: a cron is listed twice."],
+  ] as [ImportFeedSpec, string][])("refuses %#", async (s, why) => {
+    const r = await create(s);
     expect([r.status, await message(r)]).toEqual([400, why]);
   });
 
@@ -118,11 +120,68 @@ describe("preview", () => {
   });
 
   it("needs the queries and a saved host connection; a viewer may not", async () => {
-    const r = await call("POST", "/v1/imports/feeds/preview", { token: sa, body: { date: D, spec: spec({ query: undefined }) } });
+    const r = await call("POST", "/v1/imports/feeds/preview", { token: sa, body: { date: D, spec: spec({ queries: undefined }) } });
     expect([r.status, await message(r)]).toEqual([400, "Write the query and the readiness query to preview a date."]);
     await db.delete(importConnections);
     expect((await call("POST", "/v1/imports/feeds/preview", { token: sa, body: { date: D, spec: spec() } })).status).toBe(409);
     expect((await call("POST", "/v1/imports/feeds/preview", { token: await signIn("viewer"), body: { date: D, spec: spec() } })).status).toBe(403);
     expect((await call("POST", "/v1/imports/feeds/preview", { token: sa, body: { date: "2026-02-30", spec: spec() } })).status).toBe(400);
+  });
+});
+
+describe("query cards (owner 27 Nov)", () => {
+  const cols = TLHIST_COLUMNS.map((c) => `"${c}"`).join(", ");
+  const where = (codes: string) => `FROM "HISTORY_TLHIST" WHERE "JULIAN_MIS_DATE" = :julian_mis_date AND "TLBTCD" IN (${codes})`;
+  const mapping = HOST_BILLER_MAPPING.map((m) => ({ ...m }));
+  const payments: ImportQueryCard = { id: "q1", name: "Payments", query: `SELECT ${cols} ${where("4624")}`, mapping };
+  const fees: ImportQueryCard = {
+    id: "q2", name: "Fees", query: `SELECT ${cols}, 'fee' AS "KIND" ${where("4625")}`,
+    mapping: mapping.map((m) => (m.column === "remark" ? { column: "remark", expr: 'row.KIND + " " + trimmed(row.TLBTPN)' } : m)),
+  };
+  const codeRules = { column: "TLBTCD", rules: ["4624", "4625"].map((code) => ({ code, sourceType: "HOST", transactionType: "KAI", verified: true })) };
+  const two = (b: Partial<ImportQueryCard> = {}) => spec({ queries: [payments, { ...fees, ...b }], codeRules });
+
+  it("two cards save; each is checked as the one query was, named by its card", async () => {
+    expect((await create(two())).status).toBe(201);
+    for (const [s, why] of [
+      [two({ name: " payments " }), "Queries: two queries are named payments. Give each its own name."],
+      [two({ id: "q1" }), "Queries: two queries have the id q1."],
+      [two({ query: "SELECT 1" }), "Fees: filter on one MIS date with :julian_mis_date (or :mis_date)."],
+      [two({ mapping: [...fees.mapping!, { column: "nope", expr: "row.A" }] }), "Mapping of Fees: nope isn't a column of the table."],
+      [two({ mapping: fees.mapping!.filter((m) => m.column !== "ref_id") }), "Mapping of Fees: ref_id is required, so it needs an expression."],
+      [two({ query: 'SELECT "TLBF16" FROM "HISTORY_TLHIST" WHERE "JULIAN_MIS_DATE" = :julian_mis_date' }), "Code rules: Fees doesn't select TLBTCD."],
+      [two({ query: `SELECT ${cols} ${where("4624, 4625")}` }), "Queries: a code is read by more than one query, so its rows would load twice: TLBTCD 4624 (Payments, Fees). Keep each code in one query."],
+      [spec({ queries: [payments, { ...fees, query: `SELECT ${cols} ${where("4624, 4625")}` }, { ...fees, id: "q3", name: "More", query: `SELECT ${cols} ${where("4625")}` }] }),
+        "Queries: codes are read by more than one query, so their rows would load twice: TLBTCD 4624 (Payments, Fees); TLBTCD 4625 (Fees, More). Keep each code in one query."],
+    ] as [ImportFeedSpec, string][]) {
+      const r = await create(s);
+      expect([r.status, await message(r)]).toEqual([400, why]);
+    }
+  });
+
+  it("a card without a mapping keeps the scheduler off", async () => {
+    const f = (await (await create(two({ mapping: undefined }))).json()) as ImportFeedDto;
+    expect(f.missing).toEqual(["Create or adopt the target table.", "Map the table's columns."]);
+  });
+
+  it("preview reads the card asked for (the first one by default), mapped through its own mapping", async () => {
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBTCD: 4625, TLBF16: 3 })]);
+    const first = await preview(two());
+    expect([first.total, first.columns]).toEqual([1, [...TLHIST_COLUMNS]]);
+    expect(first.mapped[0]!.values).toMatchObject({ transaction_code: "4624", remark: "KAI PAY 104655 X" });
+    const r = await call("POST", "/v1/imports/feeds/preview", { token: sa, body: { date: D, spec: two(), queryId: "q2" } });
+    const second = (await r.json()) as ImportPreviewDto;
+    expect([second.total, second.columns.at(-1)]).toEqual([1, "KIND"]);
+    expect(second.mapped[0]!.values).toMatchObject({ transaction_code: "4625", remark: "fee KAI PAY 104655 X" });
+    expect([second.mapped[0]!.errors, second.unmapped]).toEqual([[], []]);
+    // the card's own hash: the batch's when the feed has one card
+    expect(second.hash).toBe(contentHash(second.columns, second.rows));
+    // the saved feed: the same, by queryId; an unknown card is a 400
+    const f = (await (await create(two())).json()) as ImportFeedDto;
+    const saved = (await (await call("POST", `/v1/imports/feeds/${f.id}/preview`, { token: sa, body: { date: D, queryId: "q2" } })).json()) as ImportPreviewDto;
+    expect(saved.hash).toBe(second.hash);
+    const unknown = await call("POST", `/v1/imports/feeds/${f.id}/preview`, { token: sa, body: { date: D, queryId: "q9" } });
+    expect([unknown.status, await message(unknown)]).toEqual([400, "The feed has no query q9. Save the query first, or preview another one."]);
+    expect((await call("POST", `/v1/imports/feeds/${f.id}/preview`, { token: sa, body: { date: D, queryId: "x1" } })).status).toBe(400);
   });
 });

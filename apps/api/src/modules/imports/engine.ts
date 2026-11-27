@@ -1,7 +1,9 @@
 // The import engine (spec §5): import-host's engine.py, one batch = one feed × one MIS date, with its semantics
 // unchanged. Per date: readiness → fetch → hash → decide (history) → claim the PROCESSING row → map, validate, dedupe,
 // replace the earlier versions' rows, insert, mark IMPORTED, in one staging transaction; any failure rolls it back and
-// marks the batch FAILED. Every outcome is one import_checks row (NOT READY included, which history never records).
+// marks the batch FAILED. A feed's query cards (owner 27 Nov) are read in order and load together as that one batch,
+// each card's rows mapped through its own mapping; a code found in the rows of two cards fails the date (it would load
+// twice). Every outcome is one import_checks row (NOT READY included, which history never records).
 // A run (one job) is one import_runs row with a heartbeat, so Monitoring tells a stuck run from an idle one.
 import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
@@ -11,9 +13,9 @@ import type { Tx } from "../../kernel/db";
 import { log } from "../../kernel/log";
 import { ConnectorError } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
-import { contentHash } from "./hash";
-import { compileAll, mapRow, type Raw } from "./mapping";
-import { validateRow } from "./rules";
+import { batchHash } from "./hash";
+import { compileAll, type CompiledMapping, mapRow } from "./mapping";
+import { codesInTwoCards, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import {
   claim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
@@ -21,7 +23,7 @@ import {
 import { countRows, deleteRows, existingKeys, insertRows, keyOf } from "./staging/load";
 import { stagingForJobs } from "./staging/pool";
 import { tableExists } from "./staging/table";
-import { readDate } from "./source";
+import { type CardRead, readDate } from "./source";
 
 export type Outcome = "SUCCESS" | "DRY_RUN" | "SKIPPED" | "NOT_READY" | "FAILED";
 export type FeedRow = typeof importFeeds.$inferSelect;
@@ -58,10 +60,11 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   const tag = { feedId: feed.id, feed: feed.name, date, dryRun: !!o.dryRun };
   let read: Awaited<ReturnType<typeof readDate>>;
   try {
+    if (!spec.queries?.length || !spec.readinessQuery) throw new ImportFailure("Write the query and the readiness query first.");
     const cred = await hostCredential(on);
     const c = connectorOf(cred.options, cred.password);
     try {
-      read = await readDate(c, spec, date);
+      read = await readDate(c, spec.readinessQuery, spec.queries, date);
     } finally {
       void c.close().catch(() => {});
     }
@@ -75,32 +78,33 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
     await check(on, feed, date, o, "not_ready", { message: "The source hasn't loaded this date yet." });
     return "NOT_READY";
   }
-  const hash = contentHash(read.columns, read.rows);
+  const hash = batchHash(read.cards);
+  const total = read.cards.reduce((n, c) => n + c.rows.length, 0);
   const st = stagingForJobs();
   let d = await decide(st, spec.historySource, name, hash, !o.dryRun);
   if (o.force && d.action === SKIP_IMPORTED) d = { ...d, action: REVISION, historyId: null };
   if (d.action === IN_PROGRESS) {
-    await check(on, feed, date, o, "skipped", { rows: read.rows.length, historyId: d.historyId, message: "Another run is loading this date." });
+    await check(on, feed, date, o, "skipped", { rows: total, historyId: d.historyId, message: "Another run is loading this date." });
     return "SKIPPED";
   }
   if (d.action === SKIP_IMPORTED) {
-    await check(on, feed, date, o, "skipped", { rows: read.rows.length, historyId: d.historyId, message: "The same content is already imported." });
+    await check(on, feed, date, o, "skipped", { rows: total, historyId: d.historyId, message: "The same content is already imported." });
     return "SKIPPED";
   }
   if (d.action === SKIP_FAILED) {
-    await check(on, feed, date, o, "failed", { rows: read.rows.length, historyId: d.historyId, message: "The same content already failed: fix the cause, then retry the date." });
+    await check(on, feed, date, o, "failed", { rows: total, historyId: d.historyId, message: "The same content already failed: fix the cause, then retry the date." });
     return "FAILED";
   }
   let historyId: string | null = null;
   if (!o.dryRun) {
-    historyId = await claim(st, { source: spec.historySource, fileName: name, fileDate: date, fileSize: read.rows.length, fileHash: hash, previousId: d.replaceIds[0] ?? null });
+    historyId = await claim(st, { source: spec.historySource, fileName: name, fileDate: date, fileSize: total, fileHash: hash, previousId: d.replaceIds[0] ?? null });
     if (!historyId) {
-      await check(on, feed, date, o, "skipped", { rows: read.rows.length, message: "Another run claimed this date just now." });
+      await check(on, feed, date, o, "skipped", { rows: total, message: "Another run claimed this date just now." });
       return "SKIPPED";
     }
   }
   try {
-    const counts = await load(st, spec, name, read.rows, historyId, d.replaceIds, !!o.dryRun);
+    const counts = await load(st, spec, name, read.cards, historyId, d.replaceIds, !!o.dryRun);
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
       rows: counts.totalRows, inserted: counts.insertedRows, replaced: counts.replacedRows, historyId,
       message: `${counts.duplicateInFile} duplicate in the batch, ${counts.alreadyInDb} already in the table${d.rerunIds.length ? "; rerun as asked" : ""}.`,
@@ -111,19 +115,29 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
     const message = messageOf(e);
     if (!(e instanceof ImportFailure)) log.error({ ...tag, historyId, err: { name: (e as Error).name } }, "import date failed");
     if (historyId) await markFailed(st, historyId, message).catch(() => {}); // else reclaimed as stale after 60 minutes
-    await check(on, feed, date, o, "failed", { rows: read.rows.length, historyId, message });
+    await check(on, feed, date, o, "failed", { rows: total, historyId, message });
     return "FAILED";
   }
 }
 
 /**
  * Map, validate, dedupe and (unless a dry run) replace and insert, in one staging transaction (engine.py `load_batch`).
- * A dry run's transaction is read-only and rolled back; it answers what it would have written.
+ * Every card's rows, in card order, each through its own mapping, are the one batch. A dry run's transaction is
+ * read-only and rolled back; it answers what it would have written.
  */
-async function load(st: Tx, spec: ImportFeedSpec, name: string, raws: Raw[], historyId: string | null, replaceIds: string[], dryRun: boolean): Promise<Counts> {
+async function load(st: Tx, spec: ImportFeedSpec, name: string, cards: CardRead[], historyId: string | null, replaceIds: string[], dryRun: boolean): Promise<Counts> {
   const table = spec.table!;
-  const compiled = compileAll(spec.mapping ?? []);
-  if ("error" in compiled) throw new ImportFailure(`Mapping: ${compiled.column}: ${compiled.error}.`);
+  const several = cards.length > 1;
+  // a code two cards both read would load its rows twice: refused before anything is written
+  const column = spec.codeRules?.column ?? "TLBTCD";
+  const twice = several ? codesInTwoCards(cards, column) : [];
+  if (twice.length) throw new ImportFailure(twiceReadMessage(column, twice));
+  const mappings: { card: CardRead; compiled: CompiledMapping }[] = [];
+  for (const card of cards) {
+    const compiled = compileAll(spec.queries?.find((q) => q.id === card.id)?.mapping ?? []);
+    if ("error" in compiled) throw new ImportFailure(`${several ? `Mapping of ${card.name}` : "Mapping"}: ${compiled.column}: ${compiled.error}.`);
+    mappings.push({ card, compiled });
+  }
   let result: Counts | undefined;
   try {
     await st.transaction(async (tx) => {
@@ -131,15 +145,18 @@ async function load(st: Tx, spec: ImportFeedSpec, name: string, raws: Raw[], his
       const problems = new Map<string, number>();
       const invalid: string[] = [];
       const mapped: Record<string, string | null>[] = [];
-      for (const raw of raws) {
-        const m = mapRow(raw, spec.codeRules, compiled);
-        if ("unmapped" in m) { problems.set(m.unmapped, (problems.get(m.unmapped) ?? 0) + 1); continue; }
-        if ("error" in m) { invalid.push(m.error); continue; }
-        const errors = validateRow(m.values, table);
-        if (errors.length) { invalid.push(errors.join("; ")); continue; }
-        mapped.push(m.values);
+      for (const { card, compiled } of mappings) {
+        const where = several ? `${card.name}: ` : "";
+        for (const raw of card.rows) {
+          const m = mapRow(raw, spec.codeRules, compiled);
+          if ("unmapped" in m) { problems.set(m.unmapped, (problems.get(m.unmapped) ?? 0) + 1); continue; }
+          if ("error" in m) { invalid.push(where + m.error); continue; }
+          const errors = validateRow(m.values, table);
+          if (errors.length) { invalid.push(where + errors.join("; ")); continue; }
+          mapped.push(m.values);
+        }
       }
-      const total = raws.length;
+      const total = cards.reduce((n, c) => n + c.rows.length, 0);
       if (problems.size) {
         throw new ImportFailure(`${[...problems.values()].reduce((a, b) => a + b, 0)} of ${total} rows can't be loaded: ${[...problems].map(([r, n]) => `${r} (${n})`).join("; ")}`);
       }

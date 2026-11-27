@@ -43,10 +43,15 @@ const asTab = (v: string | null): Tab => (v === "source" ? "query" : TABS.some((
 function steps(feed: ImportFeedDto, hasHost: boolean): { id: string; label: string; description: string; done: boolean; tab: Tab; go: string }[] {
   const rules = feed.spec.codeRules?.rules ?? [];
   const verified = rules.filter((r) => r.verified).length;
+  const cards = feed.spec.queries ?? [];
+  const many = cards.length > 1;
   return [
     { id: "host", label: "Host connection", description: "The DWH every host feed reads, set once for all of them.", done: hasHost, tab: "query", go: "Set host connection" },
-    { id: "query", label: "Query", description: "One SELECT for one MIS date, tested on a date.", done: !!feed.spec.query, tab: "query", go: "Write the query" },
-    { id: "mapping", label: "Table and mapping", description: "The new table's columns and where each value comes from.", done: !!feed.spec.table && !!feed.spec.mapping?.length, tab: "table", go: "Map the fields" },
+    // done once every query card has its query, and every card its sources
+    { id: "query", label: "Query", description: many ? `${cards.length} query cards, each one SELECT for one MIS date, tested on a date.` : "One SELECT for one MIS date, tested on a date.",
+      done: cards.length > 0 && cards.every((q) => !!q.query.trim()), tab: "query", go: "Write the query" },
+    { id: "mapping", label: "Table and mapping", description: many ? "The new table's columns and where each value comes from, in every query card." : "The new table's columns and where each value comes from.",
+      done: !!feed.spec.table && cards.length > 0 && cards.every((q) => !!q.mapping?.length), tab: "table", go: "Map the fields" },
     { id: "table", label: "Create or adopt the table", description: "Create it in the staging database, or use the one the earlier import job made.", done: feed.tableState !== "missing", tab: "table", go: "Create or adopt the table" },
     // one code not verified still fails its dates, so the step is done only when all are
     { id: "codes", label: "Verify codes", description: rules.length ? `${verified} of ${rules.length} codes verified. A date with a code not verified fails until it is checked.` : "No code rules: every row the query gives is loaded.", done: verified === rules.length, tab: "table", go: "Check the codes" },

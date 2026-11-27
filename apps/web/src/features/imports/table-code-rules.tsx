@@ -5,17 +5,13 @@ import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { RefreshIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
-import { statusChip, type StatusChipData } from "@/lib/shared/categories";
+import { statusChip } from "@/lib/shared/categories";
 import type { CodeRule } from "./table-model";
 
 const verifiedChip = (v: boolean) => (v ? statusChip("ready", "Verified") : statusChip("check", "Not verified"));
 
-/** The code rules at a glance (the panel header): every code verified, or how many still fail their date. */
-export function rulesChip(rules: readonly CodeRule[]): StatusChipData | null {
-  if (!rules.length) return null;
-  const open = rules.filter((r) => !r.verified).length;
-  return open ? statusChip("check", `${open} of ${rules.length} not verified`) : statusChip("ready", "All verified");
-}
+// the panel header's chip lives in import-model.ts, so a screen that loads this editor later can show it at once
+export { rulesChip } from "./import-model";
 
 /** Where a code's rows come from and their transaction type, as read back. */
 const ruleText = (r: CodeRule) => [r.sourceType || "No source type", r.transactionType || "Transaction type from the row's provider"].join(" · ");
@@ -23,20 +19,21 @@ const ruleText = (r: CodeRule) => [r.sourceType || "No source type", r.transacti
 /**
  * The code rules of a feed (one per value of the DWH's transaction code the query reads): its source type, its
  * transaction type ("" = taken from the row) and whether its mapping was checked on real rows. A code not verified yet
- * fails its date. `readOnly` reads them back as text; `onReadAgain` (null = hidden) reads the codes from the query again,
- * keeping what was set for the codes still there.
+ * fails its date. `readOnly` reads them back as text; `onReadAgain` (null = hidden) reads the codes from the query again
+ * (`from`: "the query", or "the queries" for a feed of several query cards), keeping what was set for the codes still there.
  */
-export function CodeRulesEditor({ rules, onChange, readOnly = false, onReadAgain, idPrefix = "tm-rule" }: {
+export function CodeRulesEditor({ rules, onChange, readOnly = false, onReadAgain, idPrefix = "tm-rule", from = "the query" }: {
   rules: readonly CodeRule[];
   onChange: (code: string, patch: Partial<Omit<CodeRule, "code">>) => void;
   readOnly?: boolean;
   onReadAgain?: (() => void) | null;
   idPrefix?: string;
+  from?: "the query" | "the queries";
 }) {
   return (
     <div className="grid gap-4">
       {!rules.length ? (
-        <p className="text-body-sm text-fg-3">No codes yet: every row of the query is loaded. Codes show here once the query filters on the DWH&apos;s transaction code.</p>
+        <p className="text-body-sm text-fg-3">No codes yet: every row {from === "the query" ? "of the query" : "the queries give"} is loaded. Codes show here once {from === "the query" ? "the query filters" : "a query filters"} on the DWH&apos;s transaction code.</p>
       ) : readOnly ? (
         <ul aria-label="Code rules" className="grid divide-y divide-line">
           {rules.map((r) => (
@@ -83,7 +80,7 @@ export function CodeRulesEditor({ rules, onChange, readOnly = false, onReadAgain
         </>
       )}
       {!readOnly && onReadAgain && (
-        <div><Button type="button" variant="secondary" onClick={onReadAgain}><Icon icon={RefreshIcon} />Read codes from the query again</Button></div>
+        <div><Button type="button" variant="secondary" onClick={onReadAgain}><Icon icon={RefreshIcon} />Read codes from {from} again</Button></div>
       )}
     </div>
   );

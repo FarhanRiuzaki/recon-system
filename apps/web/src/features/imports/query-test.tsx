@@ -20,6 +20,10 @@ export type QueryTestProps = {
   spec?: ImportFeedSpec;
   /** The saved feed: POST /api/imports/feeds/{feedId}/preview. */
   feedId?: string;
+  /** The query card to read (and map through its mapping); the first card when left out. */
+  queryId?: string;
+  /** The card's name, said to a screen reader on the button when a page has one test per card. */
+  cardName?: string;
   /** Show the rows as the table would get them (the mapping applied), with each row's problems. */
   mapped?: boolean;
   /** The query's columns after a ready test, for a mapping editor. */
@@ -29,13 +33,17 @@ export type QueryTestProps = {
 };
 
 /** What a result belongs to: a result shows only while these are what is on screen (sources' QueryField does the same). */
-export const testKey = (p: { date: string; spec?: ImportFeedSpec; feedId?: string; mapped?: boolean }): string =>
-  JSON.stringify([p.date, p.spec ?? null, p.spec ? null : (p.feedId ?? null), !!p.mapped]);
+export const testKey = (p: { date: string; spec?: ImportFeedSpec; feedId?: string; queryId?: string; mapped?: boolean }): string =>
+  JSON.stringify([p.date, p.spec ?? null, p.spec ? null : (p.feedId ?? null), p.queryId ?? null, !!p.mapped]);
+
+/** The card a test reads in a spec: `queryId`'s, or the first. */
+const cardIn = (spec: ImportFeedSpec, queryId?: string) => (queryId ? spec.queries?.find((q) => q.id === queryId) : spec.queries?.[0]);
 
 /** Why Test can't run now, or null. */
-export function testBlock(p: { date: string; spec?: ImportFeedSpec; noConnection: boolean }): string | null {
+export function testBlock(p: { date: string; spec?: ImportFeedSpec; feedId?: string; queryId?: string; noConnection: boolean }): string | null {
   if (p.noConnection) return "Set the host connection first.";
-  if (p.spec && (!p.spec.query?.trim() || !p.spec.readinessQuery?.trim())) return "Write the query and the readiness query first.";
+  if (p.spec && (!cardIn(p.spec, p.queryId)?.query.trim() || !p.spec.readinessQuery?.trim())) return "Write the query and the readiness query first.";
+  if (!p.spec && !p.feedId) return "Write the query first.";
   if (!p.date) return "Pick a MIS date first.";
   return null;
 }
@@ -48,25 +56,25 @@ type Run = { key: string; busy: boolean; result?: ImportPreviewDto; error?: { te
  * ran on, so editing either takes it off the screen. Results are announced through a status region that is always in
  * the DOM. Without a saved host connection (its GET is 404) the test is blocked and says how to set one.
  */
-export function QueryTest({ spec, feedId, mapped, onColumns, onNoConnection, id }: QueryTestProps) {
+export function QueryTest({ spec, feedId, queryId, cardName, mapped, onColumns, onNoConnection, id }: QueryTestProps) {
   const conn = useHostConnection();
   const noConnection = conn.data === null;
   const [date, setDate] = useState(misDate());
   const [run, setRun] = useState<Run | null>(null);
-  const key = testKey({ date, spec, feedId, mapped });
+  const key = testKey({ date, spec, feedId, queryId, mapped });
   const latest = useRef(key);
   useEffect(() => { latest.current = key; }, [key]);
   const mine = run?.key === key ? run : null;
   const busy = !!mine?.busy;
-  const blocked = testBlock({ date, spec, noConnection });
+  const blocked = testBlock({ date, spec, feedId, queryId, noConnection });
 
   async function go() {
     const k = key;
     setRun({ key: k, busy: true });
     try {
       const r = spec
-        ? await api<ImportPreviewDto>("/api/imports/feeds/preview", { method: "POST", body: JSON.stringify({ date, spec }) })
-        : await api<ImportPreviewDto>(feedUrl(feedId!, "preview"), { method: "POST", body: JSON.stringify({ date }) });
+        ? await api<ImportPreviewDto>("/api/imports/feeds/preview", { method: "POST", body: JSON.stringify({ date, spec, queryId }) })
+        : await api<ImportPreviewDto>(feedUrl(feedId!, "preview"), { method: "POST", body: JSON.stringify({ date, queryId }) });
       setRun({ key: k, busy: false, result: r });
       // a result for inputs no longer on screen hands nothing on
       if (latest.current === k && r.ready && r.columns.length) onColumns?.(r.columns);
@@ -88,7 +96,7 @@ export function QueryTest({ spec, feedId, mapped, onColumns, onNoConnection, id 
       <div className="flex flex-wrap items-end gap-3">
         <Field id={`${id}-date`} label="MIS date"><Input id={`${id}-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="md:w-44" /></Field>
         <BlockedButton type="button" variant="secondary" reason={blocked} disabled={busy} aria-busy={busy || undefined} onClick={() => void go()}>
-          {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{label}
+          {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{label}{cardName && <span className="sr-only"> ({cardName})</span>}
         </BlockedButton>
       </div>
       {noConnection && (
@@ -114,7 +122,7 @@ export function QueryTest({ spec, feedId, mapped, onColumns, onNoConnection, id 
       </div>
       {p?.ready && p.total > 0 && (
         <div className="scroll-quiet mt-3 max-h-96 overflow-auto rounded-md border border-line">
-          <Table aria-label={mapped ? "Mapped rows" : "Query rows"}>
+          <Table aria-label={`${mapped ? "Mapped rows" : "Query rows"}${cardName ? ` of ${cardName}` : ""}`}>
             <TableHeader><TableRow>{mapped && <TableHead>Problems</TableHead>}{columns.map((c) => <TableHead key={c} className="font-mono">{c}</TableHead>)}</TableRow></TableHeader>
             <TableBody>
               {(mapped ? p.mapped.map((m) => ({ values: m.values ?? {}, errors: m.errors })) : p.rows.map((r) => ({ values: r, errors: [] as string[] }))).map((r, i) => (

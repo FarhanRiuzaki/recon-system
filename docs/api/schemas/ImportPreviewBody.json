@@ -6,6 +6,10 @@
     "date": {
       "type": "string",
       "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+    },
+    "queryId": {
+      "type": "string",
+      "pattern": "^q[1-9]\\d{0,2}$"
     }
   },
   "required": [

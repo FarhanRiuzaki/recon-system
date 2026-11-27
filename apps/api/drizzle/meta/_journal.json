@@ -589,6 +589,13 @@
       "when": 1795774563626,
       "tag": "0083_import_crons",
       "breakpoints": true
+    },
+    {
+      "idx": 84,
+      "version": "7",
+      "when": 1795781702227,
+      "tag": "0084_import_query_cards",
+      "breakpoints": true
     }
   ]
 }

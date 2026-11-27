@@ -1,7 +1,7 @@
 // What a feed's spec must hold to be saved (spec §4–§6). Only the parts that are there are checked: a feed may be saved
 // incomplete while its scheduler is off. A problem is a 400 that names its part.
-import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { SYSTEM_COLUMNS } from "@starterkit/shared/imports";
+import type { ImportFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
+import { codeRulesFromQuery, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 import { ApiError } from "../../kernel/errors";
 import { checkSelect, ConnectorError } from "../ingest";
 import { compileAll } from "./mapping";
@@ -19,8 +19,45 @@ function select(label: string, q: string): void {
   if (!usesDate(q)) throw bad(`${label}: filter on one MIS date with :julian_mis_date (or :mis_date).`);
 }
 
+/** One card's mapping against the table (`label` names the card). */
+function mapping(label: string, m: ImportMapping, t: ImportFeedSpec["table"]): void {
+  if (!t) throw bad(`${label}: define the target table first.`);
+  const names = t.columns.map((c) => c.name);
+  const stray = m.find((x) => !names.includes(x.column));
+  if (stray) throw bad(`${label}: ${stray.column} isn't a column of the table.`);
+  const twice = m.find((x, i) => m.findIndex((y) => y.column === x.column) !== i);
+  if (twice) throw bad(`${label}: ${twice.column} is mapped twice.`);
+  const unmapped = t.columns.find((c) => c.required && !m.some((x) => x.column === c.name && x.expr.trim() !== ""));
+  if (unmapped) throw bad(`${label}: ${unmapped.name} is required, so it needs an expression.`);
+  const compiled = compileAll(m);
+  if ("error" in compiled) throw bad(`${label}: ${compiled.column}: ${compiled.error}.`);
+}
+
+/**
+ * The query cards (owner 27 Nov): each a checked SELECT on one MIS date; ids and names (any case) unique; a code (a
+ * TLBTCD list of a query) read by one card only, or its rows would load twice. A feed of one card says "Query" as
+ * before cards existed; several name the card.
+ */
+function cards(qs: NonNullable<ImportFeedSpec["queries"]>): void {
+  const ids = qs.map((q) => q.id);
+  const dupId = ids.find((id, i) => ids.indexOf(id) !== i);
+  if (dupId) throw bad(`Queries: two queries have the id ${dupId}.`);
+  const names = qs.map((q) => q.name.trim().toLowerCase());
+  const dupName = qs.find((_, i) => names.indexOf(names[i]!) !== i);
+  if (dupName) throw bad(`Queries: two queries are named ${dupName.name.trim()}. Give each its own name.`);
+  for (const q of qs) select(qs.length === 1 ? "Query" : q.name, q.query);
+  const readBy = new Map<string, string[]>();
+  for (const q of qs) for (const r of codeRulesFromQuery(q.query, "")?.rules ?? []) readBy.set(r.code, [...(readBy.get(r.code) ?? []), q.name]);
+  const twice = [...readBy].filter(([, by]) => by.length > 1);
+  if (twice.length) {
+    const what = twice.map(([code, by]) => `TLBTCD ${code} (${by.join(", ")})`).join("; ");
+    throw bad(`Queries: ${twice.length === 1 ? "a code is" : "codes are"} read by more than one query, so ${twice.length === 1 ? "its" : "their"} rows would load twice: ${what}. Keep each code in one query.`);
+  }
+}
+
 export function checkSpec(spec: ImportFeedSpec): void {
-  if (spec.query !== undefined) select("Query", spec.query);
+  const qs = spec.queries ?? [];
+  cards(qs);
   if (spec.readinessQuery !== undefined) select("Readiness query", spec.readinessQuery);
   const t = spec.table;
   if (t) {
@@ -36,25 +73,16 @@ export function checkSpec(spec: ImportFeedSpec): void {
     const missing = t.dedupe.find((d) => !names.includes(d.column));
     if (missing) throw bad(`Table: the dedupe key's column ${missing.column} isn't a column of the table.`);
   }
-  if (spec.mapping) {
-    if (!t) throw bad("Mapping: define the target table first.");
-    const names = t.columns.map((c) => c.name);
-    const stray = spec.mapping.find((m) => !names.includes(m.column));
-    if (stray) throw bad(`Mapping: ${stray.column} isn't a column of the table.`);
-    const twice = spec.mapping.find((m, i) => spec.mapping!.findIndex((x) => x.column === m.column) !== i);
-    if (twice) throw bad(`Mapping: ${twice.column} is mapped twice.`);
-    const unmapped = t.columns.find((c) => c.required && !spec.mapping!.some((m) => m.column === c.name && m.expr.trim() !== ""));
-    if (unmapped) throw bad(`Mapping: ${unmapped.name} is required, so it needs an expression.`);
-    const compiled = compileAll(spec.mapping);
-    if ("error" in compiled) throw bad(`Mapping: ${compiled.column}: ${compiled.error}.`);
-  }
+  // each card's mapping fills the one table, checked against it as a feed's one mapping was
+  for (const q of qs) if (q.mapping) mapping(qs.length === 1 ? "Mapping" : `Mapping of ${q.name}`, q.mapping, t);
   if (spec.codeRules) {
     const codes = spec.codeRules.rules.map((r) => r.code);
     const dup = codes.find((c, i) => codes.indexOf(c) !== i);
     if (dup) throw bad(`Code rules: ${dup} is listed twice.`);
-    if (spec.query !== undefined && !new RegExp(`\\b${spec.codeRules.column}\\b`, "i").test(spec.query)) {
-      throw bad(`Code rules: the query doesn't select ${spec.codeRules.column}.`);
-    }
+    // every card's rows go through the code rules, so every card selects their column
+    const col = new RegExp(`\\b${spec.codeRules.column}\\b`, "i");
+    const blind = qs.find((q) => !col.test(q.query));
+    if (blind) throw bad(`Code rules: ${qs.length === 1 ? "the query doesn't" : `${blind.name} doesn't`} select ${spec.codeRules.column}.`);
   }
   if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
 }

@@ -1,7 +1,7 @@
 "use client";
 
 import { type AriaAttributes, cloneElement, type ReactElement, type ReactNode, useEffect, useReducer, useRef, useState } from "react";
-import { BlockedButton, Checkbox, EditorRow, EditToggle, Facts, Field, InfoTip, RequiredNote } from "@starterkit/ui/ds";
+import { BlockedButton, Checkbox, EditorRow, EditToggle, Facts, Field, InfoTip, Notice, RequiredNote, Segmented } from "@starterkit/ui/ds";
 import { plural } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -11,8 +11,8 @@ import { Select } from "@starterkit/ui/ui/select";
 import { COLUMN_TYPES, type ColumnType } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import {
-  addRow, cleared, type ColumnRow, type DraftErrors, editRow, fromQuery, hostLayout, queryColumnOf, readColumn, removeRow, rowIdOf, SIZE_LABEL, SIZE_NOTE, sizeKind, SYSTEM_COLUMNS_TEXT,
-  type TableDraft, toggleDedupe, toggleNormalize, typeText,
+  addRow, type CardRef, cardToFix, cleared, type ColumnRow, type DraftErrors, editRow, exprIn, FIRST_CARD, fromQuery, hostLayout, queryColumnOf, readColumn, removeRow,
+  rowIdOf, sameSources, setSource, SIZE_LABEL, SIZE_NOTE, sizeKind, SYSTEM_COLUMNS_TEXT, type TableDraft, toggleDedupe, toggleNormalize, typeText,
 } from "./table-model";
 
 type Control = ReactElement<{ "aria-describedby"?: string; "aria-invalid"?: AriaAttributes["aria-invalid"]; "aria-required"?: AriaAttributes["aria-required"] }>;
@@ -60,8 +60,11 @@ function SourceText({ expr }: { expr: string }) {
   return <>Expression <span className="font-mono text-mono break-all text-fg">{expr}</span></>;
 }
 
-/** A column read back in one line: name; type, required, dedupe key, allowed values; its source. */
-function ColumnLine({ r, keyAt, normalize }: { r: ColumnRow; keyAt: number; normalize: boolean }) {
+/**
+ * A column read back in one line: name; type, required, dedupe key, allowed values; its source in the card shown
+ * (`expr`), and, for a card after the first, whether it differs from the first card's (`differs`: that card's name).
+ */
+function ColumnLine({ r, keyAt, normalize, expr, differs }: { r: ColumnRow; keyAt: number; normalize: boolean; expr: string; differs?: string | null }) {
   const facts = [
     r.required ? "Required" : null,
     keyAt >= 0 ? `Dedupe key ${keyAt + 1}${normalize ? ", trimmed, any case" : ""}` : null,
@@ -73,7 +76,7 @@ function ColumnLine({ r, keyAt, normalize }: { r: ColumnRow; keyAt: number; norm
       <span className="min-w-0 text-body-sm text-fg-2">
         <span className="font-mono text-mono text-fg">{typeText(r)}</span>{facts.map((f) => <span key={f}> · {f}</span>)}
       </span>
-      <span className="min-w-0 text-body-sm text-fg-2 md:col-start-2">Source: <SourceText expr={r.expr} /></span>
+      <span className="min-w-0 text-body-sm text-fg-2 md:col-start-2">Source: <SourceText expr={expr} />{differs && <span className="text-fg-3"> · differs from {differs}</span>}</span>
     </div>
   );
 }
@@ -98,12 +101,39 @@ function DedupeLine({ d, idPrefix, error }: { d: TableDraft; idPrefix: string; e
 
 type Start = "query" | "host" | "empty";
 
+/**
+ * Which query card a part of the screen shows (2+ cards): a Segmented of the cards' names that scrolls inside its box
+ * on a narrow screen (never the page). The Table and mapping tab and the wizard show the same card in every panel.
+ */
+export function CardPick({ cards, value, onChange, label = "Query card" }: { cards: readonly CardRef[]; value: string; onChange: (id: string) => void; label?: string }) {
+  return (
+    <div className="scroll-quiet max-w-full overflow-x-auto py-1">
+      <Segmented label={label} value={value} onChange={onChange} options={cards.map((c) => ({ value: c.id, label: c.name }))} />
+    </div>
+  );
+}
+
+/** The editor's card switch: "Sources from" and the cards. */
+function CardSwitch({ cards, value, onChange }: { cards: readonly CardRef[]; value: string; onChange: (id: string) => void }) {
+  return (
+    <div className="flex min-w-0 flex-wrap items-center gap-x-3">
+      <span aria-hidden="true" className="text-body-sm text-fg-2">Sources from</span>
+      <CardPick cards={cards} value={value} onChange={onChange} label="Sources from" />
+    </div>
+  );
+}
+
 export type TableMappingEditorProps = {
   /** The draft (table-model.ts `draftOf`); every edit comes back through `onChange` as the next draft. */
   value: TableDraft;
   onChange: (next: TableDraft) => void;
-  /** The tested query's columns: the sources a column can take, and a start. Empty = not tested yet. */
-  queryColumns: readonly string[];
+  /** Each card's tested query columns, by card id: the sources a column can take there, and a start. None = not tested yet. */
+  queryColumns: Readonly<Record<string, readonly string[]>>;
+  /** The feed's query cards (left out: one). With two or more, "Sources from" picks the card whose sources show. */
+  cards?: readonly CardRef[];
+  /** The card shown, when the caller keeps it (Test mapping shows the same one); else the editor keeps it. */
+  card?: string;
+  onCard?: (id: string) => void;
   /** Problems to show (`validateDraft`), once a save was tried; their rows stay open. */
   errors?: DraftErrors;
   /** Raise to open the rows with a problem and move focus to the first one (a blocked save). */
@@ -122,8 +152,22 @@ export type TableMappingEditorProps = {
  * replaces columns); one line per column, read back, that opens to edit on the EditorRow grid (name, type, size,
  * source, expression, allowed values, required, dedupe key); the dedupe key in its order. Controlled: it keeps only
  * which rows are open. Focus follows: an added row's name, the next row after a remove, the first problem on `reveal`.
+ * Query cards: the columns are one list, each column's source is per card; with two or more cards "Sources from" picks
+ * the card whose sources show and change (its own tested columns feed the picker), a card after the first says where
+ * it differs from the first, and a card with every source the first card's says so. One card looks as it always did.
  */
-export function TableMappingEditor({ value: d, onChange, queryColumns, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm" }: TableMappingEditorProps) {
+export function TableMappingEditor({ value: d, onChange, queryColumns, cards: given, card: shownCard, onCard, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm" }: TableMappingEditorProps) {
+  const cards = given?.length ? given : [FIRST_CARD];
+  const first = cards[0]!;
+  const [ownCard, setOwnCard] = useState(first.id);
+  const card = cards.find((c) => c.id === (shownCard ?? ownCard)) ?? first;
+  const setCard = onCard ?? setOwnCard;
+  const multi = cards.length > 1;
+  const columnsOf = queryColumns[card.id] ?? [];
+  const lineOf = (r: ColumnRow) => {
+    const expr = exprIn(r, card.id);
+    return { expr, differs: multi && card.id !== first.id && expr.trim() !== exprIn(r, first.id).trim() ? first.name : null };
+  };
   const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
   const [replacing, setReplacing] = useState<Start | null>(null);
   const replaced = useRef(false);
@@ -148,6 +192,10 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
   if (reveal !== seen) {
     setSeen(reveal);
     if (problemRows.size) setOpen(new Set([...open, ...problemRows]));
+    // a required column without a source in a card other than the one shown: show that card (its error names it); a
+    // caller that keeps the card does this itself when it raises `reveal` (cardToFix)
+    const to = onCard ? null : cardToFix(d, cards, card.id);
+    if (to) setOwnCard(to);
     focus({ on: '[aria-invalid="true"], [data-invalid]' });
   }
   const isOpen = (id: string) => open.has(id) || problemRows.has(id);
@@ -163,11 +211,12 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
     return (
       <div className="grid gap-4">
         <Facts items={[["Table name", d.name ? <span className="font-mono text-mono">{d.name}</span> : <span className="text-fg-3">Not named yet</span>]]} />
+        {multi && d.rows.length > 0 && <CardSwitch cards={cards} value={card.id} onChange={setCard} />}
         {d.rows.length ? (
           <ol aria-label="Columns and their sources" className="grid divide-y divide-line">
             {d.rows.map((r) => {
               const keyAt = d.dedupe.findIndex((k) => k.id === r.id);
-              return <li key={r.id} className="py-2.5 first:pt-0 last:pb-0"><ColumnLine r={r} keyAt={keyAt} normalize={!!d.dedupe[keyAt]?.normalize} /></li>;
+              return <li key={r.id} className="py-2.5 first:pt-0 last:pb-0"><ColumnLine r={r} keyAt={keyAt} normalize={!!d.dedupe[keyAt]?.normalize} {...lineOf(r)} /></li>;
             })}
           </ol>
         ) : <p className="text-body-sm text-fg-3">No columns yet. They show here once someone who manages imports defines the table.</p>}
@@ -177,7 +226,8 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
   }
 
   const apply = (k: Start) => {
-    onChange(k === "query" ? fromQuery(d, queryColumns) : k === "host" ? hostLayout(d) : cleared(d));
+    const ids = cards.map((c) => c.id);
+    onChange(k === "query" ? fromQuery(d, columnsOf, ids) : k === "host" ? hostLayout(d, ids) : cleared(d));
     setOpen(new Set());
     focus({ row: 0, on: '[data-focus="edit"]' });
   };
@@ -206,8 +256,9 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
       {!fixed && (
         <div data-start role="group" aria-labelledby={`${idPrefix}-start`} className="flex flex-wrap items-center gap-2">
           <span id={`${idPrefix}-start`} className="text-body-sm text-fg-2">{d.rows.length ? "Start again from" : "Start from"}</span>
-          <BlockedButton type="button" variant="secondary" reason={queryColumns.length ? null : "Test the query above first: its columns are the starting point."}
-            onClick={() => start("query")}>The query&apos;s columns</BlockedButton>
+          <BlockedButton type="button" variant="secondary"
+            reason={columnsOf.length ? null : multi ? `Test ${card.name} above first: its columns are the starting point.` : "Test the query above first: its columns are the starting point."}
+            onClick={() => start("query")}>{multi ? `${card.name}'s columns` : <>The query&apos;s columns</>}</BlockedButton>
           <Button type="button" variant="secondary" onClick={() => start("host")}>The host-biller layout</Button>
           {d.rows.length > 0 && <Button type="button" variant="caution" onClick={() => start("empty")}>Clear all columns</Button>}
         </div>
@@ -219,6 +270,15 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
         {errors.columns && <p className="flex items-start gap-1.5 text-body-sm text-down-ink"><Icon icon={FailedIcon} className="mt-0.5 size-3.5 shrink-0" />{errors.columns}</p>}
       </div>
 
+      {multi && d.rows.length > 0 && (
+        <div className="grid gap-2">
+          <CardSwitch cards={cards} value={card.id} onChange={setCard} />
+          {card.id !== first.id && sameSources(d, card.id, first.id) && (
+            <Notice>{card.name} has the same source as {first.name} for every column: change only the ones its rows read differently.</Notice>
+          )}
+        </div>
+      )}
+
       {d.rows.length > 0 && (
         <ol ref={listRef} aria-label="Columns and their sources" className="grid divide-y divide-line border-y border-line">
           {d.rows.map((r, i) => {
@@ -228,14 +288,16 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
             const id = `${idPrefix}-${r.id}`;
             const err = (f: string) => errors[`${r.id}-${f}`];
             const label = r.name.trim() || `column ${i + 1}`;
-            const col = queryColumnOf(r.expr);
-            const pick = col !== null && (queryColumns.includes(col) || !queryColumns.length) ? col : r.expr.trim() === "" ? "" : EXPR;
-            const sources = queryColumns.length ? queryColumns : col ? [col] : [];
+            const line = lineOf(r);
+            const expr = line.expr;
+            const col = queryColumnOf(expr);
+            const pick = col !== null && (columnsOf.includes(col) || !columnsOf.length) ? col : expr.trim() === "" ? "" : EXPR;
+            const sources = columnsOf.length ? columnsOf : col ? [col] : [];
             const size = sizeKind(r.type);
             return (
               <li key={r.id} data-row={r.id} className="grid gap-3 py-3">
                 <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1 pt-1"><ColumnLine r={r} keyAt={keyAt} normalize={!!key?.normalize} /></div>
+                  <div className="min-w-0 flex-1 pt-1"><ColumnLine r={r} keyAt={keyAt} normalize={!!key?.normalize} {...line} /></div>
                   <span className="flex shrink-0 items-center gap-1">
                     <EditToggle open={shown} onToggle={() => toggle(r.id, i)} name={label} data-focus={shown ? "done" : "edit"} />
                     {!fixed && (
@@ -262,10 +324,10 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
                         </EditorField>
                       )}
                     </>}
-                    <EditorField id={`${id}-source`} label="Source" required={r.required} error={err("source")}
-                      note={queryColumns.length ? undefined : "Test the query above to pick from its columns."}>
+                    <EditorField id={`${id}-source`} label={multi ? `Source in ${card.name}` : "Source"} required={r.required} error={err("source")}
+                      note={columnsOf.length ? undefined : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns."}>
                       <Select id={`${id}-source`} value={pick} className="md:max-w-80"
-                        onChange={(e) => edit(r.id, { expr: e.target.value === EXPR ? (r.expr || readColumn(queryColumns[0] ?? "X")) : e.target.value ? readColumn(e.target.value) : "" })}>
+                        onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value === EXPR ? (expr || readColumn(columnsOf[0] ?? "X")) : e.target.value ? readColumn(e.target.value) : ""))}>
                         <option value="">Empty</option>
                         {sources.map((c) => <option key={c} value={c}>{c}</option>)}
                         <option value={EXPR}>An expression</option>
@@ -273,7 +335,7 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
                     </EditorField>
                     {pick === EXPR && (
                       <EditorField id={`${id}-expr`} label="Expression" help={EXPRESSION_HELP}>
-                        <Input id={`${id}-expr`} value={r.expr} onChange={(e) => edit(r.id, { expr: e.target.value })} maxLength={1000}
+                        <Input id={`${id}-expr`} value={expr} onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value))} maxLength={1000}
                           autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono" />
                       </EditorField>
                     )}
@@ -315,8 +377,8 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, errors = 
 
       {replacing && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setReplacing(null); }} auditFields={false} reasons={[]} destructive
-          title={replacing === "empty" ? "Clear all columns" : replacing === "host" ? "Start again from the host-biller layout" : "Start again from the query's columns"}
-          description={`The ${plural(d.rows.length, "column", "columns")}, their sources and the dedupe key are replaced${replacing === "empty" ? " by none" : ""}. Nothing is saved until you save the table and mapping.`}
+          title={replacing === "empty" ? "Clear all columns" : replacing === "host" ? "Start again from the host-biller layout" : `Start again from ${multi ? `${card.name}'s` : "the query's"} columns`}
+          description={`The ${plural(d.rows.length, "column", "columns")}, their sources${multi ? " in every query card" : ""} and the dedupe key are replaced${replacing === "empty" ? " by none" : ""}. Nothing is saved until you save the table and mapping.`}
           impact={["Edits to the columns are lost.", "The table name and the code rules stay as they are."]}
           actionLabel={replacing === "empty" ? "Clear columns" : "Replace columns"}
           onCloseAutoFocus={(e) => {

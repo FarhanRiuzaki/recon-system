@@ -4,7 +4,7 @@
 import type { ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
 import type { CheckResult, DateState, HistoryStatus, RunStatus, SchedulerState } from "@starterkit/shared/imports";
 import { formatNumber } from "@starterkit/ui/lib/format";
-import { statusChips } from "@/lib/shared/categories";
+import { statusChip, statusChips, type StatusChipData } from "@/lib/shared/categories";
 
 /** A feed's MIS date (Monitoring's grid, a date's dialog). */
 export const dateChip = statusChips<DateState>({
@@ -109,3 +109,10 @@ export const historyRowsText = (h: Pick<ImportHistoryDto, "totalRows" | "inserte
 export const NEW_FEED_REASON = "Only someone who manages imports creates feeds.";
 
 export const feedHref = (id: string) => `/imports/feeds/${encodeURIComponent(id)}`;
+
+/** The code rules at a glance (a panel header, the wizard's review): every code verified, or how many still fail their date. */
+export function rulesChip(rules: readonly { verified: boolean }[]): StatusChipData | null {
+  if (!rules.length) return null;
+  const open = rules.filter((r) => !r.verified).length;
+  return open ? statusChip("check", `${open} of ${rules.length} not verified`) : statusChip("ready", "All verified");
+}

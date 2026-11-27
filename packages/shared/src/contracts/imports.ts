@@ -1,7 +1,7 @@
 import { z } from "zod";
 import {
   BATCH_PREFIX, CHECK_RESULTS, COLUMN_NAME, COLUMN_TYPES, DATE_STATES, HISTORY_SOURCE, HISTORY_STATUSES, RUN_STATUSES, RUN_TIME,
-  SCHEDULER_STATES, STG_TABLE_NAME,
+  QUERY_CARD_ID, QUERY_CARD_NAME_MAX, QUERY_CARDS_MAX, SCHEDULER_STATES, STG_TABLE_NAME,
 } from "../imports";
 import { parseCron } from "../cron";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_RUN_SORTS } from "../paging";
@@ -61,6 +61,24 @@ export const ImportCodeRules = z.strictObject({
 });
 export type ImportCodeRules = z.infer<typeof ImportCodeRules>;
 
+/** A target column's source in one query card: a CEL expression over `row`, `code` and `out`; "" = NULL. */
+export const ImportMapping = z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), expr: z.string().max(1000) })).max(200);
+export type ImportMapping = z.infer<typeof ImportMapping>;
+
+/**
+ * One query card (owner 27 Nov): a SELECT for one MIS date over a group of transaction codes the owner decided read
+ * alike, and how its rows fill the feed's one table. Every card of a feed loads into the same table, as one batch per
+ * MIS date; a code belongs to one card only (else its rows would load twice). `id` is stable (q1, q2 …).
+ */
+export const ImportQueryCard = z.strictObject({
+  id: z.string().regex(QUERY_CARD_ID),
+  name: z.string().trim().min(1, "Name the query.").max(QUERY_CARD_NAME_MAX),
+  /** One SELECT for one MIS date, with :julian_mis_date and/or :mis_date. */
+  query: z.string().min(1, "Write the query.").max(20_000),
+  mapping: ImportMapping.optional(),
+});
+export type ImportQueryCard = z.infer<typeof ImportQueryCard>;
+
 /**
  * A feed's settings (spec §4–§6). Everything after `due` may be missing while the scheduler is off (the monitor needs
  * only the history source, prefix, start date and due); turning the scheduler on needs all of it.
@@ -72,13 +90,11 @@ export const ImportFeedSpec = z.strictObject({
   startDate: isoDate,
   /** MIS date D is due on D + 1 at `time`, plus `graceMinutes`. */
   due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720) }),
-  /** One SELECT for one MIS date, with :julian_mis_date and/or :mis_date. */
-  query: z.string().min(1).max(20_000).optional(),
-  /** Any row = the source is loaded for that date. */
+  /** The query cards, read in this order; their rows load together as one batch per MIS date. */
+  queries: z.array(ImportQueryCard).min(1).max(QUERY_CARDS_MAX).optional(),
+  /** Any row = the source is loaded for that date (one for the feed, whatever its cards). */
   readinessQuery: z.string().min(1).max(20_000).optional(),
   table: ImportTable.optional(),
-  /** Each target column from a CEL expression over `row`, `code` and `out` (the columns before it); "" = NULL. */
-  mapping: z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), expr: z.string().max(1000) })).max(200).optional(),
   codeRules: ImportCodeRules.nullable().optional(),
   /** When it runs: one or more crons (Asia/Jakarta); a run still going after `maxMinutes` counts as stuck. */
   schedule: z.strictObject({ crons: z.array(cronText).min(1).max(5), maxMinutes: z.number().int().min(5).max(240) }).optional(),
@@ -273,13 +289,14 @@ export type ImportConnectionDto = z.infer<typeof ImportConnectionDto>;
 export const ImportConnectionTestDto = z.object({ ok: z.boolean(), message: z.string(), code: z.string().nullable(), version: z.string().nullable() });
 export type ImportConnectionTestDto = z.infer<typeof ImportConnectionTestDto>;
 
-// ---- Preview (spec §4.2 Source and Mapping tabs): one MIS date read from the DWH as a run would read it.
+// ---- Preview (spec §4.2 Source and Mapping tabs): one MIS date of one query card read from the DWH as a run would read it.
 
 /** POST /api/imports/feeds/{feedId}/preview: the saved feed on `date`. */
-export const ImportPreviewBody = z.strictObject({ date: isoDate });
+/** `queryId`: the card to read (its rows, and mapped through its mapping); the first card when left out. */
+export const ImportPreviewBody = z.strictObject({ date: isoDate, queryId: z.string().regex(QUERY_CARD_ID).optional() });
 export type ImportPreviewBody = z.infer<typeof ImportPreviewBody>;
 /** POST /api/imports/feeds/preview: a feed's spec as edited (not saved) on `date`. */
-export const ImportPreviewSpecBody = z.strictObject({ date: isoDate, spec: ImportFeedSpec });
+export const ImportPreviewSpecBody = z.strictObject({ date: isoDate, spec: ImportFeedSpec, queryId: z.string().regex(QUERY_CARD_ID).optional() });
 export type ImportPreviewSpecBody = z.infer<typeof ImportPreviewSpecBody>;
 
 export const ImportPreviewDto = z.object({
@@ -291,7 +308,10 @@ export const ImportPreviewDto = z.object({
   /** Rows the query gave (counted up to PREVIEW_COUNT_CAP: `capped`). */
   total: z.number().int(),
   capped: z.boolean(),
-  /** The content hash a run would record for this date (over every row; null when capped). */
+  /**
+   * The content hash of the card's rows (over every row; null when capped): the one a run records for this date when
+   * the feed has one card. A batch of several cards hashes them together (apps/api/src/modules/imports/hash.ts).
+   */
   hash: z.string().nullable(),
   /** The first PREVIEW_ROWS rows mapped, with each one's problems (none without a mapping and table). */
   mapped: z.array(z.object({ values: z.record(z.string(), z.string().nullable()).nullable(), errors: z.array(z.string()) })),

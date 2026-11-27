@@ -17,9 +17,9 @@ import { staging } from "../../staging/pool";
 
 const full = (crons = ["30 6,8 * * *"]): ImportFeedSpec => ({
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 },
-  query: KAI_QUERY, readinessQuery: READY_QUERY,
+  queries: [{ id: "q1", name: "Query 1", query: KAI_QUERY, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) }], readinessQuery: READY_QUERY,
   table: { name: "stg_kai_host", columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) },
-  mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })), codeRules: null, schedule: { crons, maxMinutes: 30 },
+  codeRules: null, schedule: { crons, maxMinutes: 30 },
 });
 
 let sa: string;

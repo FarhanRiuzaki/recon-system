@@ -209,6 +209,30 @@ codes and sample rows listed (as today, owner decision): check the mapping on th
 **Validation:** the table's required columns and allowed values; any invalid row fails the date. A mapped `date` that
 differs from the MIS date is a warning in the check log.
 
+### 4.6 Query cards (owner 27 Nov)
+
+A feed holds one to ten **query cards** (`spec.queries`) instead of one query and one mapping. The owner groups the
+transaction codes (`TLBTCD`) by his own analysis of which ones read alike; each group is a card: an id (`q1`, `q2` …,
+stable when cards are renamed or reordered), a name, its own SELECT (its own columns) and its own mapping into the
+feed's **one** target table. The readiness query and the code rules stay one per feed.
+
+- **One batch.** For a MIS date the readiness query runs once, then every card in order (each a checked plain SELECT
+  on that date, as the one query was). Every card's rows, each mapped through its card's mapping with the feed's code
+  rules, load together as one batch: one `import_file_history` row, one Monitoring cell, one schedule; dedupe,
+  replace-on-rerun and the counts (`file_size`, `total_rows`, inserted, replaced) cover all cards.
+- **A code belongs to one card.** On save, a code that two cards' `TLBTCD IN (…)` lists name is a 400 naming the code
+  and the cards (the column may be bare, quoted or bracketed). At run time the engine checks the rows too: a code found
+  in the rows of two cards fails the date before anything is written, with a message naming the code and the cards,
+  so a query the save check can't read never loads rows twice. With code rules, every card must select their column.
+- **Content hash.** A feed of one card hashes exactly as import-host does (§4.3), so its history stays comparable. A
+  feed of two or more cards: each card's lines as in §4.3, each prefixed by the card's id and a TAB (`q2\t<line>`),
+  all lines sorted together, joined by `\n`, sha256 hex (`apps/api/src/modules/imports/hash.ts`). A row that moves to
+  another card is new content (a revision on the next rerun).
+- **Preview** reads one card (`queryId`, the first when left out): its rows, mapped through its mapping; its hash is the
+  card's own (the batch's when the feed has one card).
+- **Scheduler blockers:** "Write the query." without a card; "Map the table's columns." unless every card has a mapping.
+- Migration `0084_import_query_cards` turned each stored `query`/`mapping` into the card `q1` "Query 1".
+
 ## 5. The engine (port of `import-host/src`)
 
 Worker queue `imports.run`, stately and keyed per feed (one run of a feed at a time). Per feed × date, unchanged from

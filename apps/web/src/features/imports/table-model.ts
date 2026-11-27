@@ -1,17 +1,27 @@
 // The table and mapping editor's draft (Import feed, Table and mapping tab; the New feed wizard reuses it): one row per
-// column of the new staging table with a stable id, the dedupe key by row id (so a rename or a remove keeps it right),
-// the code rules; conversions to and from the feed spec, edits and the checks the API makes, as values. Pure: no React.
-import type { ImportCodeRules, ImportColumn, ImportFeedSpec, ImportTable } from "@starterkit/shared/contracts/imports";
+// column of the new staging table with a stable id and its source in each query card, the dedupe key by row id (so a
+// rename or a remove keeps it right), the code rules; conversions to and from the feed spec, edits and the checks the
+// API makes, as values. Pure: no React.
+//
+// Query cards (owner 27 Nov): the table's columns are one list; each column's source is per card (`exprs` by card id),
+// written to each card's `mapping`. A card the draft has no source for reads as empty; a card added takes the first
+// card's sources (only what its rows read differently needs editing).
+import type { ImportCodeRules, ImportColumn, ImportFeedSpec, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
 import { COLUMN_NAME, type ColumnType, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, STG_TABLE_NAME, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 
 export type CodeRule = ImportCodeRules["rules"][number];
-/** One column of the new table and where its value comes from: a query column (`row.X`) or an expression; "" = empty. */
-export type ColumnRow = { id: string; name: string; type: ColumnType; size: string; required: boolean; allowed: string; expr: string };
+/**
+ * One column of the new table and where its value comes from in each query card (by card id): a query column (`row.X`)
+ * or an expression; "" or no entry = empty.
+ */
+export type ColumnRow = { id: string; name: string; type: ColumnType; size: string; required: boolean; allowed: string; exprs: Readonly<Record<string, string>> };
 /** The dedupe key in its order, by row id; `normalize` = compared trimmed, in any case. */
 export type DedupePart = { id: string; normalize: boolean };
 export type TableDraft = { name: string; rows: ColumnRow[]; dedupe: DedupePart[]; rules: CodeRule[] };
-/** What the draft saves as: the spec's `table`, `mapping` and `codeRules` (null = not defined). */
-export type TableValue = { table: ImportTable | null; mapping: { column: string; expr: string }[] | null; codeRules: ImportCodeRules | null };
+/** A query card as the table and mapping know it: its id (the key of a row's `exprs`) and its name. */
+export type CardRef = { id: string; name: string };
+/** What the draft saves as: the spec's `table`, each card's `mapping` by card id, and `codeRules` (null = not defined). */
+export type TableValue = { table: ImportTable | null; mappings: Record<string, ImportMapping> | null; codeRules: ImportCodeRules | null };
 
 /** The code column of a host query (the DWH's transaction code). */
 export const CODE_COLUMN = "TLBTCD";
@@ -26,6 +36,25 @@ const ALLOWED_LENGTH_MAX = 100;
 export const SYSTEM_COLUMNS_TEXT = `${SYSTEM_COLUMNS.slice(0, -1).join(", ")} and ${SYSTEM_COLUMNS.at(-1)}`;
 
 export const EMPTY_DRAFT: TableDraft = { name: "", rows: [], dedupe: [], rules: [] };
+
+/** A feed without query cards yet maps as its one card to come. */
+export const FIRST_CARD: CardRef = { id: "q1", name: "Query 1" };
+
+/** A card's name to show: its own, or "Query N" by its place while it has none. */
+export const cardLabel = (c: { name: string }, i: number) => c.name.trim() || `Query ${i + 1}`;
+
+/** The query cards of a spec as the table and mapping know them; one card to come when it has none. */
+export function cardRefs(spec: Pick<ImportFeedSpec, "queries">): CardRef[] {
+  return spec.queries?.length ? spec.queries.map((q, i) => ({ id: q.id, name: cardLabel(q, i) })) : [FIRST_CARD];
+}
+
+/** A row's source in card `card` ("" = empty). */
+export const exprIn = (r: Pick<ColumnRow, "exprs">, card: string): string => r.exprs[card] ?? "";
+
+/** Names in words: "Query 2", "Query 1 and Query 3", "A, B and C". */
+export function namesText(names: readonly string[]): string {
+  return names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
 
 /** Which size a type takes: a length (char needs one), digits and decimals, or none. */
 export function sizeKind(type: ColumnType): "length" | "required-length" | "digits" | null {
@@ -67,8 +96,11 @@ export function nextId(rows: readonly { id: string }[]): string {
   return `c${rows.reduce((n, r) => Math.max(n, Number(r.id.slice(1)) || 0), 0) + 1}`;
 }
 
-const rowOf = (id: string, c: Pick<ImportColumn, "name" | "type" | "length" | "precision" | "scale" | "required" | "allowed">, expr: string): ColumnRow =>
-  ({ id, name: c.name, type: c.type, size: sizeOf(c), required: c.required, allowed: c.allowed?.join(", ") ?? "", expr });
+const rowOf = (id: string, c: Pick<ImportColumn, "name" | "type" | "length" | "precision" | "scale" | "required" | "allowed">, exprs: Record<string, string>): ColumnRow =>
+  ({ id, name: c.name, type: c.type, size: sizeOf(c), required: c.required, allowed: c.allowed?.join(", ") ?? "", exprs });
+
+/** The same source in every card. */
+const everyCard = (cards: readonly string[], expr: string) => Object.fromEntries(cards.map((id) => [id, expr]));
 
 function dedupeOf(rows: readonly ColumnRow[], key: readonly { column: string; normalize: boolean }[]): DedupePart[] {
   return key.flatMap((d) => {
@@ -77,33 +109,65 @@ function dedupeOf(rows: readonly ColumnRow[], key: readonly { column: string; no
   });
 }
 
-/** The draft of a saved spec; `rules` when the spec has no code rules yet (read from its query). */
-export function draftOf(spec: Pick<ImportFeedSpec, "table" | "mapping" | "codeRules">, rules: CodeRule[] = []): TableDraft {
+/**
+ * The draft of a saved spec; `rules` when the spec has no code rules yet (read from its queries). A card without a
+ * mapping yet starts with the first mapped card's sources (as a card added on screen does): saving keeps them.
+ */
+export function draftOf(spec: Pick<ImportFeedSpec, "table" | "queries" | "codeRules">, rules: CodeRule[] = []): TableDraft {
   const t = spec.table;
-  const rows = (t?.columns ?? []).map((c, i) => rowOf(`c${i + 1}`, c, spec.mapping?.find((m) => m.column === c.name)?.expr ?? ""));
+  const cards = spec.queries ?? [];
+  const first = cards.find((q) => q.mapping)?.mapping;
+  const rows = (t?.columns ?? []).map((c, i) => rowOf(`c${i + 1}`, c,
+    Object.fromEntries(cards.map((q) => [q.id, (q.mapping ?? first)?.find((m) => m.column === c.name)?.expr ?? ""]))));
   return { name: t?.name ?? "", rows, dedupe: dedupeOf(rows, t?.dedupe ?? []), rules: spec.codeRules?.rules ?? rules };
 }
 
 /** A draft with neither a name nor a column defines no table (only code rules, maybe). */
 export const hasTable = (d: TableDraft) => d.rows.length > 0 || d.name.trim() !== "";
 
-/** The draft as the spec saves it. */
-export function valueOf(d: TableDraft): TableValue {
+/** One card's mapping: every column with its source in that card. */
+export const mappingOf = (d: TableDraft, card: string): ImportMapping => d.rows.map((r) => ({ column: r.name.trim(), expr: exprIn(r, card) }));
+
+/** The draft as the spec saves it, for the feed's `cards`. */
+export function valueOf(d: TableDraft, cards: readonly CardRef[] = [FIRST_CARD]): TableValue {
   const codeRules = d.rules.length ? { column: CODE_COLUMN, rules: d.rules } : null;
-  if (!hasTable(d)) return { table: null, mapping: null, codeRules };
+  if (!hasTable(d)) return { table: null, mappings: null, codeRules };
   const nameOf = (id: string) => d.rows.find((r) => r.id === id)?.name.trim() ?? "";
   return {
     table: { name: d.name.trim(), columns: d.rows.map(columnOf), dedupe: d.dedupe.map((k) => ({ column: nameOf(k.id), normalize: k.normalize })) },
-    mapping: d.rows.map((r) => ({ column: r.name.trim(), expr: r.expr })),
+    mappings: Object.fromEntries(cards.map((c) => [c.id, mappingOf(d, c.id)])),
     codeRules,
   };
 }
 
-/** The feed's spec with the draft in it: a draft that defines no table leaves `table` and `mapping` out. */
+type Comparable = { table: ImportTable | null; mappings: Record<string, ImportMapping | null> | null; codeRules: ImportCodeRules | null };
+
+/**
+ * What a saved spec holds of the draft's parts, and what the draft would save into it, in one shape (a card without a
+ * mapping: null; no cards: no mappings, as `specWith` keeps none): equal (canonicalJson) = nothing to save.
+ */
+export function savedValue(spec: Pick<ImportFeedSpec, "table" | "queries" | "codeRules">): Comparable {
+  const cards = spec.queries ?? [];
+  return {
+    table: spec.table ?? null,
+    mappings: spec.table && cards.length ? Object.fromEntries(cards.map((q) => [q.id, q.mapping ?? null])) : null,
+    codeRules: spec.codeRules ?? null,
+  };
+}
+export function draftValue(spec: Pick<ImportFeedSpec, "queries">, d: TableDraft): Comparable {
+  const v = valueOf(d, cardRefs(spec));
+  return spec.queries?.length ? v : { ...v, mappings: null };
+}
+
+/**
+ * The feed's spec with the draft in it: each query card takes its mapping; a draft that defines no table leaves
+ * `table` and every card's `mapping` out. A spec without query cards keeps no mapping (it belongs to a card).
+ */
 export function specWith(spec: ImportFeedSpec, d: TableDraft): ImportFeedSpec {
-  const v = valueOf(d);
-  const { table: _t, mapping: _m, codeRules: _c, ...rest } = spec;
-  return { ...rest, ...(v.table ? { table: v.table, mapping: v.mapping ?? [] } : {}), codeRules: v.codeRules };
+  const v = valueOf(d, cardRefs(spec));
+  const { table: _t, codeRules: _c, queries, ...rest } = spec;
+  const cards = queries?.map(({ mapping: _m, ...q }): ImportQueryCard => (v.mappings?.[q.id] ? { ...q, mapping: v.mappings[q.id] } : q));
+  return { ...rest, ...(cards ? { queries: cards } : {}), ...(v.table ? { table: v.table } : {}), codeRules: v.codeRules };
 }
 
 // ---- Edits (each returns the next draft; the dedupe key follows its rows by id).
@@ -122,7 +186,23 @@ export function editRow(d: TableDraft, id: string, patch: Partial<Omit<ColumnRow
 }
 
 export const addRow = (d: TableDraft): TableDraft =>
-  ({ ...d, rows: [...d.rows, { id: nextId(d.rows), name: "", type: "varchar", size: "", required: false, allowed: "", expr: "" }] });
+  ({ ...d, rows: [...d.rows, { id: nextId(d.rows), name: "", type: "varchar", size: "", required: false, allowed: "", exprs: {} }] });
+
+/** A column's source in one card. */
+export const setSource = (d: TableDraft, id: string, card: string, expr: string): TableDraft =>
+  editRow(d, id, { exprs: { ...(d.rows.find((r) => r.id === id)?.exprs ?? {}), [card]: expr } });
+
+/** A card added: every column takes the source it has in card `from` (only what reads differently needs editing). */
+export const withCard = (d: TableDraft, from: string, card: string): TableDraft =>
+  ({ ...d, rows: d.rows.map((r) => ({ ...r, exprs: { ...r.exprs, [card]: exprIn(r, from) } })) });
+
+/** A card removed: its sources go with it. */
+export const withoutCard = (d: TableDraft, card: string): TableDraft =>
+  ({ ...d, rows: d.rows.map((r) => ({ ...r, exprs: Object.fromEntries(Object.entries(r.exprs).filter(([k]) => k !== card)) })) });
+
+/** Card `card` has the source card `of` has for every column (a card added that wasn't changed yet). */
+export const sameSources = (d: TableDraft, card: string, of: string): boolean =>
+  d.rows.length > 0 && d.rows.every((r) => exprIn(r, card).trim() === exprIn(r, of).trim());
 
 export const removeRow = (d: TableDraft, id: string): TableDraft =>
   ({ ...d, rows: d.rows.filter((r) => r.id !== id), dedupe: d.dedupe.filter((k) => k.id !== id) });
@@ -145,14 +225,14 @@ export const queryColumnOf = (expr: string) => /^row\.([A-Za-z_][A-Za-z0-9_]*)$/
 /** The expression that reads query column `c` as it is. */
 export const readColumn = (c: string) => (IDENT.test(c) ? `row.${c}` : `row[${JSON.stringify(c)}]`);
 
-/** One column per query column, named in lower case, as text, taken as it is. */
-export function fromQuery(d: TableDraft, columns: readonly string[]): TableDraft {
-  return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: "varchar", size: "", required: false, allowed: "", expr: readColumn(c) })), dedupe: [] };
+/** One column per query column, named in lower case, as text, taken as it is, the same way in every card of `cards`. */
+export function fromQuery(d: TableDraft, columns: readonly string[], cards: readonly string[] = [FIRST_CARD.id]): TableDraft {
+  return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: "varchar", size: "", required: false, allowed: "", exprs: everyCard(cards, readColumn(c)) })), dedupe: [] };
 }
 
-/** The host-biller table layout, its mapping and its dedupe key. */
-export function hostLayout(d: TableDraft): TableDraft {
-  const rows = HOST_BILLER_COLUMNS.map((c, i) => rowOf(`c${i + 1}`, c, HOST_BILLER_MAPPING.find((m) => m.column === c.name)?.expr ?? ""));
+/** The host-biller table layout, its mapping (in every card of `cards`) and its dedupe key. */
+export function hostLayout(d: TableDraft, cards: readonly string[] = [FIRST_CARD.id]): TableDraft {
+  const rows = HOST_BILLER_COLUMNS.map((c, i) => rowOf(`c${i + 1}`, c, everyCard(cards, HOST_BILLER_MAPPING.find((m) => m.column === c.name)?.expr ?? "")));
   return { ...d, rows, dedupe: dedupeOf(rows, HOST_BILLER_DEDUPE) };
 }
 
@@ -197,8 +277,23 @@ export function allowedProblem(text: string): string | null {
     ? `Use at most ${ALLOWED_MAX} values of up to ${ALLOWED_LENGTH_MAX} characters each.` : null;
 }
 
-/** Every problem that keeps the draft from saving, keyed by the field that fixes it. A draft without a table has none. */
-export function validateDraft(d: TableDraft): DraftErrors {
+/** The cards where a column has no source. */
+export const cardsWithoutSource = (r: ColumnRow, cards: readonly CardRef[]): CardRef[] => cards.filter((c) => !exprIn(r, c.id).trim());
+
+/**
+ * The card to show after a blocked save: one a required column has no source in, unless the card `shown` is one;
+ * null when the card shown is fine to stay on.
+ */
+export function cardToFix(d: TableDraft, cards: readonly CardRef[], shown: string): string | null {
+  const missing = d.rows.filter((r) => r.required).flatMap((r) => cardsWithoutSource(r, cards));
+  return missing.length && !missing.some((c) => c.id === shown) ? missing[0]!.id : null;
+}
+
+/**
+ * Every problem that keeps the draft from saving, keyed by the field that fixes it. A draft without a table has none.
+ * A required column needs a source in every card of `cards`; with more than one card, the problem names the cards.
+ */
+export function validateDraft(d: TableDraft, cards: readonly CardRef[] = [FIRST_CARD]): DraftErrors {
   const e: DraftErrors = {};
   if (!hasTable(d)) return e;
   const name = tableNameProblem(d.name);
@@ -210,7 +305,11 @@ export function validateDraft(d: TableDraft): DraftErrors {
     if (n) e[`${r.id}-name`] = n;
     const s = sizeProblem(r.type, r.size);
     if (s) e[`${r.id}-size`] = s;
-    if (r.required && !r.expr.trim()) e[`${r.id}-source`] = "A required column needs a source: pick a query column or write an expression.";
+    const missing = r.required ? cardsWithoutSource(r, cards) : [];
+    if (missing.length) {
+      e[`${r.id}-source`] = cards.length === 1 ? "A required column needs a source: pick a query column or write an expression."
+        : `A required column needs a source in every query card: pick one in ${namesText(missing.map((c) => c.name))}.`;
+    }
     const a = allowedProblem(r.allowed);
     if (a) e[`${r.id}-allowed`] = a;
   });

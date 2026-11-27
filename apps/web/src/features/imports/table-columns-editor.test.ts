@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { TooltipProvider } from "@starterkit/ui/ui/tooltip";
 import { TableMappingEditor, type TableMappingEditorProps } from "./table-columns-editor";
-import { draftOf, type TableDraft, validateDraft } from "./table-model";
+import { draftOf, exprIn, type TableDraft, validateDraft, withCard } from "./table-model";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -15,8 +15,9 @@ const SPEC = {
     columns: [{ name: "ref_id", type: "varchar", required: true }, { name: "amount", type: "numeric", precision: 18, scale: 2, required: true }, { name: "remark", type: "varchar", required: false }],
     dedupe: [{ column: "ref_id", normalize: true }, { column: "amount", normalize: false }],
   },
-  mapping: [{ column: "ref_id", expr: "row.TLBF15" }, { column: "amount", expr: "scale(row.TLBF04, -2)" }, { column: "remark", expr: "" }],
+  queries: [{ id: "q1", name: "Query 1", query: "SELECT 1", mapping: [{ column: "ref_id", expr: "row.TLBF15" }, { column: "amount", expr: "scale(row.TLBF04, -2)" }, { column: "remark", expr: "" }] }],
 } as unknown as ImportFeedSpec;
+const CARDS = [{ id: "q1", name: "Host codes" }, { id: "q2", name: "DWH codes" }];
 
 let root: Root | null = null;
 /** The draft as the editor last handed it back. */
@@ -27,7 +28,7 @@ type HarnessProps = Partial<TableMappingEditorProps> & { start?: TableDraft; che
 function Harness({ start, check, onDraft, ...p }: HarnessProps) {
   const [d, setD] = useState<TableDraft>(start ?? draftOf(SPEC));
   const onChange = (next: TableDraft) => { onDraft?.(next); setD(next); };
-  return h(TooltipProvider, null, h(TableMappingEditor, { value: d, onChange, queryColumns: ["TLBF15", "TLBF04"], errors: check ? validateDraft(d) : {}, ...p }));
+  return h(TooltipProvider, null, h(TableMappingEditor, { value: d, onChange, queryColumns: { q1: ["TLBF15", "TLBF04"], q2: ["TLBDS1", "TLBF04"] }, errors: check ? validateDraft(d, p.cards ?? undefined) : {}, ...p }));
 }
 const record = (d: TableDraft) => { seen.last = d; };
 async function render(p: HarnessProps = {}) {
@@ -105,5 +106,53 @@ describe("TableMappingEditor", () => {
     expect(el.querySelector("#tm-c2-name")).toBeNull();
     expect(el.querySelector("#tm-c2-source")).toBeTruthy();
     expect(el.querySelector<HTMLInputElement>("#tm-name")?.readOnly).toBe(true);
+  });
+
+  it("one card: no card switch, the source field as it always was", async () => {
+    const el = await render();
+    expect(el.querySelector('[role="radiogroup"]')).toBeNull();
+    await click(button(el, /Edit\s*ref_id/));
+    expect(el.querySelector('label[for="tm-c1-source"]')!.textContent).toBe("Source*");
+  });
+
+  it("two cards: Sources from switches the card whose sources show and change; a card like the first says so", async () => {
+    const start = withCard(draftOf(SPEC), "q1", "q2");
+    const el = await render({ cards: CARDS, start });
+    const radios = [...el.querySelectorAll<HTMLElement>('[role="radiogroup"][aria-label="Sources from"] [role="radio"]')];
+    expect(radios.map((r) => r.textContent)).toEqual(["Host codes", "DWH codes"]);
+    expect(el.textContent).not.toContain("has the same source as");
+    await click(radios[1]);
+    expect(el.textContent).toContain("DWH codes has the same source as Host codes for every column");
+    await click(button(el, /Edit\s*ref_id/));
+    expect(el.querySelector('label[for="tm-c1-source"]')!.textContent).toBe("Source in DWH codes*");
+    // its own tested columns feed the picker
+    const select = el.querySelector<HTMLSelectElement>("#tm-c1-source")!;
+    expect([...select.options].map((o) => o.value)).toContain("TLBDS1");
+    await act(async () => { select.value = "TLBDS1"; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(exprIn(seen.last.rows[0]!, "q2")).toBe("row.TLBDS1");
+    expect(exprIn(seen.last.rows[0]!, "q1")).toBe("row.TLBF15");
+    expect(el.textContent).toContain("differs from Host codes");
+    expect(el.textContent).not.toContain("has the same source as");
+  });
+
+  it("a blocked save shows the card a required column has no source in, and the error names it", async () => {
+    const start = withCard(draftOf(SPEC), "q1", "q2");
+    start.rows[0] = { ...start.rows[0]!, exprs: { q1: "row.TLBF15", q2: "" } };
+    const el = await render({ cards: CARDS, start, check: true });
+    await act(async () => root!.render(h(Harness, { cards: CARDS, start, check: true, reveal: 1, onDraft: record })));
+    await act(tick);
+    const on = el.querySelector('[role="radiogroup"] [aria-checked="true"]')!;
+    expect(on.textContent).toBe("DWH codes");
+    expect(el.textContent).toContain("A required column needs a source in every query card: pick one in DWH codes.");
+  });
+
+  it("a reader with two cards can switch cards and reads each card's sources as text", async () => {
+    const start = withCard(draftOf(SPEC), "q1", "q2");
+    start.rows[0] = { ...start.rows[0]!, exprs: { q1: "row.TLBF15", q2: "row.TLBDS1" } };
+    const el = await render({ cards: CARDS, start, readOnly: true });
+    expect(el.querySelectorAll("input, select")).toHaveLength(0);
+    expect(el.textContent).toContain("From TLBF15");
+    await click(el.querySelectorAll<HTMLElement>('[role="radio"]')[1]);
+    expect(el.textContent).toContain("From TLBDS1");
   });
 });

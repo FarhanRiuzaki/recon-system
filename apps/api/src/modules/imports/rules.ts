@@ -17,11 +17,12 @@ export const NO_SCHEDULE = "Set when it runs (its cron).";
 export function blockers(spec: ImportFeedSpec, tableState: "missing" | "created" | "adopted", hasHost: boolean): string[] {
   const out: string[] = [];
   if (!hasHost) out.push("Save the host connection (Feeds, Host connection).");
-  if (!spec.query) out.push("Write the query.");
+  if (!spec.queries?.length) out.push("Write the query.");
   if (!spec.readinessQuery) out.push("Write the readiness query.");
   if (!spec.table) out.push("Define the target table.");
   else if (tableState === "missing") out.push("Create or adopt the target table.");
-  if (!spec.mapping?.length) out.push("Map the table's columns.");
+  // every card fills the one table: a card without a mapping would leave its rows nowhere
+  if (!spec.queries?.length || spec.queries.some((q) => !q.mapping?.length)) out.push("Map the table's columns.");
   if (!spec.schedule) out.push(NO_SCHEDULE);
   return out;
 }
@@ -137,6 +138,30 @@ export function schedulerState(o: {
     return { state: "connection_failing", message: o.lastCheck.message, nextRun };
   }
   return { state: "ok", message: null, nextRun };
+}
+
+// ---- Query cards (owner 27 Nov): a code belongs to one card, or its rows load twice.
+
+/** Every code (`column`'s trimmed value) the rows of two or more cards hold, with those cards' names, in card order. */
+export function codesInTwoCards(cards: readonly { name: string; columns: readonly string[]; rows: readonly Record<string, string | null>[] }[], column: string): { code: string; cards: string[] }[] {
+  const seen = new Map<string, string[]>();
+  for (const card of cards) {
+    // the column as the card's query spells it (a DWH's case may differ from the code rules')
+    const col = card.columns.find((c) => c.toUpperCase() === column.toUpperCase());
+    if (col === undefined) continue;
+    for (const code of new Set(card.rows.map((r) => (r[col] ?? "").trim()))) {
+      const by = seen.get(code) ?? [];
+      if (!by.includes(card.name)) by.push(card.name);
+      seen.set(code, by);
+    }
+  }
+  return [...seen].filter(([, by]) => by.length > 1).map(([code, by]) => ({ code, cards: by }));
+}
+
+/** The sentence a date fails with when two cards read one code. */
+export function twiceReadMessage(column: string, twice: readonly { code: string; cards: string[] }[]): string {
+  const shown = twice.slice(0, 5).map((t) => `${column} ${t.code || "(empty)"} (${t.cards.join(", ")})`).join("; ");
+  return `A code read by two queries would load twice, so nothing was loaded: ${shown}${twice.length > 5 ? `; ${twice.length - 5} more` : ""}. Keep each code in one query.`;
 }
 
 // ---- Validation of a mapped row against its target table (spec §4.5): any invalid row fails the date.
