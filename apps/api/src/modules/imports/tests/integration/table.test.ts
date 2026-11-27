@@ -104,6 +104,13 @@ describe("the target table", () => {
     const after = (await r.json()) as ImportFeedDto;
     expect([r.status, after.tableState, after.spec.table!.columns.at(-1)!.name]).toEqual([200, "created", "tlbf05"]);
     expect((await columns("stg_garuda_host")).at(-1)).toBe("tlbf05");
+    // the same definition sent again with its keys in another order (the screen's order, not jsonb's) is no change:
+    // the table stays created and no activity entry is written
+    const reorder = (v: unknown): unknown => (Array.isArray(v) ? v.map(reorder) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).reverse().map(([k, x]) => [k, reorder(x)])) : v);
+    const logged = (await db.select({ action: activity.action }).from(activity)).length;
+    const same = await call("PATCH", `/v1/imports/feeds/${f.id}`, { token: sa, body: { spec: reorder(after.spec) } });
+    expect([same.status, ((await same.json()) as ImportFeedDto).tableState]).toEqual([200, "created"]);
+    expect((await db.select({ action: activity.action }).from(activity)).length).toBe(logged);
     // editing the definition by hand sends the feed back to missing until it is adopted again
     const edited = await call("PATCH", `/v1/imports/feeds/${f.id}`, { token: sa, body: { spec: { ...after.spec, table: { ...after.spec.table!, dedupe: [{ column: "ref_id", normalize: true }] } } } });
     expect(((await edited.json()) as ImportFeedDto).tableState).toBe("missing");

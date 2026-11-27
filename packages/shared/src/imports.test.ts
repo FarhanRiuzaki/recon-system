@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { COLUMN_NAME, DATE_STATES, HISTORY_SOURCE, BATCH_PREFIX, julianDate, RUN_TIME, SCHEDULER_STATES, STG_TABLE_NAME } from "./imports";
+import { COLUMN_NAME, DATE_STATES, HISTORY_SOURCE, BATCH_PREFIX, julianDate, RUN_TIME, SCHEDULER_STATES, STG_TABLE_NAME, canonicalJson } from "./imports";
 import { withViews } from "./permissions";
 
 describe("import names", () => {
@@ -87,5 +87,13 @@ describe("a feed from its query", () => {
     const kept = codeRulesFromQuery(q, "KAI", [{ code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true }, { code: "4733", sourceType: "HOST", transactionType: "X", verified: true }]);
     expect(kept!.rules.map((r) => [r.code, r.verified])).toEqual([["4624", true], ["4625", false], ["4785", false], ["4788", false]]); // 4733 left the query
     expect(codeRulesFromQuery("select a from t where d = :mis_date", "KAI")).toBeNull();
+  });
+});
+
+describe("canonicalJson", () => {
+  it("is blind to key order (jsonb reorders keys) but not to array order", () => {
+    expect(canonicalJson({ b: 1, a: { d: [2, 1], c: null } })).toBe(canonicalJson({ a: { c: null, d: [2, 1] }, b: 1 }));
+    expect(canonicalJson({ a: [1, 2] })).not.toBe(canonicalJson({ a: [2, 1] }));
+    expect(canonicalJson({ a: 1, b: undefined })).toBe(canonicalJson({ a: 1 }));
   });
 });

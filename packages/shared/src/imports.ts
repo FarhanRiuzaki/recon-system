@@ -183,3 +183,14 @@ export function codeRulesFromQuery(query: string, label: string, current: readon
   }
   return { column: "TLBTCD", rules: [...seen.values()] };
 }
+
+/**
+ * JSON with every object's keys sorted. PostgreSQL's jsonb keeps keys in its own order, so a spec read back from the
+ * database compares equal to the same spec as sent only through this (an array keeps its order: it means something).
+ */
+export function canonicalJson(value: unknown): string {
+  return JSON.stringify(value, (_k, v: unknown) =>
+    v && typeof v === "object" && !Array.isArray(v)
+      ? Object.fromEntries(Object.entries(v as Record<string, unknown>).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)))
+      : v);
+}

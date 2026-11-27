@@ -2,7 +2,7 @@
 import type { ImportFeedPatchBody, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import {
-  CONNECTION_FAILED, type CheckResult, type DateState, HEARTBEAT_STALE_SECONDS, type HistoryStatus, LOCK_STALE_MINUTES, type RunStatus,
+  canonicalJson, CONNECTION_FAILED, type CheckResult, type DateState, HEARTBEAT_STALE_SECONDS, type HistoryStatus, LOCK_STALE_MINUTES, type RunStatus,
   type SchedulerState, START_GRACE_MINUTES,
 } from "@starterkit/shared/imports";
 
@@ -32,7 +32,7 @@ export function feedChanges(cur: Editable, b: ImportFeedPatchBody): { before: Pa
   const before: Partial<Editable> = {};
   const after: Partial<Editable> = {};
   if (b.name !== undefined && b.name !== cur.name) { before.name = cur.name; after.name = b.name; }
-  if (b.spec !== undefined && JSON.stringify(b.spec) !== JSON.stringify(cur.spec)) { before.spec = cur.spec; after.spec = b.spec; }
+  if (b.spec !== undefined && canonicalJson(b.spec) !== canonicalJson(cur.spec)) { before.spec = cur.spec; after.spec = b.spec; }
   return Object.keys(after).length ? { before, after } : null;
 }
 

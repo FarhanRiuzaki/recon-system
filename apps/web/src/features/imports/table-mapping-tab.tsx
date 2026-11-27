@@ -12,7 +12,7 @@ import { Select } from "@starterkit/ui/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { ImportAdoptDto, ImportCodeRules, ImportColumn, ImportFeedDto, ImportTable, ImportTableDdlDto } from "@starterkit/shared/contracts/imports";
-import { codeRulesFromQuery, COLUMN_TYPES, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, labelOf } from "@starterkit/shared/imports";
+import { canonicalJson, codeRulesFromQuery, COLUMN_TYPES, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, labelOf } from "@starterkit/shared/imports";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { statusChips } from "@/lib/shared/categories";
@@ -67,7 +67,8 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
   const codeRules = rules.length ? { column: "TLBTCD", rules } : null;
   const draft = { table, mapping, codeRules };
   const saved = { table: t ?? null, mapping: feed.spec.mapping ?? null, codeRules: feed.spec.codeRules ?? null };
-  const dirty = JSON.stringify(rows.length || name ? draft : { table: null, mapping: null, codeRules }) !== JSON.stringify(saved);
+  // jsonb reorders keys: compare without key order, else a saved definition still reads as changed (and Create/Adopt never show)
+  const dirty = canonicalJson(rows.length || name ? draft : { table: null, mapping: null, codeRules }) !== canonicalJson(saved);
   const edit = (i: number, patch: Partial<Row>) => setRows((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
   const editRule = (i: number, patch: Partial<Rule>) => setRules((rs) => rs.map((r, j) => (j === i ? { ...r, ...patch } : r)));
 
@@ -84,7 +85,7 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
       setBusy(null);
     }
   }
-  const save = () => act("save", () => api(feedUrl(feed.id), { method: "PATCH", body: JSON.stringify({ spec: { ...feed.spec, ...draft } }) }), "Saved the table and mapping.");
+  const save = () => act("save", () => api(feedUrl(feed.id), { method: "PATCH", body: JSON.stringify({ spec: { ...feed.spec, ...draft } }) }), feed.tableState === "missing" ? "Saved. Next: create the table, or adopt the one that already exists." : "Saved the table and mapping.");
   const create = () => act("create", () => api(feedUrl(feed.id, "table"), { method: "POST" }), `Created ${t?.name} in the staging database.`);
   const doAdopt = () => act("adopt", async () => {
     const r = await api<ImportAdoptDto>(feedUrl(feed.id, "table/adopt"), { method: "POST" });

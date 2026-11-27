@@ -5,6 +5,7 @@ import type { Page } from "@starterkit/shared/contracts/common";
 import type {
   ImportAddColumnBody, ImportAdoptDto, ImportFeedBody, ImportFeedDto, ImportFeedListQuery, ImportFeedPatchBody, ImportFeedRowDto, ImportFeedSpec, ImportTableDdlDto,
 } from "@starterkit/shared/contracts/imports";
+import { canonicalJson } from "@starterkit/shared/imports";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
@@ -109,7 +110,7 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
       throw new ApiError("invalid_state", `History already has batches of ${spec.historySource}, so its history source and batch prefix stay as they are.`);
     }
     // a changed table definition must be created or adopted again: the engine writes only to a table checked against it
-    const tableChanged = b.spec && JSON.stringify(b.spec.table ?? null) !== JSON.stringify(spec.table ?? null);
+    const tableChanged = b.spec && canonicalJson(b.spec.table ?? null) !== canonicalJson(spec.table ?? null);
     let row: Row;
     try {
       [row] = await tx.update(importFeeds).set({ ...change.after, ...(tableChanged ? { tableState: "missing" } : {}), updatedAt: NOW, updatedBy: ctx.user.id })

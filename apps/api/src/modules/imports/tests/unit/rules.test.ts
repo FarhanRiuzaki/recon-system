@@ -33,6 +33,9 @@ describe("feedChanges", () => {
   it("only the fields that differ; the spec compared whole", () => {
     expect(feedChanges({ name: "KAI", spec: watch }, {})).toBeNull();
     expect(feedChanges({ name: "KAI", spec: watch }, { name: "KAI", spec: { ...watch } })).toBeNull();
+    // jsonb gives the keys back in its own order: the same spec in another key order is no change
+    const reversed = Object.fromEntries(Object.entries(watch).reverse()) as typeof watch;
+    expect(feedChanges({ name: "KAI", spec: watch }, { spec: reversed })).toBeNull();
     expect(feedChanges({ name: "KAI", spec: watch }, { name: "KAI host" })).toEqual({ before: { name: "KAI" }, after: { name: "KAI host" } });
     const due = { ...watch, due: { time: "07:00", graceMinutes: 30 } };
     expect(feedChanges({ name: "KAI", spec: watch }, { spec: due })).toEqual({ before: { spec: watch }, after: { spec: due } });
