@@ -18,9 +18,14 @@ const TYPES: Record<(typeof TLHIST_COLUMNS)[number], string> = {
 
 export type TlhistRow = Partial<Record<(typeof TLHIST_COLUMNS)[number], string | number | null>>;
 
-/** (Re)creates an empty HISTORY_TLHIST in the source test database and points importsHooks.connect at it. */
+let source: Awaited<ReturnType<typeof sourceDb>> | undefined;
+
+/**
+ * (Re)creates an empty HISTORY_TLHIST in the source test database and points importsHooks.connect at it. One raw
+ * connection for the whole test run (a pool per call would pile up past the server's max_connections in a full run).
+ */
 export async function fakeDwh(): Promise<{ insert: (rows: TlhistRow[]) => Promise<void>; restore: () => void; connect: () => Connector }> {
-  const { sql, secret } = await sourceDb();
+  const { sql, secret } = (source ??= await sourceDb());
   await sql.unsafe(`DROP TABLE IF EXISTS "HISTORY_TLHIST"`);
   await sql.unsafe(`CREATE TABLE "HISTORY_TLHIST" (${TLHIST_COLUMNS.map((c) => `"${c}" ${TYPES[c]}`).join(", ")})`);
   const connect = () => connectorFor("postgres", secret, { tls: false, connectTimeoutSeconds: 5, statementTimeoutMs: 10_000 });
