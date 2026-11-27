@@ -3,6 +3,7 @@
 import { sql } from "drizzle-orm";
 import type { Tx } from "../../kernel/db";
 import type { JobHandler, QueueName } from "../../kernel/jobs";
+import { runJob, type RunJob } from "./engine";
 import { importHeartbeat } from "./schema";
 
 export const BEAT_KEY = "worker";
@@ -12,6 +13,10 @@ export async function beat(on: Tx): Promise<void> {
   await on.insert(importHeartbeat).values({ key: BEAT_KEY }).onConflictDoUpdate({ target: importHeartbeat.key, set: { at: sql`now()` } });
 }
 
+/** imports.run: one feed's run (scheduled: its pending dates; manual: the dates asked), engine.ts runJob. */
 export function importsHandlers(on: Tx): Partial<Record<QueueName, JobHandler>> {
-  return { "imports.beat": () => beat(on) };
+  return {
+    "imports.beat": () => beat(on),
+    "imports.run": async (job) => { await runJob(on, job.data as RunJob); },
+  };
 }

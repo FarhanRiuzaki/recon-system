@@ -24,6 +24,7 @@ export const QUEUES = {
   integrationsAction: "integrations.action",
   reportsMake: "reports.make",
   importsBeat: "imports.beat",
+  importsRun: "imports.run",
 } as const;
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
@@ -33,6 +34,8 @@ export const CONCURRENCY: Record<QueueName, number> = {
   // one report at a time per worker: a PDF launches Chromium (DEC-060; tibsdev: at most 2 heavy jobs)
   "reports.make": 1,
   "imports.beat": 1,
+  // one run per feed at a time (stately, keyed by the feed); a few feeds side by side
+  "imports.run": 2,
 };
 
 /**
@@ -62,6 +65,9 @@ export const QUEUE_OPTIONS: Record<QueueName, QueueOptions> = {
   "reports.make": { heartbeatSeconds: 30, expireInSeconds: 3600, retryLimit: 2 },
   // the Import section's worker minute: one upsert; a missed one is not worth a retry, the next minute writes again
   "imports.beat": { heartbeatSeconds: 30, expireInSeconds: 60, retryLimit: 0 },
+  // a feed's run: its pending dates, about a second each (import-host); never retried: the next run time takes what is
+  // left, and a date a dead run held is reclaimed after 60 minutes
+  "imports.run": { heartbeatSeconds: 30, expireInSeconds: 3600, retryLimit: 0 },
 };
 
 /** The cron time zone of every schedule. */

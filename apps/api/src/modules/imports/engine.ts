@@ -1,0 +1,245 @@
+// The import engine (spec §5): import-host's engine.py, one batch = one feed × one MIS date, with its semantics
+// unchanged. Per date: readiness → fetch → hash → decide (history) → claim the PROCESSING row → map, validate, dedupe,
+// replace the earlier versions' rows, insert, mark IMPORTED, in one staging transaction; any failure rolls it back and
+// marks the batch FAILED. Every outcome is one import_checks row (NOT READY included, which history never records).
+// A run (one job) is one import_runs row with a heartbeat, so Monitoring tells a stuck run from an idle one.
+import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
+import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import { CONNECTION_FAILED } from "@starterkit/shared/imports";
+import { appDate, shiftDate } from "@starterkit/ui/lib/format";
+import type { Tx } from "../../kernel/db";
+import { log } from "../../kernel/log";
+import { ConnectorError } from "../ingest";
+import { connectorOf, hostCredential } from "./connections";
+import { contentHash } from "./hash";
+import { compileAll, mapRow, type Raw } from "./mapping";
+import { jakartaAt, validateRow } from "./rules";
+import { importChecks, importFeeds, importRuns } from "./schema";
+import {
+  claim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
+} from "./staging/history";
+import { countRows, deleteRows, existingKeys, insertRows, keyOf } from "./staging/load";
+import { stagingForJobs } from "./staging/pool";
+import { tableExists } from "./staging/table";
+import { readDate } from "./source";
+
+export type Outcome = "SUCCESS" | "DRY_RUN" | "SKIPPED" | "NOT_READY" | "FAILED";
+export type FeedRow = typeof importFeeds.$inferSelect;
+export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" | "manual"; userId?: string | null; runId?: string | null };
+
+/** A data-level failure of a date (an unverified code, an invalid row): its message is ours, without a stack. */
+class ImportFailure extends Error {}
+
+/** Connector failures that mean the source couldn't be reached (Monitoring: Connection failing), not a bad query. */
+const UNREACHABLE = new Set(["timeout", "login", "tls", "host", "database"]);
+/** Heartbeat of a running run (Monitoring calls a run stuck after HEARTBEAT_STALE_SECONDS without one). */
+const HEARTBEAT_MS = 30_000;
+
+/** A failure as one line for history and the check log: ours as written, a database's by its own message (never Drizzle's, which holds the SQL and the values). */
+function messageOf(e: unknown): string {
+  if (e instanceof ImportFailure) return e.message;
+  const cause = (e as { cause?: { message?: string } }).cause?.message;
+  const err = e as { name?: string; message?: string };
+  return `${err.name ?? "Error"}: ${cause ?? err.message ?? "unknown error"}`.slice(0, 1000);
+}
+
+async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "not_ready" | "imported" | "skipped" | "failed" | "dry_run",
+  more: { rows?: number; inserted?: number; replaced?: number; historyId?: string | null; message?: string | null } = {}): Promise<void> {
+  await on.insert(importChecks).values({
+    id: Bun.randomUUIDv7(), feedId: feed.id, runId: o.runId ?? null, fileDate: date, trigger: o.trigger, result,
+    rows: more.rows ?? null, inserted: more.inserted ?? null, replaced: more.replaced ?? null, historyId: more.historyId ?? null, message: more.message ?? null, userId: o.userId ?? null,
+  });
+}
+
+/** One MIS date of `feed` (engine.py `process_date`). `on` = recon-system's database (checks); staging through its job pool. */
+export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpts): Promise<Outcome> {
+  const spec = feed.spec as ImportFeedSpec;
+  const name = `${spec.batchPrefix}:${date}`;
+  const tag = { feedId: feed.id, feed: feed.name, date, dryRun: !!o.dryRun };
+  let read: Awaited<ReturnType<typeof readDate>>;
+  try {
+    const cred = await hostCredential(on);
+    const c = connectorOf(cred.options, cred.password);
+    try {
+      read = await readDate(c, spec, date);
+    } finally {
+      void c.close().catch(() => {});
+    }
+  } catch (e) {
+    const message = e instanceof ConnectorError ? (UNREACHABLE.has(e.kind) ? `${CONNECTION_FAILED} ${e.message}` : e.message) : messageOf(e);
+    log.warn({ ...tag, kind: e instanceof ConnectorError ? e.kind : "error" }, "import read failed");
+    await check(on, feed, date, o, "failed", { message });
+    return "FAILED";
+  }
+  if (!read.ready) {
+    await check(on, feed, date, o, "not_ready", { message: "The source hasn't loaded this date yet." });
+    return "NOT_READY";
+  }
+  const hash = contentHash(read.columns, read.rows);
+  const st = stagingForJobs();
+  let d = await decide(st, spec.historySource, name, hash, !o.dryRun);
+  if (o.force && d.action === SKIP_IMPORTED) d = { ...d, action: REVISION, historyId: null };
+  if (d.action === IN_PROGRESS) {
+    await check(on, feed, date, o, "skipped", { rows: read.rows.length, historyId: d.historyId, message: "Another run is loading this date." });
+    return "SKIPPED";
+  }
+  if (d.action === SKIP_IMPORTED) {
+    await check(on, feed, date, o, "skipped", { rows: read.rows.length, historyId: d.historyId, message: "The same content is already imported." });
+    return "SKIPPED";
+  }
+  if (d.action === SKIP_FAILED) {
+    await check(on, feed, date, o, "failed", { rows: read.rows.length, historyId: d.historyId, message: "The same content already failed: fix the cause, then retry the date." });
+    return "FAILED";
+  }
+  let historyId: string | null = null;
+  if (!o.dryRun) {
+    historyId = await claim(st, { source: spec.historySource, fileName: name, fileDate: date, fileSize: read.rows.length, fileHash: hash, previousId: d.replaceIds[0] ?? null });
+    if (!historyId) {
+      await check(on, feed, date, o, "skipped", { rows: read.rows.length, message: "Another run claimed this date just now." });
+      return "SKIPPED";
+    }
+  }
+  try {
+    const counts = await load(st, spec, name, read.rows, historyId, d.replaceIds, !!o.dryRun);
+    await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
+      rows: counts.totalRows, inserted: counts.insertedRows, replaced: counts.replacedRows, historyId,
+      message: `${counts.duplicateInFile} duplicate in the batch, ${counts.alreadyInDb} already in the table${d.rerunIds.length ? "; rerun as asked" : ""}.`,
+    });
+    log.info({ ...tag, historyId, ...counts }, o.dryRun ? "import dry run" : "import date loaded");
+    return o.dryRun ? "DRY_RUN" : "SUCCESS";
+  } catch (e) {
+    const message = messageOf(e);
+    if (!(e instanceof ImportFailure)) log.error({ ...tag, historyId, err: { name: (e as Error).name } }, "import date failed");
+    if (historyId) await markFailed(st, historyId, message).catch(() => {}); // else reclaimed as stale after 60 minutes
+    await check(on, feed, date, o, "failed", { rows: read.rows.length, historyId, message });
+    return "FAILED";
+  }
+}
+
+/**
+ * Map, validate, dedupe and (unless a dry run) replace and insert, in one staging transaction (engine.py `load_batch`).
+ * A dry run's transaction is read-only and rolled back; it answers what it would have written.
+ */
+async function load(st: Tx, spec: ImportFeedSpec, name: string, raws: Raw[], historyId: string | null, replaceIds: string[], dryRun: boolean): Promise<Counts> {
+  const table = spec.table!;
+  const compiled = compileAll(spec.mapping ?? []);
+  if ("error" in compiled) throw new ImportFailure(`Mapping: ${compiled.column}: ${compiled.error}.`);
+  let result: Counts | undefined;
+  try {
+    await st.transaction(async (tx) => {
+      if (dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
+      const problems = new Map<string, number>();
+      const invalid: string[] = [];
+      const mapped: Record<string, string | null>[] = [];
+      for (const raw of raws) {
+        const m = mapRow(raw, spec.codeRules, compiled);
+        if ("unmapped" in m) { problems.set(m.unmapped, (problems.get(m.unmapped) ?? 0) + 1); continue; }
+        if ("error" in m) { invalid.push(m.error); continue; }
+        const errors = validateRow(m.values, table);
+        if (errors.length) { invalid.push(errors.join("; ")); continue; }
+        mapped.push(m.values);
+      }
+      const total = raws.length;
+      if (problems.size) {
+        throw new ImportFailure(`${[...problems.values()].reduce((a, b) => a + b, 0)} of ${total} rows can't be loaded: ${[...problems].map(([r, n]) => `${r} (${n})`).join("; ")}`);
+      }
+      if (invalid.length) throw new ImportFailure(`Validation failed: ${invalid.length} of ${total} rows invalid. First: ${invalid[0]}`);
+      // in-batch dedupe: the first row of a key stays (a reversal's two rows are one)
+      const seen = new Set<string>();
+      const unique: Record<string, string | null>[] = [];
+      for (const v of mapped) {
+        const k = JSON.stringify(keyOf(table, v));
+        if (seen.has(k)) continue;
+        seen.add(k);
+        unique.push(v);
+      }
+      const replaced = dryRun ? await countRows(tx, table, replaceIds) : await deleteRows(tx, table, replaceIds);
+      const existing = await existingKeys(tx, table, unique.map((v) => keyOf(table, v)), replaceIds);
+      const fresh = unique.filter((_, i) => !existing.has(i));
+      const counts: Counts = { totalRows: total, insertedRows: fresh.length, duplicateInFile: mapped.length - unique.length, alreadyInDb: existing.size, replacedRows: replaced };
+      if (dryRun) {
+        result = counts;
+        tx.rollback();
+        return;
+      }
+      counts.insertedRows = await insertRows(tx, table, fresh, historyId!);
+      await markImported(tx, historyId!, spec.historySource, name, counts);
+      result = counts;
+    });
+  } catch (e) {
+    if (!(dryRun && e instanceof TransactionRollbackError)) throw e;
+  }
+  return result!;
+}
+
+/** A run's result: each date's outcome, the dates history keeps FAILED, and one line for the run log; `ok` false = it couldn't start. */
+export type RunSummary = { ok: boolean; outcomes: Outcome[]; stillFailed: string[]; message: string };
+
+/** Every date history says still needs work, from the feed's start date to yesterday (engine.py `run_pending`). */
+export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.now()): Promise<RunSummary> {
+  const spec = feed.spec as ImportFeedSpec;
+  const st = stagingForJobs();
+  if (!spec.table || !(await tableExists(st, spec.table.name))) {
+    return { ok: false, outcomes: [], stillFailed: [], message: `The target table ${spec.table?.name ?? "(none)"} doesn't exist in the staging database: create or adopt it.` };
+  }
+  const p = await pendingDates(st, spec.historySource, spec.startDate, yesterday(now));
+  const outcomes: Outcome[] = [];
+  for (const { date } of p.pending) outcomes.push(await processDate(on, feed, date, o));
+  return { ok: true, outcomes, stillFailed: p.failed, message: summary(outcomes, p.failed) };
+}
+
+/** Explicit dates (Run now, a range, a forced reimport). */
+export async function runDates(on: Tx, feed: FeedRow, dates: string[], o: RunOpts): Promise<RunSummary> {
+  const spec = feed.spec as ImportFeedSpec;
+  if (!spec.table || !(await tableExists(stagingForJobs(), spec.table.name))) {
+    return { ok: false, outcomes: [], stillFailed: [], message: `The target table ${spec.table?.name ?? "(none)"} doesn't exist in the staging database: create or adopt it.` };
+  }
+  const outcomes: Outcome[] = [];
+  for (const d of dates) outcomes.push(await processDate(on, feed, d, o));
+  return { ok: true, outcomes, stillFailed: [], message: summary(outcomes, []) };
+}
+
+const WORD: Record<Outcome, string> = { SUCCESS: "imported", DRY_RUN: "dry run", SKIPPED: "skipped", NOT_READY: "not ready", FAILED: "failed" };
+function summary(outcomes: Outcome[], stillFailed: string[]): string {
+  const counts = (Object.keys(WORD) as Outcome[]).map((k) => [WORD[k], outcomes.filter((x) => x === k).length] as const).filter(([, n]) => n > 0);
+  const parts = [outcomes.length ? `${outcomes.length} date${outcomes.length === 1 ? "" : "s"}: ${counts.map(([w, n]) => `${n} ${w}`).join(", ")}` : "No date to do"];
+  if (stillFailed.length) parts.push(`still failed: ${stillFailed.join(", ")}`);
+  return `${parts.join("; ")}.`;
+}
+
+/** What a job of queue imports.run carries. */
+export type RunJob = { feedId: string; time?: string; dates?: string[]; force?: boolean; dryRun?: boolean; userId?: string | null };
+
+/** The run time a scheduled job stands for: today's `time` (WIB), or yesterday's when it isn't reached yet (a catch-up). */
+export function scheduledFor(time: string, now = Date.now()): Date {
+  const today = jakartaAt(appDate(now), time);
+  return today.getTime() <= now ? today : jakartaAt(shiftDate(appDate(now), -1), time);
+}
+
+/**
+ * One job: a run row (heartbeat every 30 s), then the pending dates (scheduled) or the dates asked (manual). Runs of a
+ * feed never overlap (stately queue keyed by the feed), so a `running` row left by a worker that died is closed as
+ * crashed first. A scheduled job of a feed whose scheduler went off meanwhile does nothing.
+ */
+export async function runJob(on: Tx, job: RunJob, now = Date.now()): Promise<{ status: "done" | "failed"; message: string } | null> {
+  const [feed] = await on.select().from(importFeeds).where(eq(importFeeds.id, job.feedId));
+  if (!feed || (job.time && !feed.schedulerOn)) return null;
+  await on.update(importRuns).set({ status: "crashed", finishedAt: sql`now()`, message: "The worker stopped during this run." })
+    .where(and(eq(importRuns.feedId, feed.id), eq(importRuns.status, "running")));
+  const runId = Bun.randomUUIDv7();
+  const trigger = job.time ? "schedule" : "manual";
+  await on.insert(importRuns).values({ id: runId, feedId: feed.id, trigger, scheduledFor: job.time ? scheduledFor(job.time, now) : null, userId: job.userId ?? null });
+  const beat = setInterval(() => { void on.update(importRuns).set({ heartbeatAt: sql`now()` }).where(eq(importRuns.id, runId)).catch(() => {}); }, HEARTBEAT_MS);
+  let result: RunSummary;
+  try {
+    const o: RunOpts = { trigger, runId, userId: job.userId ?? null, force: !!job.force, dryRun: !!job.dryRun };
+    result = job.dates?.length ? await runDates(on, feed, job.dates, o) : await runPending(on, feed, o, now);
+  } catch (e) {
+    result = { ok: false, outcomes: [], stillFailed: [], message: messageOf(e) };
+  } finally {
+    clearInterval(beat);
+  }
+  const status = !result.ok || result.outcomes.includes("FAILED") || result.stillFailed.length ? "failed" : "done";
+  await on.update(importRuns).set({ status, finishedAt: sql`now()`, heartbeatAt: sql`now()`, dates: result.outcomes.length, message: result.message }).where(eq(importRuns.id, runId));
+  return { status, message: result.message };
+}
