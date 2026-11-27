@@ -24,6 +24,8 @@ const ROOT = path.join(import.meta.dir, "../..");
 const RAW_SQL_OK: Record<string, string> = {
   "src/db/migrate.ts": "the migration runner applies SQL files and creates databases",
   "src/modules/ingest/connectors/": "SQL sent to a source database (PostgreSQL, MySQL, SQL Server, Oracle), not ours: Drizzle builds PostgreSQL only; values bound, identifiers from the source's catalog (DEC-036)",
+  "src/modules/imports/staging/": "SQL sent to the staging database (recon_engine_import, DEC-066), not ours and never migrated by us: its stg_* tables are named by the screen, so their DDL and loads are built from validated, quoted identifiers; values bound",
+  "src/modules/imports/tests/integration/table.test.ts": "import-host's own stg_kai_host DDL, to check Adopt against the real thing",
   "src/modules/imports/tests/integration/preview.test.ts": "a host feed's queries sent to the HISTORY_TLHIST stand-in (a source database, not ours) and the refused ones the SELECT check must stop",
   "src/modules/ingest/tests/unit/dialect.test.ts": "the expected per-dialect SQL of the connectors' query builder",
   "src/modules/ingest/tests/unit/catalog.test.ts": "the expected per-dialect catalog SQL the wizard's pickers send to a source database (REC-F2a)",

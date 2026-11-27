@@ -1,13 +1,13 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { checkPage, feedDate, historyPage, issues, monitor, runPage } from "./monitor";
 import { preview } from "./preview";
-import { createFeed, deleteFeed, feedById, feedPage, updateFeed } from "./service";
+import { addFeedColumn, adoptFeedTable, createFeed, createFeedTable, deleteFeed, feedById, feedPage, tableDdl, updateFeed } from "./service";
 import { checkSpec } from "./spec-check";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -58,6 +58,18 @@ export const importsController = () =>
       if (!f) throw notFound("import feed");
       return preview(c.ctx, f.spec, b.date);
     }, { guard: "import.view" })
+    /** The target table: the DDL Create would run, Create, Adopt an existing one, add one nullable column. */
+    .get("/v1/imports/feeds/:id/table/ddl", ({ params }) => tableDdl(idParam(params.id, "import feed")), { guard: "import.view" })
+    .post("/v1/imports/feeds/:id/table", async ({ ctx, params, set }) => {
+      const f = await createFeedTable(ctx, idParam(params.id, "import feed"));
+      set.status = 201;
+      return f;
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/table/adopt", ({ ctx, params }) => adoptFeedTable(ctx, idParam(params.id, "import feed")), { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/table/columns", async (c) => {
+      const b = await body(c, ImportAddColumnBody);
+      return addFeedColumn(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
     .get("/v1/imports/feeds/:id/dates/:date", ({ params }) => feedDate(idParam(params.id, "import feed"), dateParam(params.date)), { guard: "import.view" })
     .get("/v1/imports/feeds/:id/history", ({ params, query }) => historyPage(idParam(params.id, "import feed"), query), { query: ImportHistoryListQuery, guard: "import.view" })
     .get("/v1/imports/feeds/:id/runs", ({ params, query }) => runPage(idParam(params.id, "import feed"), query), { query: ImportRunListQuery, guard: "import.view" })

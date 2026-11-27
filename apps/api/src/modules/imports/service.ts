@@ -2,7 +2,9 @@
 // transaction per change. A feed may be incomplete while its scheduler is off (Monitoring needs only its history source).
 import { eq, ilike, sql } from "drizzle-orm";
 import type { Page } from "@starterkit/shared/contracts/common";
-import type { ImportFeedBody, ImportFeedDto, ImportFeedListQuery, ImportFeedPatchBody, ImportFeedRowDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type {
+  ImportAddColumnBody, ImportAdoptDto, ImportFeedBody, ImportFeedDto, ImportFeedListQuery, ImportFeedPatchBody, ImportFeedRowDto, ImportFeedSpec, ImportTableDdlDto,
+} from "@starterkit/shared/contracts/imports";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
@@ -12,6 +14,8 @@ import { hasHostConnection } from "./connections";
 import { blockers, feedChanges, renamesHistory } from "./rules";
 import { importFeeds } from "./schema";
 import { historyExists } from "./staging/history-read";
+import { staging } from "./staging/pool";
+import { addColumn, createTable, ddlOf, tableDifferences, tableExists } from "./staging/table";
 
 const NOW = sql`now()`;
 
@@ -102,9 +106,12 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
     if (b.spec && renamesHistory(spec, b.spec) && await historyExists(spec.historySource)) {
       throw new ApiError("invalid_state", `History already has batches of ${spec.historySource}, so its history source and batch prefix stay as they are.`);
     }
+    // a changed table definition must be created or adopted again: the engine writes only to a table checked against it
+    const tableChanged = b.spec && JSON.stringify(b.spec.table ?? null) !== JSON.stringify(spec.table ?? null);
     let row: Row;
     try {
-      [row] = await tx.update(importFeeds).set({ ...change.after, updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
+      [row] = await tx.update(importFeeds).set({ ...change.after, ...(tableChanged ? { tableState: "missing" } : {}), updatedAt: NOW, updatedBy: ctx.user.id })
+        .where(eq(importFeeds.id, id)).returning() as [Row];
     } catch (e) {
       throw isUniqueViolation(e) ? duplicate(e) : e;
     }
@@ -123,5 +130,66 @@ export async function deleteFeed(ctx: Ctx, id: string): Promise<void> {
     if (cur.schedulerOn) throw new ApiError("invalid_state", "Turn the feed's scheduler off before deleting it.");
     await tx.delete(importFeeds).where(eq(importFeeds.id, id));
     await recordActivity(tx, ctx, { action: "import.feed_delete", target: target(id, cur.name), before: { name: cur.name, spec: cur.spec } });
+  });
+}
+
+// ---- The target table (spec §4.4): the staging DDL runs first, then the feed's row and its activity entry commit. A
+// failure between the two leaves a table the feed doesn't know yet: Adopt finds it.
+
+async function tableOf(tx: Tx, id: string): Promise<{ row: Row; table: NonNullable<ImportFeedSpec["table"]> }> {
+  const row = await lockFeed(tx, id);
+  const table = (row.spec as ImportFeedSpec).table;
+  if (!table) throw new ApiError("invalid_state", "Define the target table first.");
+  return { row, table };
+}
+
+/** GET /v1/imports/feeds/:id/table/ddl: the statements Create would run. */
+export async function tableDdl(id: string): Promise<ImportTableDdlDto> {
+  const f = await feedById(id);
+  if (!f) throw notFound("import feed");
+  if (!f.spec.table) throw new ApiError("invalid_state", "Define the target table first.");
+  return { sql: ddlOf(f.spec.table).map((s) => `${s};`).join("\n\n") };
+}
+
+/** POST /v1/imports/feeds/:id/table: creates the table in the staging database (409 when one of that name exists). */
+export async function createFeedTable(ctx: Ctx, id: string): Promise<ImportFeedDto> {
+  return db.transaction(async (tx) => {
+    const { row, table } = await tableOf(tx, id);
+    const st = staging();
+    if (await tableExists(st, table.name)) throw new ApiError("invalid_state", `The staging database already has a table ${table.name}. Adopt it instead.`);
+    const statements = ddlOf(table);
+    await createTable(st, table);
+    const [next] = await tx.update(importFeeds).set({ tableState: "created", updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
+    await recordActivity(tx, ctx, { action: "import.table_create", target: target(id, row.name), after: { table: table.name, statements } });
+    return dto(next, await hasHostConnection(tx));
+  });
+}
+
+/** POST /v1/imports/feeds/:id/table/adopt: an existing table the feed matches is adopted; a mismatch lists how, changes nothing. */
+export async function adoptFeedTable(ctx: Ctx, id: string): Promise<ImportAdoptDto> {
+  return db.transaction(async (tx) => {
+    const { row, table } = await tableOf(tx, id);
+    const differences = await tableDifferences(staging(), table);
+    const hasHost = await hasHostConnection(tx);
+    if (differences.length) return { matches: false, differences, feed: dto(row, hasHost) };
+    const [next] = await tx.update(importFeeds).set({ tableState: "adopted", updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
+    if (row.tableState !== "adopted") await recordActivity(tx, ctx, { action: "import.table_adopt", target: target(id, row.name), after: { table: table.name } });
+    return { matches: true, differences: [], feed: dto(next, hasHost) };
+  });
+}
+
+/** POST /v1/imports/feeds/:id/table/columns: one nullable column added to the created or adopted table and to the feed. */
+export async function addFeedColumn(ctx: Ctx, id: string, b: ImportAddColumnBody): Promise<ImportFeedDto> {
+  return db.transaction(async (tx) => {
+    const { row, table } = await tableOf(tx, id);
+    if (row.tableState === "missing") throw new ApiError("invalid_state", "Create or adopt the table before adding a column to it.");
+    if (table.columns.some((c) => c.name === b.column.name) || ["file_history_id", "uuid", "created_at", "updated_at"].includes(b.column.name)) {
+      throw new ApiError("duplicate", `The table already has a column ${b.column.name}.`);
+    }
+    await addColumn(staging(), table.name, b.column);
+    const spec = { ...(row.spec as ImportFeedSpec), table: { ...table, columns: [...table.columns, b.column] } };
+    const [next] = await tx.update(importFeeds).set({ spec, updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
+    await recordActivity(tx, ctx, { action: "import.table_column", target: target(id, row.name), after: { table: table.name, column: b.column } });
+    return dto(next, await hasHostConnection(tx));
   });
 }

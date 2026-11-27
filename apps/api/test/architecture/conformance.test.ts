@@ -263,6 +263,7 @@ const NON_LIST_GETS: Record<string, string> = {
   "GET /v1/spaces/:spaceId/sources/:sourceId/connection/columns": "the columns of one table of a source database: bounded by the engine's column limit",
   "GET /v1/imports/monitor": "every import feed (few) by MONITOR_DAYS (14) MIS dates, fixed",
   "GET /v1/imports/issues": "one count for the Monitoring badge",
+  "GET /v1/imports/feeds/:id/table/ddl": "one feed's create statements as text",
   "GET /v1/imports/connections/host": "the one host connection (at most one row, a partial unique index)",
 };
 const ONE_RECORD = /\/:\w+$/;

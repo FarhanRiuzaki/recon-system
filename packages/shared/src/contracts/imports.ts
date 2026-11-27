@@ -290,3 +290,15 @@ export const ImportPreviewDto = z.object({
   unmapped: z.array(z.object({ reason: z.string(), rows: z.number().int() })),
 });
 export type ImportPreviewDto = z.infer<typeof ImportPreviewDto>;
+
+// ---- The target table (spec §4.4).
+
+/** GET /api/imports/feeds/{feedId}/table/ddl: the statements Create would run. */
+export const ImportTableDdlDto = z.object({ sql: z.string() });
+export type ImportTableDdlDto = z.infer<typeof ImportTableDdlDto>;
+/** POST …/table/adopt: whether the existing table matches the feed's definition, and how it differs. */
+export const ImportAdoptDto = z.object({ matches: z.boolean(), differences: z.array(z.string()), feed: ImportFeedDto });
+export type ImportAdoptDto = z.infer<typeof ImportAdoptDto>;
+/** POST …/table/columns: one column added to the table and the feed (nullable: the table may have rows). */
+export const ImportAddColumnBody = z.strictObject({ column: ImportColumn.refine((c) => !c.required, "A column added later is optional (the table may have rows).") });
+export type ImportAddColumnBody = z.infer<typeof ImportAddColumnBody>;
