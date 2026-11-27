@@ -64,8 +64,11 @@ export type Connector = {
   /** A table's columns from the catalog (spec error when there is none), or a SELECT's result columns. */
   introspect(from: From): Promise<Column[]>;
   pullWatermark(o: WatermarkPull): AsyncGenerator<Row[]>;
-  /** IT's snapshot SELECT for one business date (`:business_date` bound), streamed `chunk` rows at a time. */
-  pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number }): AsyncGenerator<Row[]>;
+  /**
+   * IT's snapshot SELECT for one business date (`:business_date` bound; `:julian_mis_date` too when `julianDate` is
+   * given, an import feed's MIS date), streamed `chunk` rows at a time.
+   */
+  pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number; julianDate?: number }): AsyncGenerator<Row[]>;
   /** The first `limit` rows of `from`, no watermark predicate (preview). */
   sample(from: From, columns: string[], limit: number): Promise<Row[]>;
   /** The server's version, the login and the database (Oracle: its name) the session is in. */
@@ -236,8 +239,8 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     }
   }
 
-  async function* pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number }): AsyncGenerator<Row[]> {
-    const from: From = { query, businessDate };
+  async function* pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number; julianDate?: number }): AsyncGenerator<Row[]> {
+    const from: From = { query, businessDate, ...(o.julianDate === undefined ? {} : { julianDate: o.julianDate }) };
     const cols = pick(await introspect(from), o.columns, from);
     const b = rowsSql(d, { from, columns: cols });
     try {

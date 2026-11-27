@@ -50,6 +50,22 @@ describe("checkSelect", () => {
     expect(err(() => checkSelect("mysql", "select a from t # where x")).message).toBe("The query must have no comments (-- or /* */ or #).");
     expect(checkSelect("postgres", "select '#' as h")).toBe("select '#' as h");
   });
+  it("refuses a statement word that can change data or run code, outside string literals (DWH SELECT-only rule, as import-host's dwh.py)", () => {
+    for (const q of [
+      "select * into backup_t from t", "SELECT a INTO #tmp FROM t", "select 1 exec('x')", "select * from openrowset('a', 'b', 'c')",
+      "select * from opendatasource('x', 'y')", "select * from openquery(srv, 'q')", "select 1 where 1 = (select count(*) from t) union select 1 from [CREATE]",
+      "select a from t where 1 = 1 and update_flag = 1 or 1 = 1 merge", "with x as (select 1 a from t) select a from x where grant = 1",
+    ]) {
+      const e = err(() => checkSelect("postgres", q));
+      expect([q, e.kind]).toEqual([q, "spec"]);
+      expect(e.message).toMatch(/^The query must be a plain SELECT: [A-Z]+ isn't allowed\.$/);
+    }
+    expect(err(() => checkSelect("mssql", "select * into x from t")).message).toBe("The query must be a plain SELECT: INTO isn't allowed.");
+    for (const q of [
+      "select 'delete me' as t from x", "select 'it''s an INSERT' as t from x", "select INTO_DATE, CREATED_AT, [UPDATED_BY], deleted from t",
+      "select a from t where remark like '%EXEC%'", "SELECT TLBTCD FROM HISTORY_TLHIST WHERE JULIAN_MIS_DATE = :julian_mis_date AND (TLBTCD IN (4624) OR RMAPID = 'PAY TICKET KAI')",
+    ]) expect(checkSelect("mssql", q), q).toBe(q);
+  });
 });
 
 describe("minusSeconds", () => {
@@ -138,6 +154,19 @@ describe("rowsSql", () => {
     expect(rowsSql("oracle", { from: { query: "SELECT SID FROM POS WHERE D = :business_date", businessDate: "2026-11-02" }, columns: [col("SID", "VARCHAR2")] }).sql)
       .toContain("D = TO_DATE(:p0, 'YYYY-MM-DD')");
     expect(err(() => rowsSql("postgres", { from: { query: "select 1; select 2" }, columns: [col("a", "int")] })).kind).toBe("spec");
+  });
+
+  it(":julian_mis_date becomes a bound integer parameter (HISTORY_TLHIST's clustered key, YYYYDDD), beside :business_date", () => {
+    const q = "select a from h where JULIAN_MIS_DATE = :julian_mis_date and d = :business_date and x = ':julian_mis_date' and y::julian_mis_date = 1 and z = :julian_mis_dates";
+    const ms = rowsSql("mssql", { from: { query: q, businessDate: "2026-11-03", julianDate: 2026307 }, columns: [col("a", "varchar")] });
+    expect(ms.sql).toContain("JULIAN_MIS_DATE = CAST(@p0 AS int) and d = CAST(@p1 AS date)");
+    expect(ms.sql).toContain("y::julian_mis_date = 1 and z = :julian_mis_dates");
+    expect(ms.params).toEqual(["2026307", "2026-11-03"]);
+    expect(rowsSql("postgres", { from: { query: "select a from h where j = :julian_mis_date", julianDate: 2026307 }, columns: [col("a", "text")] }).sql).toContain("j = CAST($1 AS int)");
+    expect(rowsSql("mysql", { from: { query: "select a from h where j = :julian_mis_date", julianDate: 2026307 }, columns: [col("a", "varchar")] }).sql).toContain("j = CAST(? AS SIGNED)");
+    expect(rowsSql("oracle", { from: { query: "SELECT A FROM H WHERE J = :julian_mis_date", julianDate: 2026307 }, columns: [col("A", "VARCHAR2")] }).sql).toContain("J = TO_NUMBER(:p0)");
+    // without a julian date the text stays (a source query has no such parameter)
+    expect(rowsSql("postgres", { from: { query: "select a from h where j = :julian_mis_date" }, columns: [col("a", "text")] }).sql).toContain("j = :julian_mis_date");
   });
 
   it("refuses a watermark that is not a date, time or integer, and an id that is not a number or text", () => {

@@ -92,8 +92,10 @@ describe("a SELECT can't lift the read-only session or the statement timeout", (
     const lifted = await fails(c.sample({ query: "select set_config('transaction_read_only', 'off', false) as x" }, ["x"], 1));
     expect(lifted.kind).toBe("query"); // can't turn a read-only transaction read-write
     expect([(await fails(c.sample({ query: "select pg_sleep(2) as slept" }, ["slept"], 1))).code]).toEqual(["57014"]);
-    // a writing CTE wrapped as a subquery is refused before it runs (0A000: not at the top level)
-    expect((await fails(c.sample({ query: "with d as (delete from pos returning *) select sid from d" }, ["sid"], 1))).code).toBe("0A000");
+    // a writing CTE never leaves the app: the plain-SELECT guard refuses DELETE in its code (checkSelect, DEC-066); were
+    // it sent, PostgreSQL would refuse it too (0A000: a data-modifying WITH is not allowed below the top level)
+    const cte = await fails(c.sample({ query: "with d as (delete from pos returning *) select sid from d" }, ["sid"], 1));
+    expect([cte.kind, cte.message]).toEqual(["spec", "The query must be a plain SELECT: DELETE isn't allowed."]);
     expect((await src.unsafe("select count(*)::int as n from pos"))[0].n).toBe(4);
   });
 });

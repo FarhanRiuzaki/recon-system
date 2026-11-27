@@ -10,7 +10,8 @@
 // - Keyset (updated_at, ids…) > ($wm, $ids…): a row comparison on PostgreSQL, spelled out elsewhere (no row values in
 //   SQL Server and Oracle); ordered by the source's own columns through the alias `t`, never by the text aliases (S7);
 //   a text id ordered and compared through one binary expression on both sides outside PostgreSQL (idExpr).
-// - A custom SELECT (IT's) is one SELECT or WITH, wrapped as a subquery; `:business_date` becomes a date parameter.
+// - A custom SELECT (IT's) is one SELECT or WITH without a word that writes or runs code (FORBIDDEN), wrapped as a
+//   subquery; `:business_date` becomes a date parameter, `:julian_mis_date` (import feeds) an integer one.
 import { DATE_LOOKBACK_MIN_SECONDS, DB_TABLE_NAME, type DbEngine, LOOKBACK_IDS_DEFAULT } from "@starterkit/shared/sources";
 import { specError } from "./errors";
 
@@ -23,8 +24,11 @@ export type Family = "tstz" | "ts" | "date" | "int" | "num" | "bool" | "text";
  * columns leave both null.
  */
 export type Column = { name: string; type: string; nullable: boolean | null; unique?: boolean | null; indexed?: boolean | null };
-/** A table (`schema.table` or `table`) or a custom SELECT; a snapshot SELECT takes `businessDate` for `:business_date`. */
-export type From = { table: string } | { query: string; businessDate?: string };
+/**
+ * A table (`schema.table` or `table`) or a custom SELECT; a snapshot SELECT takes `businessDate` for `:business_date`,
+ * and an import feed's (DEC-066) `julianDate` for `:julian_mis_date` (HISTORY_TLHIST's YYYYDDD key, an integer).
+ */
+export type From = { table: string } | { query: string; businessDate?: string; julianDate?: number };
 /** Where a keyset pull resumes: after (watermark, ids…), from a watermark on (`>=`, the lookback start), or the start. */
 export type Cursor = { after: { wm: string; ids: readonly string[] } } | { from: string } | null;
 export type Built = { sql: string; params: (string | null)[] };
@@ -61,13 +65,25 @@ export function familyOf(d: Dialect, type: string): Family {
   return FAMILIES[d].find(([, re]) => re.test(t))?.[0] ?? "text";
 }
 
-/** IT's SELECT trimmed, or a spec error: one statement (no `;`), no comments, starting with SELECT or WITH. */
+/**
+ * Words that change data or schema, run code or reach another server: none may stand in a query's code (outside string
+ * literals), whatever the login may do. The owner's rule for the DWH ("SELECT only, enforced in code"), the list of
+ * import-host's src/dwh.py; it holds for every source query. A word inside a quoted identifier ([CREATE]) counts too.
+ */
+const FORBIDDEN = /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|EXEC|EXECUTE|GRANT|REVOKE|DENY|INTO|BACKUP|RESTORE|DBCC|SHUTDOWN|KILL|OPENROWSET|OPENQUERY|OPENDATASOURCE)\b/i;
+
+/**
+ * IT's SELECT trimmed, or a spec error: one statement (no `;`), no comments, starting with SELECT or WITH, and none of
+ * the FORBIDDEN words in its code (string literals blanked first, `''` escapes included).
+ */
 export function checkSelect(d: Dialect, query: string): string {
   const q = query.trim();
   if (q.includes(";")) throw specError("The query must be one SELECT, without ';'.");
   if (/--|\/\*/.test(q) || (d === "mysql" && q.includes("#"))) throw specError("The query must have no comments (-- or /* */ or #).");
   if (!/^(select|with)\b/i.test(q)) throw specError("The query must start with SELECT or WITH.");
   if (d === "mssql" && /^with\b/i.test(q)) throw specError("SQL Server can't run a WITH query as a subquery: write it as one SELECT.");
+  const word = FORBIDDEN.exec(q.replace(/'(?:[^']|'')*'/g, "''"));
+  if (word) throw specError(`The query must be a plain SELECT: ${word[1]!.toUpperCase()} isn't allowed.`);
   return q;
 }
 
@@ -151,16 +167,26 @@ const mssqlTemporalFrom = (ph: string, type: string) =>
 
 /** A date parameter for `:business_date`. */
 const dateParam = (d: Dialect, ph: string) => (d === "oracle" ? `TO_DATE(${ph}, 'YYYY-MM-DD')` : `CAST(${ph} AS ${d === "mysql" ? "DATE" : "date"})`);
+/** An integer parameter for `:julian_mis_date`. */
+const intParam = (d: Dialect, ph: string) => (d === "oracle" ? `TO_NUMBER(${ph})` : d === "mysql" ? `CAST(${ph} AS SIGNED)` : `CAST(${ph} AS int)`);
 
-/** The FROM item: a quoted table, or IT's SELECT in parentheses with `:business_date` bound. */
+/**
+ * The FROM item: a quoted table, or IT's SELECT in parentheses with `:business_date` and `:julian_mis_date` bound, in
+ * the order they appear (MySQL's `?` are positional); a parameter without a value stays as written.
+ */
 function fromSql(d: Dialect, from: From, p: (v: string | null) => string): string {
   if ("table" in from) {
     const { schema, name } = tableName(from.table);
     return schema === null ? quoteIdent(d, name) : `${quoteIdent(d, schema)}.${quoteIdent(d, name)}`;
   }
   const q = checkSelect(d, from.query);
-  const date = from.businessDate;
-  return `(${date === undefined ? q : q.replace(/(?<!:):business_date\b/g, () => dateParam(d, p(date)))})`;
+  const { businessDate, julianDate } = from;
+  const bind = (code: string) => code.replace(/(?<!:):(business_date|julian_mis_date)\b/g, (m, name: string) => {
+    if (name === "business_date") return businessDate === undefined ? m : dateParam(d, p(businessDate));
+    return julianDate === undefined ? m : intParam(d, p(String(julianDate)));
+  });
+  // a parameter's name inside a string literal is text, not a parameter: only the code between literals is bound
+  return `(${q.split(/('(?:[^']|'')*')/).map((part, i) => (i % 2 ? part : bind(part))).join("")})`;
 }
 
 /**
