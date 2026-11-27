@@ -1,12 +1,15 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Facts, Failure, Notice, Panel, SetupChecklist, StatusChip } from "@starterkit/ui/ds";
 import { RouteTabs } from "@starterkit/ui/ds/navigation";
 import { useDelayedFlag } from "@starterkit/ui/motion";
+import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { UploadIcon } from "@starterkit/ui/ui/icons";
+import { Button } from "@starterkit/ui/ui/button";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BRAND } from "@starterkit/shared/brand";
 import type { ImportFeedDto } from "@starterkit/shared/contracts/imports";
@@ -15,35 +18,39 @@ import { LoadingShape } from "@/components/route-skeleton";
 import { PageHeader } from "@/components/shell/page-header";
 import { api, isNotFound } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
-import { statusChips } from "@/lib/shared/categories";
 import { feedUrl } from "./feed-api";
 import { FeedForm } from "./feed-form";
+import { schedulerSwitch, schedulerSwitchChip } from "./import-model";
 import { IssuesNotice } from "./issues-notice";
 import { ScheduleTab } from "./schedule-tab";
 import { FEED_FORM_SHAPE } from "./shapes";
 import { SourceTab, useHostConnection } from "./source-tab";
-import { TableMappingTab } from "./table-mapping-tab";
 import { IMPORTS_KEY, useFeed } from "./use-imports";
 
+// Table and mapping is the heaviest tab (its editor and code rules): it loads when opened, outside the page's first
+// load (bundle budget, DEC-040), with a block of its height meanwhile
+const TableMappingTab = dynamic(() => import("./table-mapping-tab").then((m) => m.TableMappingTab), { ssr: false, loading: () => <Panel><div className="h-96" /></Panel> });
+
 const TABS = [
-  { value: "settings", label: "Settings" }, { value: "source", label: "Query" }, { value: "table", label: "Table and mapping" },
+  { value: "settings", label: "Settings" }, { value: "query", label: "Query" }, { value: "table", label: "Table and mapping" },
   { value: "schedule", label: "Schedule" },
 ] as const;
 type Tab = (typeof TABS)[number]["value"];
-const asTab = (v: string | null): Tab => (TABS.some((t) => t.value === v) ? (v as Tab) : "settings");
-const onOff = statusChips<"on" | "off">({ on: ["on", "Scheduler on"], off: ["off", "Scheduler off"] });
+// "source" was the Query tab's first name: an old link still opens it
+const asTab = (v: string | null): Tab => (v === "source" ? "query" : TABS.some((t) => t.value === v) ? (v as Tab) : "settings");
 
 /** The setup steps of a feed, in order (owner 27 Nov: query first, then the table's fields), each with the tab that does it. */
 function steps(feed: ImportFeedDto, hasHost: boolean): { id: string; label: string; description: string; done: boolean; tab: Tab; go: string }[] {
   const rules = feed.spec.codeRules?.rules ?? [];
   const verified = rules.filter((r) => r.verified).length;
   return [
-    { id: "host", label: "Host connection", description: "The DWH every host feed reads (shared).", done: hasHost, tab: "source", go: "Set host connection" },
-    { id: "query", label: "Query", description: "One SELECT for one MIS date, tested on a date.", done: !!feed.spec.query, tab: "source", go: "Write the query" },
+    { id: "host", label: "Host connection", description: "The DWH every host feed reads, set once for all of them.", done: hasHost, tab: "query", go: "Set host connection" },
+    { id: "query", label: "Query", description: "One SELECT for one MIS date, tested on a date.", done: !!feed.spec.query, tab: "query", go: "Write the query" },
     { id: "mapping", label: "Table and mapping", description: "The new table's columns and where each value comes from.", done: !!feed.spec.table && !!feed.spec.mapping?.length, tab: "table", go: "Map the fields" },
-    { id: "table", label: "Create or adopt the table", description: "Create it in recon_engine_import, or adopt the one import-host made.", done: feed.tableState !== "missing", tab: "table", go: "Create or adopt" },
-    { id: "codes", label: "Verify codes", description: rules.length ? `${verified} of ${rules.length} codes verified. A date with an unverified code fails until it is checked.` : "No code rules: every row the query gives is loaded.", done: !rules.length || verified > 0, tab: "table", go: "Check the codes" },
-    { id: "scheduler", label: "Turn the scheduler on", description: "Then it runs at its run times; until then it loads only when started by hand.", done: feed.schedulerOn, tab: "schedule", go: "Open the schedule" },
+    { id: "table", label: "Create or adopt the table", description: "Create it in the staging database, or use the one the earlier import job made.", done: feed.tableState !== "missing", tab: "table", go: "Create or adopt the table" },
+    // one code not verified still fails its dates, so the step is done only when all are
+    { id: "codes", label: "Verify codes", description: rules.length ? `${verified} of ${rules.length} codes verified. A date with a code not verified fails until it is checked.` : "No code rules: every row the query gives is loaded.", done: verified === rules.length, tab: "table", go: "Check the codes" },
+    { id: "scheduler", label: "Turn the scheduler on", description: "Then it runs on its schedule; until then it loads only with Run now.", done: feed.schedulerOn, tab: "schedule", go: "Open the schedule" },
   ];
 }
 
@@ -62,6 +69,10 @@ export function FeedPage({ id }: { id: string }) {
   if (!q.data || skeleton) return <LoadingShape sections={FEED_FORM_SHAPE} shown={skeleton} />;
   const feed: ImportFeedDto = q.data;
   const tab = asTab(params.get("tab"));
+  const manage = can("import.manage");
+  const setup = steps(feed, !!conn.data);
+  const allDone = setup.every((s) => s.done);
+  const switchChip = schedulerSwitchChip(schedulerSwitch(feed.schedulerOn));
   // a tab's own list state (page, sort, filters) doesn't follow to another tab
   const tabHref = (t: Tab) => `${pathname}?${new URLSearchParams(t === "settings" ? {} : { tab: t })}`;
   async function remove() {
@@ -72,35 +83,41 @@ export function FeedPage({ id }: { id: string }) {
   }
   return (
     <div className="grid gap-section">
-      <PageHeader title={feed.name} status={<StatusChip {...onOff(feed.schedulerOn ? "on" : "off")} />}
+      <PageHeader title={feed.name} status={<StatusChip {...switchChip} label={`Scheduler ${switchChip.label.toLowerCase()}`} />}
         description={`History source ${feed.spec.historySource}${feed.spec.table ? ` · loads ${feed.spec.table.name}` : ""}`}
         trail={[{ label: "Feeds", href: "/imports/feeds" }]}
-        more={can("import.manage") ? [{
+        // Run now is the page's action, as a source's Pull now; it opens the Schedule tab's form, where the dates are chosen
+        actions={manage ? <Button asChild variant="secondary"><Link href={`${tabHref("schedule")}#run-now`} replace>Run now</Link></Button> : undefined}
+        more={manage ? [{
           label: "Delete feed", destructive: true as const, reason: feed.schedulerOn ? "Turn the scheduler off first." : null,
           confirm: { title: `Delete ${feed.name}`, description: "Monitoring stops watching it.", impact: ["Its settings and its run and check logs are removed.", "Its staging table and history stay as they are.", "This can't be undone."], onConfirm: remove },
         }] : undefined} />
-      <IssuesNotice />
-      {q.error && <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing the last loaded settings.</Notice>}
+      {/* one page-level notice at a time (ui-standard §1): this feed's refresh failing comes before the section's issues */}
+      {q.error ? <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing the last loaded settings.</Notice> : <IssuesNotice />}
       <RouteTabs aria-label="Feed sections">
         {TABS.map((t) => <Link key={t.value} href={tabHref(t.value)} replace scroll={false} aria-current={tab === t.value ? "page" : undefined}>{t.label}</Link>)}
       </RouteTabs>
       {tab === "settings" && <>
-        <SetupChecklist title="Set up this feed" headingLevel={2} groups={[{ id: "setup", label: "Steps", tasks: steps(feed, !!conn.data).map((s) => ({ id: s.id, label: s.label, description: s.description, done: s.done, action: s.done ? undefined : { label: s.go, href: tabHref(s.tab) } })) }]}
-          renderLink={(href, label) => <Link href={href} replace scroll={false}>{label}</Link>} />
-        {can("import.manage") ? <FeedForm key={feed.updatedAt} feed={feed} /> : (
-          <Panel icon={UploadIcon} title="Monitoring settings">
-            <div className="p-4"><Facts items={[
+        {/* setup steps until the feed is complete; a reader sees them without the actions they can't take */}
+        {!allDone && (
+          <SetupChecklist title="Set up this feed" headingLevel={2} groups={[{ id: "setup", label: "Steps", tasks: setup.map((s) => ({ id: s.id, label: s.label, description: s.description, done: s.done, action: s.done || !manage ? undefined : { label: s.go, href: tabHref(s.tab) } })) }]}
+            renderLink={(href, label) => <Link href={href} replace scroll={false}>{label}</Link>} />
+        )}
+        {manage ? <FeedForm key={feed.updatedAt} feed={feed} /> : (
+          <Panel icon={UploadIcon} title="Settings">
+            <Facts items={[
               { label: "History source", value: <span className="font-mono">{feed.spec.historySource}</span> },
               { label: "Batch prefix", value: <span className="font-mono">{feed.spec.batchPrefix}</span> },
               { label: "First MIS date", value: feed.spec.startDate },
-              { label: "Due", value: `The next day at ${feed.spec.due.time}, plus ${feed.spec.due.graceMinutes} minutes` },
-            ]} /></div>
+              { label: "Due", value: `The next day at ${feed.spec.due.time} (${APP_TIME_ZONE_LABEL}), plus ${feed.spec.due.graceMinutes} minutes` },
+            ]} />
           </Panel>
         )}
       </>}
-      {tab === "source" && <SourceTab key={feed.updatedAt} feed={feed} />}
+      {tab === "query" && <SourceTab key={feed.updatedAt} feed={feed} />}
       {tab === "table" && <TableMappingTab key={`${feed.updatedAt}${feed.tableState}`} feed={feed} />}
-      {tab === "schedule" && <ScheduleTab key={`${feed.updatedAt}${feed.schedulerOn}`} feed={feed} />}
+      {/* keyed on saves only: turning the scheduler on or off keeps unsaved schedule edits */}
+      {tab === "schedule" && <ScheduleTab key={feed.updatedAt} feed={feed} />}
     </div>
   );
 }

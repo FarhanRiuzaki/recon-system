@@ -73,20 +73,35 @@ reader and an FTP readiness check); rolling data back; maker-checker.
 Revised with the owner, 27 Nov: a feed is its query first, then the fields of its new table; no host code, provider or
 label inputs (plan B: the code rules are read from the query and stay, so the verified gate stays).
 
-**Add feed**: Name, Query with **Test query** (one MIS date: Not ready, or its rows, count and hash), First MIS date;
-under Advanced, with defaults: history source (the name's first word + `_TLHIST`), batch prefix (`HISTORY_TLHIST`),
-readiness query (`SELECT TOP (1) 1 … WHERE JULIAN_MIS_DATE = :julian_mis_date`), due time 06:30 and grace 30. The code
-rules come from the query's `TLBTCD IN (…)` lists (a list beside `AND RMAPID` holds DWH codes), unverified.
+**New feed** (curated 27 Nov to match the mature modules: a wizard like a new source's, `create-feed.tsx`):
+1. Query: name, the query (the shared SQL editor) with **Test query** (one MIS date: Not ready, or its rows, count and
+   hash), first MIS date, due time and grace; under Advanced, with defaults: history source (the name's first word +
+   `_TLHIST`, followed until typed), batch prefix (`HISTORY_TLHIST`), readiness query. Leaving it reads the code rules
+   from the query's `TLBTCD IN (…)` lists (a list beside `AND RMAPID` holds DWH codes), unverified.
+2. Table and mapping: the same editor as the tab (table name suggested `stg_<first word>_host`), the code rules,
+   Test mapping on the unsaved spec.
+3. Schedule: the same fields as the tab.
+4. Review and create: every part with its Edit, and the table: Create a new table, or Use the existing table (adopt).
+   Nothing is saved before **Create feed**; then the feed, then its table; a table step that fails opens the feed on
+   Table and mapping, which says why. The scheduler stays off.
 
-A feed's page is its setup only (its logs are in Monitoring), as route tabs, with a setup checklist on Settings (host
-connection, query, table and mapping, create or adopt, verify codes, scheduler):
+The settings fields are one implementation for the wizard and the Settings tab (`feed-settings.tsx`); the schedule's for
+the wizard and the Schedule tab (`ScheduleFields`); the table editor and code rules for the wizard and the tab
+(`table-columns-editor.tsx`, `table-code-rules.tsx`, model `table-model.ts`). Status words and chips come only from
+`import-model.ts`.
+
+A feed's page is its setup only (its logs are in Monitoring), as route tabs, with a setup checklist on Settings until
+every step is done (host connection, query, table and mapping, create or adopt, every code verified, scheduler); Run now
+is the page's header action:
 
 1. **Settings**: name, history source, batch prefix, first MIS date, due and grace.
 2. **Query**: the shared host connection (edited in its dialog), the two queries, Test query. Saving the query reads
    its codes again (a code kept keeps its verified flag).
-3. **Table and mapping**: one row per column of the new `stg_<biller>_host` table: type, size, required, dedupe key, and
-   its source (a column of the tested query, or a CEL expression). Start from the query's columns or from the host-biller
-   layout. Code rules (verified) under a fold. Create table, Adopt existing table, Add a column, Test mapping.
+3. **Table and mapping**: one line per column of the new `stg_<biller>_host` table, read back, opened to edit on the
+   EditorRow grid (name, type, size, source: a column of the tested query or an expression, allowed values, required,
+   dedupe key), validated per row. Start from the query's columns or from the host-biller layout. Code rules in their
+   own panel. Staging table panel: Create table (confirmed), Adopt existing table, Show create statements, Add a column.
+   Loaded when opened (bundle budget).
 4. **Schedule** (revised 27 Nov: "pakai cron"): when it runs as one to five five-field crons in Asia/Jakarta (`30 6,8 * * *`,
    `*/15 6-9 * * *`), each shown in words with the next runs, runs at least 5 minutes apart (`packages/shared/src/cron.ts`,
    one reader for the screen and the API); **Stuck after** N minutes (a run past it shows as stuck and can be released; it

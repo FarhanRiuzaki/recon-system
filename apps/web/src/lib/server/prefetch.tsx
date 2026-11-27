@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 import type { z } from "zod";
 import { Hydrate } from "@/lib/client/hydrate";
 import { ApprovalListQuery } from "@starterkit/shared/contracts/approvals";
-import { ImportFeedListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportFeedListQuery, ImportHistoryListQuery, type ImportMonitorDto, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { InboxFileListQuery } from "@starterkit/shared/contracts/inbox";
 import { CallListQuery, ConnectorListQuery, PostingGroupListQuery } from "@starterkit/shared/contracts/integrations";
 import { ActionRunListQuery } from "@starterkit/shared/contracts/breaks";
@@ -23,7 +23,7 @@ import { SpaceMemberListQuery } from "@starterkit/shared/contracts/spaces";
 import { PermissionListQuery, RoleListQuery } from "@starterkit/shared/contracts/rbac";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
 import { ACTION_RUNS, ACTIVITY, AUTH_LOG, activityEntry, CONNECTOR_CALLS, CONNECTOR_OPTIONS, connectorDetail, CONNECTORS, dashboardRead, ME_KEY, reconDashboardRead, MY_DEVICES, MY_SESSIONS, PERMISSIONS_TABLE, POSTING_GROUPS, postingGroup, projectDetail, PROJECTS, SPACE_MEMBERS, spaceDetail, spaceOptions, roleKey, roleOptions, roleUrl, ROLES, SUPERADMINS, sideSourceOptions, sourceActivity, sourceDetail, sourceFiles, sourcePullsFirst, sourceQuarantine, sourceRecords, SOURCES, sourceSnapshots, sourceSummary, sourceVersion, sourceVersions, type TableDef, userDetail as userDetailQuery, userDevices as userDevicesQuery, USERS, userSessions as userSessionsTable, userSpaces as userSpacesQuery, INBOX_FILES, inboxFolders, REPORT_FILES, REPORT_TEMPLATES, reportTemplate, reportVersions } from "@/lib/shared/queries";
-import { IMPORT_FEEDS, importFeed, importMonitor } from "@/lib/shared/queries-imports";
+import { hostConnection, IMPORT_FEEDS, importChecks, importFeed, importHistory, type ImportLog, importLogOf, importMonitor, importRuns } from "@/lib/shared/queries-imports";
 import { APPROVALS, BREAKS, breakActivity, breakSummaryUrl, myApprovals, reconOpenSummary, reconReasons, breakCandidates, breakDetail, draftSimulations, reconActivity, reconDetail, reconRun, reconLastTick, reconLive, reconRunItems, reconRunsFirst, reconSignoffs, reconTrend, RECONS, spaceWorkflow, WORKFLOWS, reconVersion, reconVersions, spaceToday, RESULTS, resultColumns, resultCountsUrl, reconOptions } from "@/lib/shared/queries-recon";
 import { facetsRequest, readTable, tableRequest } from "@/lib/shared/table-state";
 import { backendJson, v1Path } from "./backend";
@@ -88,6 +88,13 @@ export const reads = {
   importMonitor: (): Read => ({ key: importMonitor.key, path: importMonitor.url }),
   importFeeds: (sp: URLSearchParams) => table(IMPORT_FEEDS, sp, ImportFeedListQuery),
   importFeed: (id: string): Read => ({ key: importFeed(id).key, path: importFeed(id).url }),
+  /** The shared host connection (a 404 before one is saved: the hook then reads it in the browser and finds none). */
+  importHostConnection: (): Read => ({ key: hostConnection.key, path: hostConnection.url }),
+  /** One feed's log on Monitoring (Runs, Checks or History), its first page at the URL's sort and page. */
+  importLog: (feedId: string, log: ImportLog, sp: URLSearchParams): Read =>
+    (log === "checks" ? table(importChecks(feedId), sp, ImportCheckListQuery)
+      : log === "history" ? table(importHistory(feedId), sp, ImportHistoryListQuery)
+        : table(importRuns(feedId), sp, ImportRunListQuery)),
   spaceOptions: (): Read => ({ key: spaceOptions().key, path: spaceOptions().url }),
   space: (id: string): Read => ({ key: spaceDetail(id).key, path: spaceDetail(id).url }),
   spaceMembers: (id: string, sp: URLSearchParams) => table(SPACE_MEMBERS(id), sp, SpaceMemberListQuery),
@@ -177,6 +184,21 @@ export async function reconRunReads(spaceId: string, configId: string, runId: st
     reads.reconRun(spaceId, configId, runId), reads.reconVersion(spaceId, configId, run.versionId),
     reads.reconRunItems(spaceId, configId, runId, sp, v?.spec?.passes ?? []), ...sourceReads(spaceId, v?.spec?.sides),
   ];
+}
+
+/**
+ * What Monitoring shows: the monitor and the log in the URL (`?feed=&log=`) of its feed, the first feed's when the URL
+ * names none (the monitor is read once here to learn it), so the logs card renders filled on the first paint.
+ */
+export async function importMonitorReads(sp: URLSearchParams): Promise<Read[]> {
+  const log = importLogOf(sp.get("log"));
+  let feedId = sp.get("feed");
+  if (!feedId) {
+    const s = await getSession();
+    const path = v1Path(importMonitor.url);
+    if (s.token && path) feedId = (await backendJson<ImportMonitorDto>(path, { token: s.token, req: { headers: await headers() } })).data?.feeds[0]?.id ?? null;
+  }
+  return [reads.importMonitor(), ...(feedId ? [reads.importLog(feedId, log, sp)] : [])];
 }
 
 /**

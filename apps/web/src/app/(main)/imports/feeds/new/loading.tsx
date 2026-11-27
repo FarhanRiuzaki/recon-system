@@ -1,7 +1,7 @@
 import { RouteSkeleton } from "@/components/route-skeleton";
-import { FEED_FORM_SHAPE } from "@/features/imports/shapes";
+import { NEW_FEED_SHAPE } from "@/features/imports/shapes";
 
-/** Loading shape of /imports/feeds/new. */
+/** Loading shape of /imports/feeds/new: the wizard (its header, then the step). */
 export default function Loading() {
-  return <RouteSkeleton sections={FEED_FORM_SHAPE} />;
+  return <RouteSkeleton sections={NEW_FEED_SHAPE} />;
 }

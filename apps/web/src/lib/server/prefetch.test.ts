@@ -17,8 +17,9 @@ import type { QueryKey } from "@tanstack/react-query";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
 import { readTable, tableRequest, text } from "@/lib/shared/table-state";
 import { ACTIVITY, AUTH_LOG, DASHBOARD_KEY, ME_KEY, MY_SESSIONS, PERMISSIONS_TABLE, roleKey, roleOptions, ROLES, SPACE_MEMBERS, spaceDetail, spaceOptions, SUPERADMINS, type TableDef, userDetail, USERS, userSessions, userSpaces } from "@/lib/shared/queries";
+import { importChecks, importHistory, importMonitor, importRuns } from "@/lib/shared/queries-imports";
 import { fakeApi, pathOf, sealCookie, TEST_TOKEN } from "@/test/session";
-import { Prefetch, prefetchState, reads, type Read, table, toSearch } from "./prefetch";
+import { importMonitorReads, Prefetch, prefetchState, reads, type Read, table, toSearch } from "./prefetch";
 
 const sp = (qs: string) => toSearch(Object.fromEntries(new URLSearchParams(qs)));
 /** The key useTableQuery builds for `table` at URL state `qs`, and the request it would send. */
@@ -116,6 +117,19 @@ describe("server prefetch = the API's answer to the browser hook's own URL, unde
     expect(await dataAt(rs, spaceOptions().key)).toEqual(v1("/api/spaces?pageSize=100"));
     expect(await dataAt(rs, spaceDetail(id).key)).toEqual(v1(`/api/spaces/${id}`));
     expect(await dataAt(rs, members.key)).toEqual(v1(members.url));
+  });
+
+  it("monitoring: the monitor and the log the URL names, of its feed or the monitor's first feed, at the URL's sort and page", async () => {
+    const feed = "0199f0a0-0000-7000-8000-0000000000f1";
+    const seen = fakeApi((r) => Response.json(pathOf(r) === "/v1/imports/monitor" ? { feeds: [{ id: feed }] } : { at: pathOf(r) }));
+    await sealCookie(jar);
+    const checks = tableKey(importChecks("f2"), "feed=f2&log=checks&sort=at");
+    expect(await importMonitorReads(sp("feed=f2&log=checks&sort=at"))).toEqual([reads.importMonitor(), expect.objectContaining({ key: checks.key, path: checks.url })]);
+    expect(seen).toEqual([]); // the feed is in the URL: nothing read to learn it
+    const runs = tableKey(importRuns(feed), "");
+    expect(await importMonitorReads(sp("log=bogus"))).toEqual([{ key: importMonitor.key, path: importMonitor.url }, expect.objectContaining({ key: runs.key, path: runs.url })]);
+    const history = tableKey(importHistory(feed), "log=history&page=2");
+    expect((await importMonitorReads(sp("log=history&page=2")))[1]).toEqual(expect.objectContaining({ key: history.key, path: history.url }));
   });
 
   it("all reads are sent at once, not one after another", async () => {

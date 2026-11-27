@@ -19,6 +19,12 @@ describe("navbar time controls", () => {
     expect(refreshScope("/me")).toBeNull(); expect(refreshScope("/roles")).toEqual(["rbac"]);
     expect(refreshScope("/audit/auth")).toEqual(["audit"]);
   });
+  it("the Import section's monitoring and feed list refresh the imports module; a feed's form never", () => {
+    expect(refreshScope("/imports/monitoring")).toEqual(["imports"]);
+    expect(refreshScope("/imports/feeds")).toEqual(["imports"]);
+    expect(refreshScope("/imports/feeds/new")).toBeNull();
+    expect(refreshScope("/imports/feeds/f1")).toBeNull();
+  });
   it("a space's pages with data refresh their modules; a wizard and a recon's builder never (owner, 22 Nov)", () => {
     const sp = "/spaces/s1";
     expect(refreshScope(`${sp}/sources`)).toEqual(["sources"]);

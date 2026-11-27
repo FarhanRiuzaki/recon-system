@@ -1,120 +1,79 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
 import { type FormEvent, useRef, useState } from "react";
-import { ErrorSummary, Field, FormFooter, Panel, RequiredNote, useForm } from "@starterkit/ui/ds";
-import { rules, type Rule, type Schema } from "@starterkit/ui/lib/validate";
+import { BlockedButton, ErrorSummary, FormFooter, FormSection, Panel, RequiredNote, useForm } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
-import { SpinnerIcon, UploadIcon } from "@starterkit/ui/ui/icons";
-import { Input } from "@starterkit/ui/ui/input";
+import { SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
-import type { ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { BATCH_PREFIX, HISTORY_SOURCE, RUN_TIME } from "@starterkit/shared/imports";
+import type { ImportFeedDto } from "@starterkit/shared/contracts/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
-import { ApiError, api, errorText } from "@/lib/client/api";
+import { api, errorText } from "@/lib/client/api";
 import { useLeaveGuard } from "@/lib/client/use-leave-guard";
-import { feedHref } from "./import-model";
+import { feedUrl } from "./feed-api";
+import { DateFields, HistoryFields, NameField, SETTINGS_LABELS, SETTINGS_SCHEMA, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
 import { IMPORTS_KEY } from "./use-imports";
 
-type Values = { name: string; historySource: string; batchPrefix: string; startDate: string; dueTime: string; graceMinutes: string };
-const pattern = (re: RegExp, message: string): Rule => (value) => (typeof value === "string" && value !== "" && !re.test(value.trim()) ? message : null);
-const SCHEMA: Schema<Values> = {
-  name: [rules.required("Enter a feed name."), rules.maxLength(100)],
-  historySource: [rules.required("Enter the history source."), pattern(HISTORY_SOURCE, "Use upper case letters, digits and _, starting with a letter, like KAI_TLHIST.")],
-  batchPrefix: [rules.required("Enter the batch prefix."), pattern(BATCH_PREFIX, "Use upper case letters, digits and _, like HISTORY_TLHIST.")],
-  startDate: [rules.required("Choose the first MIS date to watch.")],
-  dueTime: [rules.required("Enter the due time."), pattern(RUN_TIME, "Use HH:MM on the 24-hour clock, like 06:30.")],
-  graceMinutes: [rules.required("Enter the grace in minutes."), pattern(/^(\d{1,3})$/, "Enter whole minutes, 0 to 720.")],
-};
-const LABELS = { name: "Name", historySource: "History source", batchPrefix: "Batch prefix", startDate: "First MIS date", dueTime: "Due time", graceMinutes: "Grace" };
-
-const valuesOf = (f?: ImportFeedDto): Values => ({
-  name: f?.name ?? "", historySource: f?.spec.historySource ?? "", batchPrefix: f?.spec.batchPrefix ?? "HISTORY_TLHIST",
-  startDate: f?.spec.startDate ?? "", dueTime: f?.spec.due.time ?? "06:30", graceMinutes: String(f?.spec.due.graceMinutes ?? 30),
-});
-
 /**
- * The feed's monitoring settings (create, or edit with the rest of its spec kept as it is): what Monitoring needs to
- * watch it from staging history. The history source and batch prefix can't change once history has a batch of them.
+ * The Settings tab's form (import.manage): the feed's name, the MIS dates it keeps complete and when one is due, and how
+ * its batches are named in history, in the sections of the house form; the rest of the spec is kept as it is.
  */
-export function FeedForm({ feed }: { feed?: ImportFeedDto }) {
-  const router = useRouter();
+export function FeedForm({ feed }: { feed: ImportFeedDto }) {
   const qc = useQueryClient();
-  const initial = valuesOf(feed);
-  const f = useForm<Values>({ initial, schema: SCHEMA, idPrefix: "feed" });
+  const initial = settingsOf(feed);
+  const f = useForm<SettingsValues>({ initial, schema: SETTINGS_SCHEMA, idPrefix: "feed" });
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const dirty = (Object.keys(initial) as (keyof Values)[]).some((k) => f.values[k] !== initial[k]);
+  const dirty = (Object.keys(initial) as (keyof SettingsValues)[]).some((k) => f.values[k] !== initial[k]);
   const guard = useLeaveGuard(dirty && !busy);
 
   const save = (event: FormEvent<HTMLFormElement>) => f.submit(async (v) => {
-    if (saving.current) return;
+    if (saving.current || !dirty) return;
     saving.current = true;
     setBusy(true);
     setError(null);
-    const spec: ImportFeedSpec = {
-      ...(feed?.spec ?? { kind: "db_host" }),
-      kind: "db_host", historySource: v.historySource.trim(), batchPrefix: v.batchPrefix.trim(), startDate: v.startDate,
-      due: { time: v.dueTime.trim(), graceMinutes: Number(v.graceMinutes) },
-    };
-    const body = JSON.stringify({ name: v.name.trim(), spec });
     try {
-      const saved = feed
-        ? await api<ImportFeedDto>(`/api/imports/feeds/${encodeURIComponent(feed.id)}`, { method: "PATCH", body })
-        : await api<ImportFeedDto>("/api/imports/feeds", { method: "POST", body });
-      toast(feed ? `Saved ${saved.name}.` : `Added ${saved.name}.`);
+      const saved = await api<ImportFeedDto>(feedUrl(feed.id), { method: "PATCH", body: JSON.stringify({ name: v.name.trim(), spec: withSettings(feed.spec, v) }) });
+      toast(`Saved the settings of ${saved.name}.`);
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
-      if (feed) { saving.current = false; setBusy(false); } else router.push(feedHref(saved.id));
     } catch (err) {
-      setError(err instanceof ApiError ? errorText(err) : errorText(err));
+      setError(errorText(err));
+    } finally {
       saving.current = false;
       setBusy(false);
     }
   })(event);
 
   return (
-    <Panel bodyClassName="md:p-6" icon={UploadIcon} title={feed ? "Settings" : undefined} description={feed ? "The feed's name, how its batches are named in history, the dates it keeps complete and when a date counts as late." : undefined}>
-      <form noValidate onSubmit={save} aria-label={feed ? "Monitoring settings" : "Add feed"} className="grid max-w-xl gap-4">
-        {f.submitted && <ErrorSummary errors={f.shown} idPrefix="feed" labels={LABELS} />}
+    <Panel bodyClassName="md:p-6">
+      <form noValidate onSubmit={save} aria-label="Settings">
+        {f.submitted && <div className="mb-6"><ErrorSummary errors={f.shown} idPrefix="feed" labels={SETTINGS_LABELS} /></div>}
+        <RequiredNote className="mb-6" />
         <fieldset disabled={busy} className="contents">
-          <RequiredNote />
-          <Field id={f.id("name")} label="Name" required note="Unique across feeds, ignoring letter case." error={f.error("name")}>
-            <Input {...f.text("name")} autoComplete="off" />
-          </Field>
-          <Field id={f.id("historySource")} label="History source" required
-            note="The source its batches have in import_file_history, as import-host writes it (KAI_TLHIST). Fixed once history has a batch of it." error={f.error("historySource")}>
-            <Input {...f.text("historySource")} autoComplete="off" className="font-mono" />
-          </Field>
-          <Field id={f.id("batchPrefix")} label="Batch prefix" required note="A batch's file name is <prefix>:<date>; import-host's host feeds use HISTORY_TLHIST." error={f.error("batchPrefix")}>
-            <Input {...f.text("batchPrefix")} autoComplete="off" className="font-mono" />
-          </Field>
-          <Field id={f.id("startDate")} label="First MIS date" required note="Monitoring and the scheduler keep every date from this one on complete." error={f.error("startDate")}>
-            <Input {...f.text("startDate")} type="date" className="md:w-44" />
-          </Field>
-          <div className="grid gap-4 md:grid-cols-2">
-            <Field id={f.id("dueTime")} label="Due time" required note="MIS date D is due on D + 1 at this time." error={f.error("dueTime")}>
-              <Input {...f.text("dueTime")} inputMode="numeric" placeholder="06:30" />
-            </Field>
-            <Field id={f.id("graceMinutes")} label="Grace" required note="Minutes after the due time before a date counts as late or missing." error={f.error("graceMinutes")}>
-              <Input {...f.text("graceMinutes")} inputMode="numeric" />
-            </Field>
-          </div>
-          {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
-          <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"
-            primary={<Button type="submit" disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{feed ? "Save settings" : "Add feed"}</Button>}
-            cancel={busy ? <Button type="button" variant="ghost" disabled>Cancel</Button>
-              : <Button asChild variant="ghost"><Link href={feed ? "/imports/feeds" : "/imports/feeds"}>Cancel</Link></Button>} />
+          <FormSection title="Feed" description="How the feed is named in Monitoring, the feed list and the activity log.">
+            <NameField f={f} />
+          </FormSection>
+          <FormSection title="Dates" description="Which MIS dates the feed keeps complete, and when a date counts as late or missing.">
+            <DateFields f={f} />
+          </FormSection>
+          <FormSection title="History" description="How the feed's batches are named in the staging history: Monitoring and the runs read them by these names.">
+            <HistoryFields f={f} />
+          </FormSection>
         </fieldset>
+        {error && <p role="alert" className="mb-4 text-body-sm text-down-ink">{error}</p>}
+        <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"
+          primary={<BlockedButton type="submit" reason={dirty ? null : "Nothing changed yet."} disabled={busy} aria-busy={busy || undefined}>
+            {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save settings
+          </BlockedButton>}
+          cancel={dirty ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { f.reset(); setError(null); }}>Discard changes</Button> : undefined} />
       </form>
       {guard.leaving && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) guard.stay(); }} auditFields={false} reasons={[]} destructive title="Leave without saving"
           onCloseAutoFocus={(e) => { e.preventDefault(); guard.restoreFocus(); }}
-          description={feed ? `Your changes to ${feed.name} aren't saved.` : "This feed isn't added yet."}
-          impact={["What you typed is discarded."]} actionLabel="Leave page" onConfirm={async () => guard.leave()} />
+          description={`Your changes to the settings of ${feed.name} aren't saved.`}
+          impact={["What you changed is discarded."]} actionLabel="Leave page" onConfirm={async () => guard.leave()} />
       )}
     </Panel>
   );

@@ -25,6 +25,10 @@ export const importHistory = (id: string): TableDef<{ date: string; status: stri
   key: IMPORTS_KEY[0], path: feedPath(id, "history"),
   spec: { sorts: IMPORT_HISTORY_SORTS, defaultSort: "-createdAt", filters: { date: isoDate, status: oneOf(["", "PROCESSING", "IMPORTED", "FAILED", "SUPERSEDED", "RERUN"], "") } },
 });
+/** Monitoring's feed logs: which log of which feed the page shows (`?feed=<id>&log=runs|checks|history`), runs by default. */
+export const IMPORT_LOGS = [{ value: "runs", label: "Runs" }, { value: "checks", label: "Checks" }, { value: "history", label: "History" }] as const;
+export type ImportLog = (typeof IMPORT_LOGS)[number]["value"];
+export const importLogOf = (value: string | null): ImportLog => IMPORT_LOGS.find((l) => l.value === value)?.value ?? "runs";
 export const hostConnection = { key: [...IMPORTS_KEY, "host-connection"] as const, url: "/api/imports/connections/host" };
 export const importDate = (id: string, date: string) => ({ key: [...IMPORTS_KEY, "date", id, date] as const, url: `/api/imports/feeds/${encodeURIComponent(id)}/dates/${encodeURIComponent(date)}` });
 

@@ -15,19 +15,18 @@ import { type Cron, describeCron, nextRuns, parseCron } from "@starterkit/shared
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
-import { statusChips } from "@/lib/shared/categories";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
 import { feedUrl, misDate, saveSpec } from "./feed-api";
+import { schedulerSwitch, schedulerSwitchChip } from "./import-model";
 import { LeaveGuard } from "./leave-guard";
 
-const onOff = statusChips<"on" | "off">({ on: ["on", "On"], off: ["off", "Off"] });
 const MAX_CRONS = 5;
 const RUN_DAYS_MAX = 62;
 const DEFAULT_CRON = "30 6,8 * * *";
 
 /** Common schedules: choosing one fills the first cron; its meaning shows under it. */
 const COMMON = [
-  { label: "06:30 and 08:30, as import-host", cron: "30 6,8 * * *" },
+  { label: "06:30 and 08:30, as the earlier import job", cron: "30 6,8 * * *" },
   { label: "Once a day at 07:00", cron: "0 7 * * *" },
   { label: "Every 15 minutes, 06:00 to 09:45", cron: "*/15 6-9 * * *" },
   { label: "Every hour, Monday to Friday", cron: "0 * * * 1-5" },
@@ -65,6 +64,75 @@ export function ScheduleTab({ feed }: { feed: ImportFeedDto }) {
   );
 }
 
+/** Why a "stuck after" value can't be saved, or null. */
+export const stuckProblem = (max: string) => (/^\d+$/.test(max) && Number(max) >= 5 && Number(max) <= 240 ? null : "Use whole minutes from 5 to 240.");
+/** Why a schedule can't be saved, or null (the wizard's Schedule step and the Schedule tab). */
+export const scheduleProblem = (crons: readonly string[], max: string) => cronsProblem(crons) ?? stuckProblem(max);
+
+/** When the feed runs (its crons, in words, with the next runs) and when a run counts as stuck, as two form sections. */
+export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn }: {
+  crons: string[]; onCrons: (crons: string[]) => void; max: string; onMax: (max: string) => void; schedulerOn: boolean;
+}) {
+  const words = crons.map((c) => describeCron(c));
+  const upcoming = cronsProblem(crons) ? [] : nextOf(crons, 4);
+  // each cron keeps an id (React key and focus target) while crons come and go; a list set from outside (a reset,
+  // a common schedule) of another length starts the ids again
+  const [{ ids, seq }, setRows] = useState(() => ({ ids: crons.map((_, i) => i), seq: crons.length }));
+  if (ids.length !== crons.length) setRows({ ids: crons.map((_, i) => seq + i), seq: seq + crons.length });
+  const setIds = (next: number[], used = seq) => setRows({ ids: next, seq: used });
+  // an error shows once its field was left, never while it is typed (field.tsx)
+  const [left, setLeft] = useState<ReadonlySet<string>>(() => new Set());
+  const leave = (k: string) => setLeft((l) => (l.has(k) ? l : new Set(l).add(k)));
+  const focusCron = (id: number) => requestAnimationFrame(() => document.getElementById(`sch-cron-${id}`)?.focus());
+  const add = () => { const id = seq; setIds([...ids, id], seq + 1); onCrons([...crons, "0 12 * * *"]); focusCron(id); };
+  const remove = (i: number) => {
+    const next = ids[i + 1] ?? ids[i - 1];
+    setIds(ids.filter((_, j) => j !== i));
+    onCrons(crons.filter((_, j) => j !== i));
+    if (next !== undefined) focusCron(next);
+  };
+  return (
+    <>
+      <FormSection title="When it runs"
+        description={`Each run loads every MIS date not imported yet, from the first MIS date to yesterday, and the dates set to rerun. A run with nothing new only checks. Times are ${APP_TIME_ZONE_LABEL}.`}>
+        <div className="grid gap-4">
+          {crons.map((c, i) => (
+            <div key={ids[i] ?? i} className="flex items-start gap-3">
+              <div className="min-w-0 flex-1">
+                <Field id={`sch-cron-${ids[i] ?? i}`} label={crons.length > 1 ? `Cron ${i + 1}` : "Cron"} error={words[i]!.ok || !left.has(`c${ids[i]}`) ? undefined : words[i]!.text}
+                  note={words[i]!.ok ? `${words[i]!.text}.` : undefined}
+                  help={<>Five parts: minute, hour, day of the month, month, weekday (0 is Sunday). <span className="font-mono">*</span> is every value, <span className="font-mono">6,8</span> a list, <span className="font-mono">6-9</span> a range, <span className="font-mono">*/15</span> every 15. Runs are at least 5 minutes apart.</>}>
+                  <Input id={`sch-cron-${ids[i] ?? i}`} value={c} onChange={(e) => onCrons(crons.map((x, j) => (j === i ? e.target.value : x)))} onBlur={() => leave(`c${ids[i]}`)} autoComplete="off" spellCheck={false} className="font-mono md:w-72" />
+                </Field>
+              </div>
+              {crons.length > 1 && (
+                <Button type="button" size="icon" variant="remove" className="mt-6" aria-label={`Remove cron ${i + 1}`} onClick={() => remove(i)}><Icon icon={RemoveIcon} /></Button>
+              )}
+            </div>
+          ))}
+          <div className="flex flex-wrap items-end gap-3">
+              <Field id="sch-common" label="Common schedules" optional>
+                <Select id="sch-common" value="" onChange={(e) => { if (e.target.value) onCrons([e.target.value, ...crons.slice(1)]); }} className="md:w-72">
+                  <option value="">Choose one to fill the cron</option>
+                  {COMMON.map((p) => <option key={p.cron} value={p.cron}>{p.label}</option>)}
+                </Select>
+              </Field>
+              <BlockedButton type="button" variant="create" reason={crons.length >= MAX_CRONS ? `At most ${MAX_CRONS} crons.` : null}
+                onClick={add}><Icon icon={AddIcon} />Add another cron</BlockedButton>
+          </div>
+          <Facts items={[{ label: "Next runs", value: upcoming.length ? `${upcoming.map((at) => formatDateTime(at)).join(" · ")}${schedulerOn ? "" : " (once the scheduler is on)"}` : "–" }]} />
+        </div>
+      </FormSection>
+      <FormSection title="When a run is stuck" description="Monitoring shows a run as stuck when it stops answering, or runs longer than this.">
+        <Field id="sch-max" label="Stuck after" required error={left.has("max") ? stuckProblem(max) : null}
+          note="A stuck run isn't stopped: Monitoring lets you release it. Next runs of the feed wait until it ends, since two runs of a feed never overlap.">
+          <InputAffix id="sch-max" value={max} onChange={(e) => onMax(e.target.value)} onBlur={() => leave("max")} inputMode="numeric" suffix="minutes" className="w-36" />
+        </Field>
+      </FormSection>
+    </>
+  );
+}
+
 function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }) {
   const qc = useQueryClient();
   const initial = { crons: feed.spec.schedule?.crons ?? [DEFAULT_CRON], max: String(feed.spec.schedule?.maxMinutes ?? 30) };
@@ -73,11 +141,10 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const words = crons.map((c) => describeCron(c));
-  const maxProblem = /^\d+$/.test(max) && Number(max) >= 5 && Number(max) <= 240 ? null : "Use whole minutes from 5 to 240.";
-  const changed = !feed.spec.schedule || JSON.stringify(crons) !== JSON.stringify(initial.crons) || max !== initial.max;
-  const blocked = cronsProblem(crons) ?? maxProblem ?? (changed ? null : "Nothing changed yet.");
-  const upcoming = cronsProblem(crons) ? [] : nextOf(crons, 4);
-  const edit = (i: number, v: string) => setCrons((cs) => cs.map((c, j) => (j === i ? v : c)));
+  // edited: the fields differ from what opened; changed: there is something to save (a feed without a schedule yet saves its default)
+  const edited = JSON.stringify(crons) !== JSON.stringify(initial.crons) || max !== initial.max;
+  const changed = !feed.spec.schedule || edited;
+  const blocked = scheduleProblem(crons, max) ?? (changed ? null : "Nothing changed yet.");
 
   async function save(e: FormEvent) {
     e.preventDefault();
@@ -95,57 +162,29 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
     }
   }
 
+  // a reader sees the schedule as text, never as fields they can't change (ui-standard §1a)
+  if (!manage) {
+    return (
+      <Panel title="Schedule">
+        <Facts items={[
+          { label: "Runs", value: feed.spec.schedule ? `${initial.crons.map((c) => describeCron(c).text).join("; ")} (${APP_TIME_ZONE_LABEL})` : "Not set yet" },
+          { label: "Stuck after", value: `${initial.max} minutes` },
+        ]} />
+      </Panel>
+    );
+  }
   return (
     <Panel bodyClassName="md:p-6">
       <form noValidate onSubmit={(e) => void save(e)} aria-label="Schedule">
-        <fieldset disabled={busy || !manage} className="contents">
-          <FormSection title="When it runs"
-            description={`Each run loads every MIS date not imported yet, from the first MIS date to yesterday, and the dates set to rerun. A run with nothing new only checks. Times are ${APP_TIME_ZONE_LABEL}.`}>
-            <div className="grid gap-4">
-              {crons.map((c, i) => (
-                <div key={i} className="flex items-start gap-3">
-                  <div className="min-w-0 flex-1">
-                    <Field id={`sch-cron-${i}`} label={crons.length > 1 ? `Cron ${i + 1}` : "Cron"} error={words[i]!.ok ? undefined : words[i]!.text}
-                      note={words[i]!.ok ? `${words[i]!.text}.` : undefined}
-                      help={<>Five parts: minute, hour, day of the month, month, weekday (0 is Sunday). <span className="font-mono">*</span> is every value, <span className="font-mono">6,8</span> a list, <span className="font-mono">6-9</span> a range, <span className="font-mono">*/15</span> every 15. Runs are at least 5 minutes apart.</>}>
-                      <Input id={`sch-cron-${i}`} value={c} onChange={(e) => edit(i, e.target.value)} readOnly={!manage} autoComplete="off" spellCheck={false} className="font-mono md:w-72" />
-                    </Field>
-                  </div>
-                  {manage && crons.length > 1 && (
-                    <Button type="button" size="icon" variant="remove" className="mt-6" aria-label={`Remove cron ${i + 1}`} onClick={() => setCrons((cs) => cs.filter((_, j) => j !== i))}><Icon icon={RemoveIcon} /></Button>
-                  )}
-                </div>
-              ))}
-              {manage && (
-                <div className="flex flex-wrap items-end gap-3">
-                  <Field id="sch-common" label="Common schedules" optional>
-                    <Select id="sch-common" value="" onChange={(e) => { if (e.target.value) setCrons([e.target.value, ...crons.slice(1)]); }} className="md:w-72">
-                      <option value="">Choose one to fill the cron</option>
-                      {COMMON.map((p) => <option key={p.cron} value={p.cron}>{p.label}</option>)}
-                    </Select>
-                  </Field>
-                  <BlockedButton type="button" variant="create" reason={crons.length >= MAX_CRONS ? `At most ${MAX_CRONS} crons.` : null}
-                    onClick={() => setCrons((cs) => [...cs, "0 12 * * *"])}><Icon icon={AddIcon} />Add another cron</BlockedButton>
-                </div>
-              )}
-              <Facts items={[{ label: "Next runs", value: upcoming.length ? `${upcoming.map((at) => formatDateTime(at)).join(" · ")}${feed.schedulerOn ? "" : " (once the scheduler is on)"}` : "—" }]} />
-            </div>
-          </FormSection>
-          <FormSection title="When a run is stuck" description="Monitoring shows a run as stuck when it stops answering, or runs longer than this.">
-            <Field id="sch-max" label="Stuck after" required error={maxProblem}
-              note="A stuck run isn't stopped: Monitoring lets you release it. Next runs of the feed wait until it ends, since two runs of a feed never overlap.">
-              <InputAffix id="sch-max" value={max} onChange={(e) => setMax(e.target.value)} readOnly={!manage} inputMode="numeric" suffix="minutes" className="w-36" />
-            </Field>
-          </FormSection>
+        <fieldset disabled={busy} className="contents">
+          <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={feed.schedulerOn} />
         </fieldset>
-        {manage && <>
-          {error && <p role="alert" className="mb-4 text-body-sm text-down-ink">{error}</p>}
+        {error && <p role="alert" className="mb-4 text-body-sm text-down-ink">{error}</p>}
           <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"
             primary={<BlockedButton type="submit" reason={blocked} disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save schedule</BlockedButton>}
-            cancel={changed && feed.spec.schedule ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setCrons(initial.crons); setMax(initial.max); setError(null); }}>Discard changes</Button> : undefined} />
-        </>}
+            cancel={edited ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setCrons(initial.crons); setMax(initial.max); setError(null); }}>Discard changes</Button> : undefined} />
       </form>
-      <LeaveGuard dirty={manage && changed && !!feed.spec.schedule && !busy} what="the schedule" />
+      <LeaveGuard dirty={edited && !busy} what="the schedule" />
     </Panel>
   );
 }
@@ -165,7 +204,7 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
       <SettingsRow title="Scheduler"
         description={feed.schedulerOn ? `On: it runs ${when} (${APP_TIME_ZONE_LABEL}).` : "Off: nothing runs on its own. Its dates are still watched in Monitoring, and Run now still works."}>
         <div className="flex shrink-0 items-center gap-3">
-          <StatusChip {...onOff(feed.schedulerOn ? "on" : "off")} />
+          <StatusChip {...schedulerSwitchChip(schedulerSwitch(feed.schedulerOn))} />
           {manage && (
             <BlockedButton variant={feed.schedulerOn ? "caution" : "secondary"} reason={reason} onClick={() => setConfirm(true)}>
               {feed.schedulerOn ? "Turn scheduler off" : "Turn scheduler on"}
@@ -178,7 +217,7 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
           title={feed.schedulerOn ? `Turn off the scheduler of ${feed.name}` : `Turn on the scheduler of ${feed.name}`}
           description={feed.schedulerOn ? "Nothing of this feed runs on its own until it is turned on again." : `It runs ${when} (${APP_TIME_ZONE_LABEL}) and loads every pending MIS date into ${feed.spec.table?.name}.`}
           impact={feed.schedulerOn ? ["Its dates are still watched in Monitoring.", "Run now still works."]
-            : ["If import-host still loads this feed, comment out its cron line: both share the history, so nothing loads twice, but one is enough."]}
+            : ["If the earlier import job still loads this feed, turn its schedule off: both share the history, so nothing loads twice, but one is enough."]}
           actionLabel={feed.schedulerOn ? "Turn scheduler off" : "Turn scheduler on"} onConfirm={toggle} />
       )}
     </>
@@ -225,7 +264,7 @@ function RunNow({ feed }: { feed: ImportFeedDto }) {
   };
 
   return (
-    <Panel title="Run now" bodyClassName="md:p-6"
+    <div id="run-now" className="scroll-mt-20"><Panel title="Run now" bodyClassName="md:p-6"
       description="One run, now, of the MIS dates you choose, whether the scheduler is on or off: to load a date by hand, catch up a range, or check the feed before turning the scheduler on. It runs in the background.">
       <form noValidate onSubmit={submit} aria-label="Run now" className="grid gap-5">
         <fieldset disabled={busy} className="contents">
@@ -252,6 +291,6 @@ function RunNow({ feed }: { feed: ImportFeedDto }) {
           impact={["Rows the DWH no longer has are removed from the staging table.", "A MIS date not imported yet is loaded as usual."]}
           actionLabel="Start run" onConfirm={start} />
       )}
-    </Panel>
+    </Panel></div>
   );
 }

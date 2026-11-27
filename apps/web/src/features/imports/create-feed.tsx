@@ -1,135 +1,309 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type FormEvent, useState } from "react";
-import { Disclosure, Field, FormFooter, Panel, RequiredNote } from "@starterkit/ui/ds";
+import { type ChangeEvent, type FormEvent, type ReactNode, useRef, useState } from "react";
+import { BlockedButton, ErrorSummary, FormFooter, FormSection, Panel, RadioGroup, RequiredNote, StatusChip, useForm, Wizard, WizardReview } from "@starterkit/ui/ds";
+import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
-import { SpinnerIcon } from "@starterkit/ui/ui/icons";
-import { Input } from "@starterkit/ui/ui/input";
-import { Textarea } from "@starterkit/ui/ui/textarea";
+import { EditIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
-import type { ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type { ImportAdoptDto, ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import { describeCron } from "@starterkit/shared/cron";
 import { BATCH_PREFIX, codeRulesFromQuery, defaultHistorySource, HISTORY_SOURCE, labelOf, RUN_TIME } from "@starterkit/shared/imports";
+import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { PageHeader } from "@/components/shell/page-header";
 import { api, errorText } from "@/lib/client/api";
-import { HostConnectionDialog } from "./host-connection-dialog";
+import { useLeaveGuard } from "@/lib/client/use-leave-guard";
+import { feedUrl } from "./feed-api";
+import { DateFields, HistoryFields, HOST_BATCH_PREFIX, NameField, SETTINGS_LABELS, SETTINGS_SCHEMA, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
+import { useHostConnection } from "./host-connection";
 import { feedHref } from "./import-model";
-import { LeaveGuard } from "./leave-guard";
+import { QueryField } from "./query-field";
 import { QueryTest } from "./query-test";
-import { useHostConnection } from "./source-tab";
+import { ScheduleFields, scheduleProblem } from "./schedule-tab";
+import { CodeRulesEditor, rulesChip } from "./table-code-rules";
+import { TableMappingEditor } from "./table-columns-editor";
+import { editRule, EMPTY_DRAFT, errorLabels, specWith, type TableDraft, validateDraft } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
 
+// opened on a click only: the dialog loads then, not with the page (bundle budget, DEC-040)
+const HostConnectionDialog = dynamic(() => import("./host-connection-dialog").then((m) => m.HostConnectionDialog), { ssr: false });
+
+const STEPS = ["Query", "Table and mapping", "Schedule", "Review and create"] as const;
+const NEXT = ["Next: table and mapping", "Next: schedule", "Next: review", "Create feed"] as const;
+const DESCRIPTION = [
+  "Write the query that reads one MIS date from the DWH and test it on a date. Its columns are what the new table is mapped from.",
+  "Name the new staging table, give it its columns and say where each value comes from: a column of the query or an expression.",
+  "When the feed runs once its scheduler is on. It stays off until you turn it on, so nothing loads on its own yet.",
+  "Check the feed, then create it. Its table is created in the staging database, or the existing one is used.",
+] as const;
 const READY = "SELECT TOP (1) 1 AS loaded FROM [dbo].[HISTORY_TLHIST] WHERE JULIAN_MIS_DATE = :julian_mis_date";
-const PLACEHOLDER = "SELECT JULIAN_MIS_DATE, TLBTCD, TLBF04, …, RMAPID\nFROM [dbo].[HISTORY_TLHIST]\nWHERE JULIAN_MIS_DATE = :julian_mis_date\n  AND (TLBTCD IN (4624, 4625) OR (TLBTCD IN (4785, 4788) AND RMAPID = 'PAY TICKET KAI'))";
+const DEFAULT_CRONS = ["30 6,8 * * *"];
+type TableChoice = "create" | "adopt";
+const ADVANCED: readonly (keyof SettingsValues & string)[] = ["historySource", "batchPrefix"];
+/** The settings the Query step checks besides the name: the dates, and History under Advanced. */
+const STEP0: readonly (keyof SettingsValues & string)[] = ["startDate", "dueTime", "graceMinutes", ...ADVANCED];
+const STEP0_LABELS = { ...SETTINGS_LABELS, query: "Query" };
+
+/** The staging table a new feed suggests: stg_<the name's first word>_host ("KAI host" → stg_kai_host). */
+export function suggestedTable(name: string): string {
+  const w = (name.trim().split(/\s+/)[0] ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return /^[a-z]/.test(w) ? `stg_${w}_host` : "";
+}
 
 /**
- * /imports/feeds/new (owner 27 Nov: query first, then the table's fields): the name, the query with Test query, the
- * first MIS date; history source, batch prefix, readiness query and due time default under Advanced. The code rules
- * are read from the query's TLBTCD lists (unverified until checked). Next: Table and mapping.
+ * /imports/feeds/new (owner 27 Nov: the query first, then the fields of its new table), a wizard like a new source's:
+ * Query (name, query and Test query, first MIS date; history, readiness and due under Advanced), Table and mapping
+ * (with the code rules read from the query), Schedule, Review and create. Nothing is saved before Create feed: then
+ * the feed is made, its table created or adopted, and the feed opens. The scheduler stays off.
  */
 export function CreateFeed() {
   const router = useRouter();
   const qc = useQueryClient();
   const conn = useHostConnection();
-  const [connecting, setConnecting] = useState(false);
-  const [name, setName] = useState("");
+  const [step, setStep] = useState(0);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const f = useForm<SettingsValues>({ initial: settingsOf(), schema: SETTINGS_SCHEMA, idPrefix: "nf" });
+  const [sourceEdited, setSourceEdited] = useState(false);
   const [query, setQuery] = useState("");
-  const [startDate, setStartDate] = useState("");
   const [ready, setReady] = useState(READY);
-  const [source, setSource] = useState<string | null>(null); // null = follow the name
-  const [prefix, setPrefix] = useState("HISTORY_TLHIST");
-  const [due, setDue] = useState("06:30");
-  const [grace, setGrace] = useState("30");
+  const [queryErr, setQueryErr] = useState<string | null>(null);
+  const [columns, setColumns] = useState<string[]>([]);
+  const [draft, setDraft] = useState<TableDraft>(EMPTY_DRAFT);
+  const [tableTried, setTableTried] = useState(false);
+  const [reveal, setReveal] = useState(0);
+  const [crons, setCrons] = useState<string[]>(DEFAULT_CRONS);
+  const [max, setMax] = useState("30");
+  const [choice, setChoice] = useState<TableChoice>("create");
+  const [connecting, setConnecting] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [done, setDone] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const historySource = source ?? defaultHistorySource(name);
-  const problems: Record<string, string | null> = {
-    name: name.trim() ? null : "Enter a feed name.",
-    query: query.trim() ? null : "Write the query: one SELECT for one MIS date.",
-    startDate: startDate ? null : "Choose the first MIS date the feed keeps complete.",
-    historySource: HISTORY_SOURCE.test(historySource) ? null : "Use upper case letters, digits and _, like KAI_TLHIST.",
-    batchPrefix: BATCH_PREFIX.test(prefix) ? null : "Use upper case letters, digits and _, like HISTORY_TLHIST.",
-    due: RUN_TIME.test(due) && /^\d{1,3}$/.test(grace) ? null : "Use HH:MM for the due time and whole minutes for the grace.",
-  };
-  const err = (k: string) => (submitted ? problems[k] ?? undefined : undefined);
-  const spec = (): ImportFeedSpec => ({
-    kind: "db_host", historySource, batchPrefix: prefix, startDate: startDate || "2000-01-01", due: { time: due, graceMinutes: Number(grace) || 0 },
-    query: query.trim(), readinessQuery: ready.trim() || READY, codeRules: codeRulesFromQuery(query, labelOf(historySource)),
-    schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 }, revision: "none",
-  });
-  const dirty = !!(name || query || startDate);
+  const [tried, setTried] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
+  const creating = useRef(false);
 
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    setSubmitted(true);
-    if (Object.values(problems).some(Boolean)) return;
+  const values = f.values;
+  const label = labelOf(values.historySource);
+  const base = (v: SettingsValues): ImportFeedSpec => specWith(withSettings({
+    kind: "db_host", historySource: "", batchPrefix: "", startDate: "", due: { time: "", graceMinutes: 0 },
+    query: query.trim(), readinessQuery: ready.trim() || READY, schedule: { crons: crons.map((c) => c.trim()), maxMinutes: Number(max) || 30 }, revision: "none",
+  }, v), draft);
+  const spec = () => base(values);
+  /**
+   * What Test query sends while the step is still being filled: the preview checks a whole spec, so a setting not valid
+   * yet (no first MIS date, no name) takes a stand-in that changes nothing the query reads.
+   */
+  const previewSpec = () => base({
+    ...values,
+    historySource: HISTORY_SOURCE.test(values.historySource) ? values.historySource : "PREVIEW_TLHIST",
+    batchPrefix: BATCH_PREFIX.test(values.batchPrefix) ? values.batchPrefix : HOST_BATCH_PREFIX,
+    startDate: values.startDate || "2000-01-01",
+    dueTime: RUN_TIME.test(values.dueTime) ? values.dueTime : "06:30",
+    graceMinutes: /^\d{1,3}$/.test(values.graceMinutes) ? values.graceMinutes : "30",
+  });
+  const tableErrors = tableTried ? validateDraft(draft) : {};
+  const queryErrors: Record<string, string> = tried ? Object.fromEntries([
+    ...(["name", ...STEP0] as const).flatMap((k) => (f.errors[k] ? [[k, f.errors[k]!]] : [])),
+    ...(queryErr ? [["query", queryErr]] : []),
+  ]) : {};
+  const dirty = !done && !!(f.values.name || query || f.values.startDate || draft.rows.length);
+  const guard = useLeaveGuard(dirty && !busy);
+  // the history source follows the name (its first word + _TLHIST) until it is typed in itself: one value, the form's
+  const settingsForm = { ...f, text: (k: keyof SettingsValues & string) => {
+    const t = f.text(k);
+    if (k === "name") return { ...t, onChange: (ev: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { t.onChange(ev); if (!sourceEdited) f.set("historySource", defaultHistorySource(ev.target.value)); } };
+    if (k === "historySource") return { ...t, onChange: (ev: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => { setSourceEdited(true); t.onChange(ev); } };
+    return t;
+  } } as typeof f;
+
+  const go = (to: number) => {
+    setStep(to);
+    setError(null);
+    requestAnimationFrame(() => heading.current?.focus());
+  };
+
+  /** Query → Table: the settings and the query pass; the code rules are read from the query (flags already set stay). */
+  function leaveQuery(): boolean {
+    setTried(true);
+    const queryProblem = query.trim() ? null : "Write the query: one SELECT for one MIS date.";
+    setQueryErr(queryProblem);
+    const ok = f.check(["name", ...STEP0]);
+    if (ADVANCED.some((k) => f.errors[k])) setAdvancedOpen(true);
+    // the settings' check moves focus to its first problem; the query alone missing gets it here
+    if (ok && queryProblem) requestAnimationFrame(() => document.getElementById("nf-query")?.focus());
+    if (!ok || queryProblem) return false;
+    const rules = codeRulesFromQuery(query, label, draft.rules)?.rules ?? [];
+    setDraft((d) => ({ ...d, name: d.name || suggestedTable(values.name), rules }));
+    return true;
+  }
+
+  async function create() {
+    if (creating.current) return;
+    creating.current = true;
     setBusy(true);
     setError(null);
+    let feed: ImportFeedDto;
     try {
-      const f = await api<ImportFeedDto>("/api/imports/feeds", { method: "POST", body: JSON.stringify({ name: name.trim(), spec: spec() }) });
-      toast(`Added ${f.name}. Next: its table and mapping.`);
-      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
-      router.push(`${feedHref(f.id)}?tab=table`);
-    } catch (x) {
-      setError(errorText(x));
+      feed = await api<ImportFeedDto>("/api/imports/feeds", { method: "POST", body: JSON.stringify({ name: values.name.trim(), spec: spec() }) });
+    } catch (e) {
+      setError(errorText(e));
       setBusy(false);
+      creating.current = false;
+      return;
+    }
+    // the feed exists from here on: a table step that fails leaves it to its Table and mapping tab, which says why
+    setDone(true);
+    try {
+      if (choice === "create") {
+        await api(feedUrl(feed.id, "table"), { method: "POST" });
+        toast(`Created ${feed.name} and its table ${draft.name.trim()}. Turn its scheduler on in Schedule when you're ready.`);
+      } else {
+        const r = await api<ImportAdoptDto>(feedUrl(feed.id, "table/adopt"), { method: "POST" });
+        if (!r.matches) {
+          toast.error(`Created ${feed.name}, but the existing table differs from its columns. Fix them on Table and mapping.`);
+          await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
+          router.push(`${feedHref(feed.id)}?tab=table`);
+          return;
+        }
+        toast(`Created ${feed.name} on the existing table ${draft.name.trim()}. Turn its scheduler on in Schedule when you're ready.`);
+      }
+      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
+      router.push(feedHref(feed.id));
+    } catch (e) {
+      toast.error(`Created ${feed.name}, but its table isn't ready: ${errorText(e)}`);
+      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
+      router.push(`${feedHref(feed.id)}?tab=table`);
     }
   }
 
+  function next(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    if (step === 0) { if (leaveQuery()) go(1); return; }
+    if (step === 1) {
+      setTableTried(true);
+      if (Object.keys(validateDraft(draft)).length) { setReveal((n) => n + 1); return; }
+      go(2);
+      return;
+    }
+    if (step === 2) { if (!scheduleProblem(crons, max)) go(3); return; }
+    void create();
+  }
+
+  const blocked = step === 2 ? scheduleProblem(crons, max) : null;
+  const steps = STEPS.map((l, i) => ({ id: l, label: l, status: (i === step ? "current" : i < step ? "done" : "todo") as "current" | "done" | "todo" }));
+  const chip = rulesChip(draft.rules);
+  const edit = (to: number, what: string) => <Button type="button" variant="edit" size="sm" disabled={busy} aria-label={`Edit ${what}`} onClick={() => go(to)}><Icon icon={EditIcon} />Edit</Button>;
+
   return (
     <div className="grid gap-section">
-      <PageHeader title="Add feed" description="Write the query that reads one MIS date from the DWH and test it. Its table and field mapping come next." trail={[{ label: "Feeds", href: "/imports/feeds" }]} />
-      <Panel bodyClassName="md:p-6">
-        <form noValidate onSubmit={(e) => void submit(e)} aria-label="Add feed" className="grid gap-5">
-          <RequiredNote />
-          <fieldset disabled={busy} className="contents">
-            <Field id="nf-name" label="Name" required note="Unique across feeds, e.g. KAI host." error={err("name")}>
-              <Input id="nf-name" value={name} onChange={(e) => setName(e.target.value)} autoComplete="off" className="md:w-96" />
-            </Field>
-            <Field id="nf-query" label="Query" required error={err("query")}
-              note="One plain SELECT for one MIS date: filter on :julian_mis_date (YYYYDDD, HISTORY_TLHIST's key) or :mis_date. Only SELECT is ever sent to the DWH.">
-              <Textarea id="nf-query" value={query} onChange={(e) => setQuery(e.target.value)} rows={9} placeholder={PLACEHOLDER} className="font-mono text-body-sm" spellCheck={false} />
-            </Field>
-            <QueryTest id="nf-test" spec={spec()} onNoConnection={() => setConnecting(true)} />
-            <Field id="nf-start" label="First MIS date" required error={err("startDate")}
-              note="The feed keeps every date from this one to yesterday complete; Monitoring watches the same dates. Earlier dates are never read.">
-              <Input id="nf-start" type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="md:w-44" />
-            </Field>
-            <Disclosure summary="Advanced: history, readiness and due time">
-              <div className="grid gap-4 p-3">
-                <Field id="nf-source" label="History source" error={err("historySource")}
-                  note="How this feed's batches are named in import_file_history. For a feed import-host already loads, it must be its source (KAI_TLHIST, INDOVISION_TLHIST, GARUDA_TLHIST), so the history continues. Fixed once history has a batch.">
-                  <Input id="nf-source" value={historySource} onChange={(e) => setSource(e.target.value)} className="font-mono md:w-72" />
-                </Field>
-                <Field id="nf-prefix" label="Batch prefix" error={err("batchPrefix")} note="A batch is named <prefix>:<date>; import-host's host feeds use HISTORY_TLHIST.">
-                  <Input id="nf-prefix" value={prefix} onChange={(e) => setPrefix(e.target.value)} className="font-mono md:w-72" />
-                </Field>
-                <Field id="nf-ready" label="Readiness query" note="Any row means the DWH has loaded the date; none is Not ready, checked again at the next run.">
-                  <Textarea id="nf-ready" value={ready} onChange={(e) => setReady(e.target.value)} rows={2} className="font-mono text-body-sm" spellCheck={false} />
-                </Field>
-                <div className="grid gap-4 md:grid-cols-2">
-                  <Field id="nf-due" label="Due time" error={err("due")} note="MIS date D should be loaded by D + 1 at this time; later is Late, nothing is Missing.">
-                    <Input id="nf-due" value={due} onChange={(e) => setDue(e.target.value)} inputMode="numeric" className="w-28" />
-                  </Field>
-                  <Field id="nf-grace" label="Grace" note="Minutes after the due time before a date counts as late or missing.">
-                    <Input id="nf-grace" value={grace} onChange={(e) => setGrace(e.target.value)} inputMode="numeric" className="w-28" />
-                  </Field>
+      <PageHeader title="New feed" description={DESCRIPTION[step]} trail={[{ label: "Feeds", href: "/imports/feeds" }]} />
+      <Wizard title="Setup progress" steps={steps}>
+        <form noValidate aria-label="New feed" onSubmit={next} className="grid gap-section">
+          <h2 ref={heading} tabIndex={-1} className="sr-only">Step {step + 1} of {STEPS.length} · {STEPS[step]}</h2>
+          {step === 0 && (
+            <Panel bodyClassName="md:p-6">
+              {Object.keys(queryErrors).length > 0 && <div className="mb-6"><ErrorSummary errors={queryErrors} idPrefix="nf" labels={STEP0_LABELS} /></div>}
+              <RequiredNote className="mb-6" />
+              <FormSection title="Feed" description="How the feed is named in Monitoring, the feed list and the activity log.">
+                <NameField f={settingsForm} />
+              </FormSection>
+              <FormSection title="Query" description="One SELECT that reads one MIS date from the DWH; only a SELECT is ever sent to it. Test it on a date: its columns are what the table is mapped from.">
+                <div className="grid gap-4">
+                  <QueryField id="nf-query" label="Query" required value={query} error={queryErr}
+                    note="Filter on :julian_mis_date (the DWH's YYYYDDD) or :mis_date; each run fills it in."
+                    onChange={(v) => { setQuery(v); setColumns([]); if (queryErr) setQueryErr(null); }} />
+                  <QueryTest id="nf-test" spec={query.trim() ? previewSpec() : undefined} onColumns={setColumns} onNoConnection={() => setConnecting(true)} />
                 </div>
-              </div>
-            </Disclosure>
-            {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
-            <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"
-              primary={<Button type="submit" variant="create-solid" disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Add feed</Button>}
-              cancel={busy ? <Button type="button" variant="ghost" disabled>Cancel</Button> : <Button asChild variant="ghost"><Link href="/imports/feeds">Cancel</Link></Button>} />
-          </fieldset>
+              </FormSection>
+              <FormSection title="Dates" description="Which MIS dates the feed keeps complete, and when a date counts as late or missing.">
+                <DateFields f={settingsForm} />
+              </FormSection>
+              <Advanced summary={`History ${values.historySource || "not set"} · readiness query`} open={advancedOpen} onToggle={setAdvancedOpen}>
+                <HistoryFields f={settingsForm} />
+                <QueryField id="nf-ready" label="Readiness query" rows={3} value={ready} onChange={setReady}
+                  note="Any row means the DWH has loaded the date; none is Not ready, checked again at the next run." />
+              </Advanced>
+            </Panel>
+          )}
+          {step === 1 && (
+            <>
+              <Panel title="Table and mapping" description="The new table in the staging database: one line per column, and where its value comes from.">
+                <div className="grid gap-4">
+                  {tableTried && Object.keys(tableErrors).length > 0 && <ErrorSummary errors={tableErrors} idPrefix="nf-tm" labels={errorLabels(draft)} />}
+                  <TableMappingEditor value={draft} onChange={setDraft} queryColumns={columns} errors={tableErrors} reveal={reveal} idPrefix="nf-tm" />
+                </div>
+              </Panel>
+              <Panel title="Code rules" actions={chip ? <StatusChip {...chip} /> : undefined}
+                description="One rule per transaction code the query reads. A code not verified yet fails its date: tick it once Test mapping shows its rows load as they should.">
+                <CodeRulesEditor rules={draft.rules} idPrefix="nf-rule" onChange={(code, patch) => setDraft((d) => editRule(d, code, patch))}
+                  onReadAgain={() => setDraft((d) => ({ ...d, rules: codeRulesFromQuery(query, label, d.rules)?.rules ?? [] }))} />
+              </Panel>
+              <Panel title="Test mapping" description="The query's rows for a MIS date as the table would get them, with each row's problems. Nothing is written.">
+                <QueryTest id="nf-mapped" spec={previewSpec()} mapped onNoConnection={() => setConnecting(true)} />
+              </Panel>
+            </>
+          )}
+          {step === 2 && (
+            <Panel bodyClassName="md:p-6">
+              <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={false} />
+            </Panel>
+          )}
+          {step === 3 && (
+            <>
+              <WizardReview title="New feed" rows={[
+                { id: "name", label: "Name", value: values.name.trim(), action: edit(0, "the name") },
+                { id: "query", label: "Query", value: <pre className="scroll-quiet max-h-40 overflow-auto font-mono text-caption whitespace-pre-wrap">{query.trim()}</pre>, action: edit(0, "the query") },
+                { id: "ready", label: "Readiness query", value: <pre className="scroll-quiet max-h-24 overflow-auto font-mono text-caption whitespace-pre-wrap">{(ready.trim() || READY)}</pre>, action: edit(0, "the readiness query") },
+                { id: "dates", label: "Dates", value: `From ${values.startDate}; due at ${values.dueTime} (${APP_TIME_ZONE_LABEL}) the next day, plus ${values.graceMinutes} minutes`, action: edit(0, "the dates") },
+                { id: "history", label: "History", value: <span className="font-mono">{values.historySource} · {values.batchPrefix}</span>, action: edit(0, "the history names") },
+                { id: "table", label: "Table", value: <><span className="font-mono">{draft.name.trim()}</span>, {draft.rows.length} column{draft.rows.length === 1 ? "" : "s"}{draft.dedupe.length ? `, ${draft.dedupe.length} in the dedupe key` : ", no dedupe key"}</>, action: edit(1, "the table") },
+                { id: "codes", label: "Code rules", value: chip ? <StatusChip {...chip} /> : "None: every row the query gives is loaded", action: edit(1, "the code rules") },
+                { id: "schedule", label: "Schedule", value: `${crons.map((c) => describeCron(c).text).join("; ")} (${APP_TIME_ZONE_LABEL}); stuck after ${max} minutes. The scheduler stays off until you turn it on.`, action: edit(2, "the schedule") },
+              ]} />
+              <Panel title="Its table" description="Where the feed loads its rows in the staging database.">
+                <RadioGroup legend={`Table ${draft.name.trim()}`} name="nf-table" variant="cards" value={choice} onChange={(v) => setChoice(v as TableChoice)} options={[
+                  { value: "create", label: "Create a new table", description: "Made empty with the columns above." },
+                  { value: "adopt", label: "Use the existing table", description: "For a table the earlier import job already loads. It is compared with the columns above; if they differ, nothing changes and the feed opens on Table and mapping to fix them." },
+                ]} />
+              </Panel>
+            </>
+          )}
+          {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
+          <FormFooter
+            primary={<BlockedButton type="submit" variant={step === 3 ? "create-solid" : "default"} reason={blocked} disabled={busy} aria-busy={busy || undefined}>
+              {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{NEXT[step]}
+            </BlockedButton>}
+            back={step > 0 && <Button type="button" variant="secondary" disabled={busy} onClick={() => go(step - 1)}>Back</Button>}
+            close={busy ? <Button type="button" variant="ghost" disabled>Cancel</Button> : <Button asChild variant="ghost"><Link href="/imports/feeds">Cancel</Link></Button>} />
         </form>
-      </Panel>
-      <LeaveGuard dirty={dirty && !busy} what="the new feed" />
+      </Wizard>
       {connecting && <HostConnectionDialog connection={conn.data ?? null} onClose={() => setConnecting(false)} />}
+      {guard.leaving && (
+        <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) guard.stay(); }} auditFields={false} reasons={[]} destructive title="Leave without creating"
+          onCloseAutoFocus={(e) => { e.preventDefault(); guard.restoreFocus(); }}
+          description="This feed isn't created yet: nothing is saved." impact={["What you entered is discarded."]} actionLabel="Leave page" onConfirm={async () => guard.leave()} />
+      )}
     </div>
+  );
+}
+
+/** Settings rarely changed, closed, with what they are now beside the title; opened when one holds an error (as a source's). */
+// open only ever turns on from an error: fixing it doesn't snap it shut under the user's focus
+function Advanced({ summary, open, onToggle, children }: { summary: string; open: boolean; onToggle: (open: boolean) => void; children: ReactNode }) {
+  return (
+    <details className="group border-t border-line pt-6" open={open} onToggle={(e) => onToggle(e.currentTarget.open)}>
+      <summary className="flex min-h-8 cursor-pointer list-none flex-wrap items-center gap-x-2 rounded-sm text-body text-fg outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+        <span aria-hidden="true" className="inline-block transition-transform duration-(--dur-fast) group-open:rotate-90">›</span>
+        <span className="font-medium">Advanced</span>
+        <span className="text-caption text-fg-3">{summary}</span>
+      </summary>
+      <div className="grid gap-4 pt-4">{children}</div>
+    </details>
   );
 }

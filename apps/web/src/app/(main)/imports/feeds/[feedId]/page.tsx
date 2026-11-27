@@ -8,5 +8,5 @@ export const generateMetadata = (): Promise<Metadata> => guardedTitle("Feed");
 export default async function Page({ params }: { params: Promise<{ feedId: string }> }) {
   await requirePagePermission("import.view");
   const { feedId } = await params;
-  return <Prefetch reads={[reads.importFeed(feedId)]}><FeedPage id={feedId} /></Prefetch>;
+  return <Prefetch reads={[reads.importFeed(feedId), reads.importHostConnection()]}><FeedPage id={feedId} /></Prefetch>;
 }
