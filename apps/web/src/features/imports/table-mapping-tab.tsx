@@ -17,6 +17,7 @@ import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { statusChips } from "@/lib/shared/categories";
 import { feedUrl } from "./feed-api";
+import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { LeaveGuard } from "./leave-guard";
 import { QueryTest } from "./query-test";
 import { IMPORTS_KEY } from "./use-imports";
@@ -93,12 +94,20 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
   const showDdl = () => act("ddl", async () => setDdl((await api<ImportTableDdlDto>(feedUrl(feed.id, "table/ddl"))).sql), "Showing the create statements.");
   const addColumn = () => act("column", () => api(feedUrl(feed.id, "table/columns"), { method: "POST", body: JSON.stringify({ column: columnOf({ ...extra, required: false }) }) }), `Added ${extra.name}.`);
   /** One column per query column, named in lower case, as text, taken as it is. */
-  const fromQuery = () => setRows(queryColumns.map((c) => ({ ...EMPTY, name: c.toLowerCase(), expr: IDENT.test(c) ? `row.${c}` : `row[${JSON.stringify(c)}]` })));
+  const fromQuery = () => { setRows(queryColumns.map((c) => ({ ...EMPTY, name: c.toLowerCase(), expr: IDENT.test(c) ? `row.${c}` : `row[${JSON.stringify(c)}]` }))); setDedupe([]); };
   /** import-host's stg_<biller>_host layout and its mapping (KAI, INDOVISION, GARUDA). */
   const hostLayout = () => {
     setRows(HOST_BILLER_COLUMNS.map((c) => ({ name: c.name, type: c.type, size: sizeOf(c), required: c.required, allowed: c.allowed?.join(", ") ?? "", expr: HOST_BILLER_MAPPING.find((m) => m.column === c.name)?.expr ?? "" })));
     setDedupe(HOST_BILLER_DEDUPE.map((d) => ({ ...d })));
   };
+  /** A start replaces the columns: asked first once there are some (they may hold edits). */
+  const [replacing, setReplacing] = useState<"query" | "host" | "empty" | null>(null);
+  const apply = (k: "query" | "host" | "empty") => {
+    if (k === "query") fromQuery();
+    else if (k === "host") hostLayout();
+    else { setRows([]); setDedupe([]); }
+  };
+  const start = (k: "query" | "host" | "empty") => (rows.length ? setReplacing(k) : apply(k));
   const readCodes = () => setRules(codeRulesFromQuery(feed.spec.query ?? "", labelOf(feed.spec.historySource), rules)?.rules ?? []);
   const btn = (kind: string, label: string, onClick: () => void, variant: "default" | "secondary" = "secondary", disabled = false) => (
     <Button variant={variant} disabled={!!busy || disabled} aria-busy={busy === kind || undefined} onClick={onClick}>{busy === kind && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{label}</Button>
@@ -115,11 +124,12 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
         <div className="grid gap-4 p-4">
           {fixed && <Notice>The table is {feed.tableState}: its columns stay as they are. A source can still change; add an optional column below. Changing a column sends the table back to be adopted again.</Notice>}
           <Field id="tm-name" label="Table name" note="stg_<biller>_host, lower case, e.g. stg_kai_host."><Input id="tm-name" value={name} onChange={(e) => setName(e.target.value)} readOnly={ro || fixed} className="font-mono md:w-96" /></Field>
-          {!rows.length && manage && (
+          {manage && !fixed && (
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-body-sm text-fg-2">Start from:</span>
-              <Button variant="secondary" disabled={!queryColumns.length} onClick={fromQuery}>The query&apos;s columns</Button>
-              <Button variant="secondary" onClick={hostLayout}>The host-biller layout</Button>
+              <span className="text-body-sm text-fg-2">{rows.length ? "Start again from:" : "Start from:"}</span>
+              <Button variant="secondary" disabled={!queryColumns.length} onClick={() => start("query")}>The query&apos;s columns</Button>
+              <Button variant="secondary" onClick={() => start("host")}>The host-biller layout</Button>
+              {rows.length > 0 && <Button variant="caution" onClick={() => start("empty")}>Clear all columns</Button>}
               {!queryColumns.length && <span className="text-caption text-fg-3">Test the query above to start from its columns.</span>}
             </div>
           )}
@@ -219,6 +229,13 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
         </Panel>
       )}
       <LeaveGuard dirty={dirty && !busy} what="the table and mapping" />
+      {replacing && (
+        <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setReplacing(null); }} auditFields={false} reasons={[]} destructive
+          title={replacing === "empty" ? "Clear all columns" : replacing === "host" ? "Start again from the host-biller layout" : "Start again from the query's columns"}
+          description={`The ${rows.length} columns below, their sources and the dedupe key are replaced${replacing === "empty" ? " by none" : ""}. Nothing is saved until you save the table and mapping.`}
+          impact={["Edits to the columns below are lost.", "The code rules stay as they are."]}
+          actionLabel={replacing === "empty" ? "Clear columns" : "Replace columns"} onConfirm={async () => { apply(replacing); setReplacing(null); }} />
+      )}
       {ddl && (
         <Dialog open onOpenChange={(o) => { if (!o) setDdl(null); }}>
           <DialogContent>
