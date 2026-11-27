@@ -230,3 +230,16 @@ R2 PL verification:711product/486runtime matched candidate-r2.json,5761compiled 
 
 
 Kontrak DEC-025 telah diverifikasi dan diterima secara lokal melalui DEC-026 pada R2 di atas. AUD2-DES-001 ditutup setelah lazy metadata presentation correction dan QA/Designer actual verification. Tidak ada perubahan kontrak tambahan; fullCI known-red dan sangat tipisnya byte margin tetap menjadi risiko terbuka. API/view/source boundaries, immutable snapshots, exact predicates, cache terminal handling dan transient URL state tetap berlaku sebagai invariant implementasi.
+
+## Import section and the staging database (DEC-066)
+
+The `imports` module loads the staging tables (`stg_*`) and `import_file_history` in a database that is not ours:
+`recon_engine_import`, reached through `STAGING_DATABASE_URL` (unset = the Import routes answer 409 and the pages say
+so). We never migrate it; import-host created it and both engines write the same history rows, so its PROCESSING
+row is one lock for both. Two lazy pools reach it: the API's (5 s statements) and the worker's
+(`JOB_STATEMENT_TIMEOUT_MS`). Its SQL is built in `modules/imports/staging/` from validated, quoted identifiers with
+values bound (boundaries.test.ts `RAW_SQL_OK`). The DWH is read only through the ingest connector's checked SELECTs
+(`checkSelect` refuses every statement word that writes or runs code). Feeds run on worker queue `imports.run` (one per
+feed at a time); the worker writes `import_heartbeat` every minute on `imports.beat`, which Monitoring reads to tell a
+stopped worker or a stuck cron.
+

@@ -1,6 +1,6 @@
 # Import menu, host feeds (DWH → stg): design
 
-Status: **agreed with the owner** (27 Nov 2026), DEC-066.
+Status: **implemented** (27 Nov 2026), DEC-066; plan `docs/superpowers/plans/2026-11-27-imports-host.md`. Not yet deployed; E2E not run on this machine (see the plan).
 Predecessor and reference: `/root/apps/import-engine/import-host` (Python, cron), whose behaviour this ports.
 
 ## 1. Goal and scope
