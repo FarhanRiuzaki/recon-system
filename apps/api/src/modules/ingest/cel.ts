@@ -26,15 +26,23 @@ export const SAFE_PATTERNS: Record<string, RegExp> = {
 export type DeriveVars = { row: Record<string, string>; file_name: string; file_date: string; arrived_date: string };
 export type Compiled = { readonly run: ParseResult };
 
+/**
+ * A function one compiler adds on top of the allowlist (an import feed's mapping, DEC-066): its CEL signature
+ * (`name(string, int): string`) and a total implementation (bad input gives a value, never a throw).
+ */
+export type ExtraFunction = { signature: string; run: (...args: never[]) => unknown };
+
 /** An environment with these variables, the allowlisted helpers and the computed columns' steps (ingest derive, report formulas). */
-function environment(vars: readonly (readonly [string, string])[]): Environment {
+function environment(vars: readonly (readonly [string, string])[], extra: Record<string, ExtraFunction> = {}): Environment {
   const base = vars.reduce((e, [n, t]) => e.registerVariable(n, t), new Environment({ limits: LIMITS }))
     .registerFunction("re_match(string, string): bool", (v: string, id: string) => SAFE_PATTERNS[id]!.test(v));
   // computed columns' steps, from the one table the wizard previews with; a CEL int arrives as a bigint
-  return Object.entries(COMPUTE_FUNCTIONS).reduce((e, [fn, f]) => e.registerFunction(
+  const steps = Object.entries(COMPUTE_FUNCTIONS).reduce((e, [fn, f]) => e.registerFunction(
     `${fn}(${["string", ...f.args.map((k) => (k === "int" ? "int" : "string"))].join(", ")}): string`,
     (s: string, ...a: unknown[]) => f.run(s, ...(a.map((v) => (typeof v === "bigint" ? Number(v) : v)) as never[])),
   ), base);
+  return Object.values(extra).reduce((e, f) => e.registerFunction(f.signature,
+    (...a: unknown[]) => f.run(...(a.map((v) => (typeof v === "bigint" ? Number(v) : v)) as never[]))), steps);
 }
 const env = environment([["row", "map"], ["file_name", "string"], ["file_date", "string"], ["arrived_date", "string"]]);
 
@@ -58,18 +66,22 @@ export function compileDerive(expr: string): Compiled | { error: string } {
   return compileIn(env, expr);
 }
 
-/** A compiler for expressions over these variables, with derive's rules (length, allowlist, safe patterns, type check). */
-export function celCompiler(vars: readonly (readonly [string, string])[]): (expr: string) => Compiled | { error: string } {
-  const e = environment(vars);
-  return (expr) => compileIn(e, expr);
+/**
+ * A compiler for expressions over these variables, with derive's rules (length, allowlist, safe patterns, type check);
+ * `extra` functions are registered and allowed for this compiler only.
+ */
+export function celCompiler(vars: readonly (readonly [string, string])[], extra: Record<string, ExtraFunction> = {}): (expr: string) => Compiled | { error: string } {
+  const e = environment(vars, extra);
+  const allowed = new Set([...ALLOWED_FUNCTIONS, ...Object.keys(extra)]);
+  return (expr) => compileIn(e, expr, allowed);
 }
 
-function compileIn(env: Environment, expr: string): Compiled | { error: string } {
+function compileIn(env: Environment, expr: string, allowed: ReadonlySet<string> = ALLOWED_FUNCTIONS): Compiled | { error: string } {
   if (expr.length > MAX_EXPR_LENGTH) return { error: `The expression is longer than ${MAX_EXPR_LENGTH} characters` };
   let run: ParseResult;
   try { run = env.parse(expr); } catch (e) { return { error: `Can't parse it: ${first((e as Error).message)}` }; }
   for (const [fn, args] of calls(run.ast)) {
-    if (!ALLOWED_FUNCTIONS.has(fn)) return { error: `The function ${fn}() is not allowed` };
+    if (!allowed.has(fn)) return { error: `The function ${fn}() is not allowed` };
     if (fn === "re_match") {
       const id = args[1];
       if (id?.op !== "value" || typeof id.args !== "string") return { error: "re_match() takes its pattern as a literal, e.g. re_match(row.sid, \"alnum\")" };
@@ -83,5 +95,10 @@ function compileIn(env: Environment, expr: string): Compiled | { error: string }
 
 /** The value of `c` over `vars`; a runtime failure (int("abc")) is a reason for the row, not a throw. */
 export function runDerive(c: Compiled, vars: DeriveVars): { ok: true; value: unknown } | { ok: false; reason: string } {
+  return runCompiled(c, vars);
+}
+
+/** runDerive over any variables (a compiler of celCompiler with its own variables). */
+export function runCompiled(c: Compiled, vars: object): { ok: true; value: unknown } | { ok: false; reason: string } {
   try { return { ok: true, value: c.run(vars) }; } catch (e) { return { ok: false, reason: first((e as Error).message) }; }
 }

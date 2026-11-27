@@ -1,0 +1,113 @@
+// An import feed's mapping (spec §4.5): each target column from one CEL expression over `row` (the query's columns as
+// text, NULL as ""), `code` (the row's code rule) and `out` (the columns mapped before it). The ingest CEL rules hold
+// (length, allowlist, type check); four total helpers are added for this compiler only. A value "" is NULL.
+import type { ImportCodeRules } from "@starterkit/shared/contracts/imports";
+import { celCompiler, type Compiled, type ExtraFunction, runCompiled } from "../ingest";
+
+const realYmd = (y: number, m: number, d: number) => {
+  const t = new Date(Date.UTC(y, m - 1, d));
+  return t.getUTCFullYear() === y && t.getUTCMonth() === m - 1 && t.getUTCDate() === d;
+};
+const ymd = (y: number, m: number, d: number) => (realYmd(y, m, d) ? `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : "");
+
+/** `s` read with `fmt` (ddMMyy = 20yy, ddMMyyyy, yyyyMMdd, yyyy-MM-dd) as YYYY-MM-DD; "" when it isn't a real date. */
+export function parseDate(s: string, fmt: string): string {
+  const v = s.trim();
+  const m = {
+    ddMMyy: /^(\d{2})(\d{2})(\d{2})$/, ddMMyyyy: /^(\d{2})(\d{2})(\d{4})$/, yyyyMMdd: /^(\d{4})(\d{2})(\d{2})$/, "yyyy-MM-dd": /^(\d{4})-(\d{2})-(\d{2})$/,
+  }[fmt]?.exec(v);
+  if (!m) return "";
+  const [a, b, c] = [Number(m[1]), Number(m[2]), Number(m[3])];
+  if (fmt === "ddMMyy") return ymd(2000 + c, b, a);
+  if (fmt === "ddMMyyyy") return ymd(c, b, a);
+  return ymd(a, b, c);
+}
+
+/** YYYY-MM-DD `n` days later (earlier when negative); "" when `s` isn't a real date. */
+export function addDays(s: string, n: number): string {
+  if (parseDate(s, "yyyy-MM-dd") === "") return "";
+  return new Date(Date.parse(`${s}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+
+/**
+ * A decimal string with its point moved `n` places (exact, no float): scale("5000000", -2) = "50000.00", as Python's
+ * Decimal(int).scaleb(-2); a negative `n` keeps |n| decimals. "" when `s` isn't a number.
+ */
+export function scale(s: string, n: number): string {
+  const m = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(s.trim());
+  if (!m || !Number.isInteger(n)) return "";
+  // value = digits × 10^-frac; moved: digits × 10^(n - frac), written with max(0, frac - n) decimals
+  const frac = (m[3] ?? "").length;
+  const digits = (m[2]! + (m[3] ?? "")).replace(/^0+(?=\d)/, "");
+  const decimals = frac - n;
+  const out = decimals <= 0 ? (digits === "0" ? "0" : digits + "0".repeat(-decimals))
+    : `${digits.padStart(decimals + 1, "0").slice(0, -decimals)}.${digits.padStart(decimals + 1, "0").slice(-decimals)}`;
+  return m[1] === "-" && /[1-9]/.test(out) ? `-${out}` : out;
+}
+
+/** `s` read with `fmt` (HHmmss) as HH:MM:SS; "" when it isn't a time of day. */
+export function parseTime(s: string, fmt: string): string {
+  const m = fmt === "HHmmss" ? /^(\d{2})(\d{2})(\d{2})$/.exec(s.trim()) : null;
+  if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3]) > 59) return "";
+  return `${m[1]}:${m[2]}:${m[3]}`;
+}
+
+/** `s` without a leading `prefix` (any letter case), else `s` as it is. */
+export const stripPrefix = (s: string, prefix: string): string => (s.toUpperCase().startsWith(prefix.toUpperCase()) ? s.slice(prefix.length) : s);
+
+const EXTRA: Record<string, ExtraFunction> = {
+  parse_date: { signature: "parse_date(string, string): string", run: parseDate as ExtraFunction["run"] },
+  add_days: { signature: "add_days(string, int): string", run: addDays as ExtraFunction["run"] },
+  scale: { signature: "scale(string, int): string", run: scale as ExtraFunction["run"] },
+  parse_time: { signature: "parse_time(string, string): string", run: parseTime as ExtraFunction["run"] },
+  strip_prefix: { signature: "strip_prefix(string, string): string", run: stripPrefix as ExtraFunction["run"] },
+};
+
+/** Compiles one mapping expression, or says why it is refused. */
+export const compileMapping = celCompiler([["row", "map"], ["code", "map"], ["out", "map"]], EXTRA);
+
+export type CompiledMapping = { column: string; run: Compiled | null }[];
+
+/** Every expression of a mapping compiled (an empty one is NULL); the first refusal as `{ column, error }`. */
+export function compileAll(mapping: readonly { column: string; expr: string }[]): CompiledMapping | { column: string; error: string } {
+  const out: CompiledMapping = [];
+  for (const m of mapping) {
+    if (m.expr.trim() === "") { out.push({ column: m.column, run: null }); continue; }
+    const c = compileMapping(m.expr);
+    if ("error" in c) return { column: m.column, error: c.error };
+    out.push({ column: m.column, run: c });
+  }
+  return out;
+}
+
+export type Raw = Record<string, string | null>;
+export type Mapped = { values: Record<string, string | null> } | { unmapped: string } | { error: string };
+
+/**
+ * One source row mapped. The code rule first (import-host's gate: a code without a rule, or not verified, can't be
+ * loaded and fails its date), then each column in order; a runtime failure names its column.
+ */
+export function mapRow(raw: Raw, rules: ImportCodeRules | null | undefined, mapping: CompiledMapping): Mapped {
+  const row = Object.fromEntries(Object.entries(raw).map(([k, v]) => [k, v ?? ""]));
+  let code: Record<string, string> = { source_type: "", transaction_type: "" };
+  if (rules) {
+    const value = (row[rules.column] ?? "").trim();
+    const rule = rules.rules.find((r) => r.code === value);
+    if (!rule) return { unmapped: `${rules.column} ${value || "(empty)"} has no rule` };
+    if (!rule.verified) return { unmapped: `${rules.column} ${value} is not verified yet: check the mapping on these rows, then mark it verified` };
+    code = { source_type: rule.sourceType, transaction_type: rule.transactionType };
+  }
+  const values: Record<string, string | null> = {};
+  const out: Record<string, string> = {};
+  for (const m of mapping) {
+    let v: string | null = null;
+    if (m.run) {
+      const r = runCompiled(m.run, { row, code, out });
+      if (!r.ok) return { error: `${m.column}: ${r.reason}` };
+      v = r.value === null || r.value === undefined ? null : String(r.value);
+    }
+    values[m.column] = v === "" ? null : v;
+    out[m.column] = v ?? "";
+  }
+  return { values };
+}

@@ -132,3 +132,43 @@ export function schedulerState(o: {
   }
   return { state: "ok", message: null, nextRun };
 }
+
+// ---- Validation of a mapped row against its target table (spec §4.5): any invalid row fails the date.
+
+type TableDef = NonNullable<ImportFeedSpec["table"]>;
+const REAL_DATE = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(Date.parse(`${v}T00:00:00Z`)).toISOString().startsWith(v);
+const INT_RANGE = { integer: [-2147483648n, 2147483647n], bigint: [-9223372036854775808n, 9223372036854775807n] } as const;
+
+/** What is wrong with `values` for `table`, one sentence per problem; empty = valid. */
+export function validateRow(values: Record<string, string | null>, table: TableDef): string[] {
+  const errors: string[] = [];
+  for (const c of table.columns) {
+    const v = values[c.name] ?? null;
+    if (v === null) {
+      if (c.required) errors.push(`${c.name} is required`);
+      continue;
+    }
+    if (c.allowed && !c.allowed.includes(v)) errors.push(`${c.name} must be ${c.allowed.join(" or ")}, got ${JSON.stringify(v)}`);
+    switch (c.type) {
+      case "date": if (!REAL_DATE(v)) errors.push(`${c.name} must be a date (YYYY-MM-DD), got ${JSON.stringify(v)}`); break;
+      case "time": if (!/^([01]\d|2[0-3]):[0-5]\d:[0-5]\d$/.test(v)) errors.push(`${c.name} must be a time (HH:MM:SS), got ${JSON.stringify(v)}`); break;
+      case "timestamptz": if (Number.isNaN(Date.parse(v))) errors.push(`${c.name} must be a date and time, got ${JSON.stringify(v)}`); break;
+      case "integer": case "bigint": {
+        const [lo, hi] = INT_RANGE[c.type];
+        if (!/^-?\d+$/.test(v) || BigInt(v) < lo || BigInt(v) > hi) errors.push(`${c.name} must be a whole number (${c.type}), got ${JSON.stringify(v)}`);
+        break;
+      }
+      case "numeric": {
+        const m = /^-?(\d+)(?:\.(\d+))?$/.exec(v);
+        const p = c.precision ?? 38, s = c.scale ?? 0;
+        if (!m) errors.push(`${c.name} must be a number, got ${JSON.stringify(v)}`);
+        else if ((m[2] ?? "").replace(/0+$/, "").length > s || m[1]!.replace(/^0+(?=\d)/, "").length > p - s) errors.push(`${c.name} doesn't fit numeric(${p},${s}): ${v}`);
+        break;
+      }
+      case "char": case "varchar":
+        if (c.length !== undefined && [...v].length > c.length) errors.push(`${c.name} is longer than ${c.length} characters`);
+        break;
+    }
+  }
+  return errors;
+}

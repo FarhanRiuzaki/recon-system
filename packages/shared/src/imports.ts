@@ -51,3 +51,34 @@ export function julianDate(date: string): number {
   const [y, m, d] = date.split("-").map(Number) as [number, number, number];
   return y * 1000 + Math.round((Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 1)) / 86_400_000) + 1;
 }
+
+/**
+ * import-host's host-biller mapping (feeds/host_biller.py `map_row`, verified on KAI 4624, INDOVISION 4618, GARUDA 4620)
+ * as CEL over `row` (the query's columns as text), `code` (the row's code rule: `source_type`, `transaction_type`) and
+ * `out` (the columns mapped before). "" = NULL. Numeric DWH values arrive as digits (numeric(x,0) cast to text).
+ */
+export const HOST_BILLER_MAPPING: readonly { column: string; expr: string }[] = [
+  { column: "transaction_code", expr: "row.TLBTCD" },
+  { column: "date", expr: 'parse_date(pad_left(row.TLBTDT, "0", 6), "ddMMyy")' },
+  { column: "card_number", expr: "row.TLBF15" },
+  { column: "amount", expr: "scale(row.TLBF04, -2)" },
+  { column: "sender_account_number", expr: 'row.TLBF01 == "" ? "" : pad_left(row.TLBF01, "0", 15)' },
+  { column: "ref_id", expr: "trimmed(row.TLBDS1)" },
+  { column: "branch", expr: "row.TLSVBR" },
+  { column: "ref_number", expr: 'row.TLBF16 == "" ? "" : pad_left(row.TLBF16, "0", 12)' },
+  { column: "terminal_id", expr: "row.TLBID" },
+  // token 3 of TLBTPN, not TLBTMI (off by seconds in 16 of 34 KAI rows)
+  { column: "time", expr: 'parse_time(word_at(row.TLBTPN, 3), "HHmmss")' },
+  { column: "remark", expr: "trimmed(row.TLBTPN)" },
+  { column: "channel_id", expr: 'trimmed(strip_prefix(trimmed(row.TLBDS2), "CHANNEL ID"))' },
+  // a reversal is two rows (one with TLBCOR = 'Y'), both TLBDEL = 'M'
+  { column: "status", expr: 'trimmed(row.TLBDEL) == "M" ? "Reversal" : (trimmed(row.TLTXOK) == "Y" && (row.TERR01 == "" || row.TERR01 == "0") ? "Success" : "Failed")' },
+  { column: "transaction_type", expr: 'code.transaction_type != "" ? code.transaction_type : trimmed(row.RMAPID)' },
+  { column: "rc", expr: "row.TERR01" },
+  { column: "drcr", expr: "trimmed(row.TLBDC1)" },
+  { column: "jurnal_seq", expr: 'row.TLBJSN == "" ? "" : first_chars(pad_left(row.TLBTDT, "0", 6), 4) + pad_left(row.TLBJSN, "0", 5)' },
+  { column: "business_date", expr: 'out.date == "" ? "" : add_days(out.date, 1)' },
+  { column: "fee", expr: "" },
+  { column: "merchant_id", expr: "" },
+  { column: "source_type", expr: "code.source_type" },
+];
