@@ -6,7 +6,7 @@ import { ActionMenu, BlockedButton, type Column, ColumnsMenu, DataTable, FilterL
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, UploadIcon } from "@starterkit/ui/ui/icons";
-import { describeCron } from "@starterkit/shared/cron";
+import { describeCrons } from "@starterkit/shared/cron";
 import type { ImportFeedRowDto } from "@starterkit/shared/contracts/imports";
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { PageHeader } from "@/components/shell/page-header";
@@ -24,17 +24,11 @@ const NOT_SET = <span className="text-fg-3">Not set</span>;
 /** A feed's log on Monitoring (the logs card under the date grid). */
 const logHref = (id: string, log: ImportLog) => `/imports/monitoring?${new URLSearchParams({ feed: id, log })}`;
 
-/** A feed's run times in words, one line each; a cron that doesn't read (an older spec) shows as it is. */
+/** A feed's run times in words, its crons together as one sentence; crons that don't read (an older spec) show as they are. */
 function Schedule({ crons }: { crons: readonly string[] }) {
   if (!crons.length) return NOT_SET;
-  return (
-    <span className="grid gap-0.5">
-      {crons.map((c) => {
-        const d = describeCron(c);
-        return <span key={c}>{d.ok ? d.text : <span className="font-mono text-body-sm text-fg-3">{c}</span>}</span>;
-      })}
-    </span>
-  );
+  const d = describeCrons(crons);
+  return d.ok ? <span>{d.text}</span> : <span className="font-mono text-body-sm text-fg-3">{crons.join("; ")}</span>;
 }
 
 const COLUMNS: Column<ImportFeedRowDto>[] = [

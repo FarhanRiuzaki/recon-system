@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeCron, lastRun, nextRuns, parseCron, runsBetween, type Cron } from "./cron";
+import { describeCron, describeCrons, lastRun, nextRuns, parseCron, runsBetween, type Cron } from "./cron";
 
 const at = (iso: string) => Date.parse(iso);
 const cron = (t: string) => parseCron(t) as Cron;
@@ -41,5 +41,17 @@ describe("occurrences, in the app time zone (UTC+7)", () => {
     expect(new Date(lastRun(cron("30 6,8 * * *"), at("2026-11-27T01:40:00Z"))!).toISOString()).toBe("2026-11-27T01:30:00.000Z");
     expect(new Date(lastRun(cron("30 6,8 * * *"), at("2026-11-26T23:00:00Z"))!).toISOString()).toBe("2026-11-26T01:30:00.000Z");
     expect(lastRun(cron("0 7 1 * *"), at("2026-11-27T00:00:00Z"))).toBeNull();
+  });
+});
+
+describe("describeCrons", () => {
+  it("merges crons of the same days into one sentence", () => {
+    expect(describeCrons(["*/30 6-8 * * *", "0 9 * * *"]).text).toBe("Every day, every 30 minutes from 06:00 to 09:00");
+    expect(describeCrons(["30 6 * * *", "15 8 * * *"]).text).toBe("Every day, at 06:30 and 08:15");
+    expect(describeCrons(["30 6,8 * * *"]).text).toBe(describeCron("30 6,8 * * *").text);
+  });
+  it("keeps other days apart, and says what is wrong", () => {
+    expect(describeCrons(["0 7 * * 1-5", "0 9 * * 6,0"]).text).toBe("Monday to Friday, at 07:00; Sunday and Saturday, at 09:00");
+    expect(describeCrons(["0 7 * * *", "61 6 * * *"]).ok).toBe(false);
   });
 });

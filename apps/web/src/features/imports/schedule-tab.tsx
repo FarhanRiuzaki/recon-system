@@ -11,7 +11,7 @@ import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { ImportFeedDto, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
-import { type Cron, describeCron, nextRuns, parseCron } from "@starterkit/shared/cron";
+import { type Cron, describeCron, describeCrons, nextRuns, parseCron } from "@starterkit/shared/cron";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
@@ -120,7 +120,10 @@ export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn }: {
               <BlockedButton type="button" variant="create" reason={crons.length >= MAX_CRONS ? `At most ${MAX_CRONS} crons.` : null}
                 onClick={add}><Icon icon={AddIcon} />Add another cron</BlockedButton>
           </div>
-          <Facts items={[{ label: "Next runs", value: upcoming.length ? `${upcoming.map((at) => formatDateTime(at)).join(" · ")}${schedulerOn ? "" : " (once the scheduler is on)"}` : "–" }]} />
+          <Facts items={[
+            // with several crons, what they make together (each cron's own words are under its field)
+            ...(crons.length > 1 && !cronsProblem(crons) ? [{ label: "Together", value: `${describeCrons(crons).text} (${APP_TIME_ZONE_LABEL})` }] : []),
+            { label: "Next runs", value: upcoming.length ? `${upcoming.map((at) => formatDateTime(at)).join(" · ")}${schedulerOn ? "" : " (once the scheduler is on)"}` : "–" }]} />
         </div>
       </FormSection>
       <FormSection title="When a run is stuck" description="Monitoring shows a run as stuck when it stops answering, or runs longer than this.">
@@ -140,7 +143,6 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
   const [max, setMax] = useState(initial.max);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const words = crons.map((c) => describeCron(c));
   // edited: the fields differ from what opened; changed: there is something to save (a feed without a schedule yet saves its default)
   const edited = JSON.stringify(crons) !== JSON.stringify(initial.crons) || max !== initial.max;
   const changed = !feed.spec.schedule || edited;
@@ -153,7 +155,7 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
     setError(null);
     try {
       await saveSpec(feed, { schedule: { crons: crons.map((c) => c.trim()), maxMinutes: Number(max) } });
-      toast(`Saved. It runs ${words.map((w) => lower(w.text)).join("; ")} (${APP_TIME_ZONE_LABEL})${feed.schedulerOn ? "." : ", once the scheduler is on."}`);
+      toast(`Saved. It runs ${lower(describeCrons(crons).text)} (${APP_TIME_ZONE_LABEL})${feed.schedulerOn ? "." : ", once the scheduler is on."}`);
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
     } catch (x) {
       setError(errorText(x));
@@ -167,7 +169,7 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
     return (
       <Panel title="Schedule">
         <Facts items={[
-          { label: "Runs", value: feed.spec.schedule ? `${initial.crons.map((c) => describeCron(c).text).join("; ")} (${APP_TIME_ZONE_LABEL})` : "Not set yet" },
+          { label: "Runs", value: feed.spec.schedule ? `${describeCrons(initial.crons).text} (${APP_TIME_ZONE_LABEL})` : "Not set yet" },
           { label: "Stuck after", value: `${initial.max} minutes` },
         ]} />
       </Panel>
@@ -192,7 +194,7 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
 function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; manage: boolean; savedCrons: string[] | null }) {
   const qc = useQueryClient();
   const [confirm, setConfirm] = useState(false);
-  const when = (savedCrons ?? []).map((c) => lower(describeCron(c).text)).join("; ");
+  const when = lower(describeCrons(savedCrons ?? []).text);
   const reason = feed.schedulerOn ? null : feed.missing.length ? `Finish setup first: ${feed.missing.join(" ")}` : null;
   async function toggle() {
     await api(feedUrl(feed.id, "scheduler"), { method: "POST", body: JSON.stringify({ on: !feed.schedulerOn }) });

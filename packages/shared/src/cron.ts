@@ -111,15 +111,16 @@ function ranges(xs: number[], name: (n: number) => string): string {
   }
   return and(out);
 }
-const step = (xs: number[]) => (xs.length > 1 && xs.every((x, i) => i === 0 || x - xs[i - 1]! === xs[1]! - xs[0]!) ? xs[1]! - xs[0]! : null);
+const step = (xs: readonly number[]) => (xs.length > 1 && xs.every((x, i) => i === 0 || x - xs[i - 1]! === xs[1]! - xs[0]!) ? xs[1]! - xs[0]! : null);
 
 /** When in the day: listed times, a step between two times, or each hour at a minute. */
-function timesText(c: Cron): string {
-  const all = c.hours.flatMap((h) => c.minutes.map((m) => h * 60 + m));
+const minutesOf = (c: Cron) => c.hours.flatMap((h) => c.minutes.map((m) => h * 60 + m));
+/** When in the day, for the minutes of the day `all` (sorted, each once). */
+function timesText(all: readonly number[]): string {
   if (all.length <= 6) return `at ${and(all.map(hhmm))}`;
   const s = step(all);
   if (s) return `every ${s % 60 === 0 ? `${s / 60} hour${s === 60 ? "" : "s"}` : `${s} minutes`} from ${hhmm(all[0]!)} to ${hhmm(all.at(-1)!)}`;
-  if (c.minutes.length === 1 && step(c.hours) === 1) return `every hour at minute ${c.minutes[0]}, from ${hhmm(all[0]!)} to ${hhmm(all.at(-1)!)}`;
+  if (all.every((t) => t % 60 === all[0]! % 60) && step(all) === null) return `${all.length} times a day at minute ${all[0]! % 60}, from ${hhmm(all[0]!)} to ${hhmm(all.at(-1)!)}`;
   return `${all.length} times a day, from ${hhmm(all[0]!)} to ${hhmm(all.at(-1)!)}`;
 }
 
@@ -139,7 +140,26 @@ export function describeCron(text: string): { ok: true; text: string } | { ok: f
   const c = parseCron(text);
   if (typeof c === "string") return { ok: false, text: c };
   const days = daysText(c);
-  return { ok: true, text: `${days.charAt(0).toUpperCase()}${days.slice(1)}, ${timesText(c)}` };
+  return { ok: true, text: `${days.charAt(0).toUpperCase()}${days.slice(1)}, ${timesText(minutesOf(c))}` };
+}
+
+/**
+ * Several crons in words, as the scheduler runs them together: crons on the same days are one sentence with their
+ * times merged ("*\/30 6-8 * * *" and "0 9 * * *" → "Every day, every 30 minutes from 06:00 to 09:00"); other days
+ * follow after a semicolon. The first cron that doesn't read is said instead.
+ */
+export function describeCrons(texts: readonly string[]): { ok: true; text: string } | { ok: false; text: string } {
+  const groups = new Map<string, Set<number>>();
+  for (const t of texts) {
+    const c = parseCron(t);
+    if (typeof c === "string") return { ok: false, text: c };
+    const days = daysText(c);
+    const set = groups.get(days) ?? new Set<number>();
+    for (const m of minutesOf(c)) set.add(m);
+    groups.set(days, set);
+  }
+  const text = [...groups].map(([days, set]) => `${days}, ${timesText([...set].sort((a, b) => a - b))}`).join("; ");
+  return { ok: true, text: text.charAt(0).toUpperCase() + text.slice(1) };
 }
 
 /** "HH:MM" of an epoch ms in the app time zone. */

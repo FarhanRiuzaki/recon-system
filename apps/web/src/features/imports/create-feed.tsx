@@ -12,7 +12,7 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { EditIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { ImportAdoptDto, ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { describeCron } from "@starterkit/shared/cron";
+import { describeCrons } from "@starterkit/shared/cron";
 import { BATCH_PREFIX, codeRulesFromQueries, defaultHistorySource, HISTORY_SOURCE, labelOf, RUN_TIME } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { PageHeader } from "@/components/shell/page-header";
@@ -300,7 +300,7 @@ export function CreateFeed() {
                 { id: "history", label: "History", value: <span className="font-mono">{values.historySource} · {values.batchPrefix}</span>, action: edit(0, "the history names") },
                 { id: "table", label: "Table", value: <><span className="font-mono">{draft.name.trim()}</span>, {draft.rows.length} column{draft.rows.length === 1 ? "" : "s"}{draft.dedupe.length ? `, ${draft.dedupe.length} in the dedupe key` : ", no dedupe key"}{multi ? `; sources in each of the ${cards.length} query cards` : ""}</>, action: edit(1, "the table") },
                 { id: "codes", label: "Code rules", value: chip ? <StatusChip {...chip} /> : "None: every row the query gives is loaded", action: edit(1, "the code rules") },
-                { id: "schedule", label: "Schedule", value: `${crons.map((c) => describeCron(c).text).join("; ")} (${APP_TIME_ZONE_LABEL}); stuck after ${max} minutes. The scheduler stays off until you turn it on.`, action: edit(2, "the schedule") },
+                { id: "schedule", label: "Schedule", value: `${describeCrons(crons).text} (${APP_TIME_ZONE_LABEL}); stuck after ${max} minutes. The scheduler stays off until you turn it on.`, action: edit(2, "the schedule") },
               ]} />
               <Panel title="Its table" description="Where the feed loads its rows in the staging database.">
                 <RadioGroup legend={`Table ${draft.name.trim()}`} name="nf-table" variant="cards" value={choice} onChange={(v) => setChoice(v as TableChoice)} options={[
