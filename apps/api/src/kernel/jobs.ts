@@ -165,6 +165,11 @@ export async function scheduleEvery(queue: QueueName, key: string, cron: string,
   await (await boss()).schedule(queue, cron, data, { tz: JOB_TZ, key, singletonKey: key, missed: "once" });
 }
 
+/** The keys of every schedule of `queue` (a module bringing its schedules in line). */
+export async function scheduleKeys(queue: QueueName): Promise<string[]> {
+  return (await (await boss()).getSchedules(queue)).map((s) => s.key);
+}
+
 export async function unschedule(queue: QueueName, key: string): Promise<void> {
   await (await boss()).unschedule(queue, key);
 }

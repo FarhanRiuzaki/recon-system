@@ -3,6 +3,7 @@ import {
   BATCH_PREFIX, CHECK_RESULTS, COLUMN_NAME, COLUMN_TYPES, DATE_STATES, HISTORY_SOURCE, HISTORY_STATUSES, RUN_STATUSES, RUN_TIME,
   SCHEDULER_STATES, STG_TABLE_NAME,
 } from "../imports";
+import { parseCron } from "../cron";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
 
@@ -11,6 +12,11 @@ export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_RUN
 const realDate = (d: string) => { const t = Date.parse(`${d}T00:00:00Z`); return !Number.isNaN(t) && new Date(t).toISOString().startsWith(d); };
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(realDate, "Not a real date");
 const runTime = z.string().regex(RUN_TIME, "Use HH:MM, 24-hour.");
+/** A five-field cron in the app time zone, read as the screen reads it (`parseCron`), runs at least 5 minutes apart. */
+const cronText = z.string().max(100).superRefine((v, c) => {
+  const r = parseCron(v);
+  if (typeof r === "string") c.addIssue({ code: "custom", message: r });
+});
 /** A column of the DWH query's result (as the query names it). */
 const sourceColumn = z.string().regex(/^[A-Za-z_][A-Za-z0-9_]{0,127}$/);
 
@@ -74,8 +80,8 @@ export const ImportFeedSpec = z.strictObject({
   /** Each target column from a CEL expression over `row`, `code` and `out` (the columns before it); "" = NULL. */
   mapping: z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), expr: z.string().max(1000) })).max(200).optional(),
   codeRules: ImportCodeRules.nullable().optional(),
-  /** Run times; a run longer than `maxMinutes` is stuck. */
-  schedule: z.strictObject({ times: z.array(runTime).min(1).max(24), maxMinutes: z.number().int().min(5).max(240) }).optional(),
+  /** When it runs: one or more crons (Asia/Jakarta); a run still going after `maxMinutes` counts as stuck. */
+  schedule: z.strictObject({ crons: z.array(cronText).min(1).max(5), maxMinutes: z.number().int().min(5).max(240) }).optional(),
   /** host: an IMPORTED date is final until a Rerun. */
   revision: z.literal("none").optional(),
 });
@@ -108,7 +114,7 @@ export const ImportFeedRowDto = z.object({
   historySource: z.string(),
   table: z.string().nullable(),
   schedulerOn: z.boolean(),
-  runTimes: z.array(z.string()),
+  crons: z.array(z.string()),
   complete: z.boolean(),
   updatedAt: z.string(),
 });

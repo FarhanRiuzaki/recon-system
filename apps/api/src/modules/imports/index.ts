@@ -5,4 +5,5 @@ export { importChecks, importFeeds, importHeartbeat, importRuns } from "./schema
 export { purgeImports } from "./purge";
 export { importsHooks } from "./connections";
 export { closeStaging } from "./staging/pool";
+export { syncAllSchedules } from "./actions";
 export { importsHandlers } from "./worker";

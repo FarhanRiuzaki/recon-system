@@ -249,13 +249,13 @@
             "schedule": {
               "type": "object",
               "properties": {
-                "times": {
+                "crons": {
                   "minItems": 1,
-                  "maxItems": 24,
+                  "maxItems": 5,
                   "type": "array",
                   "items": {
                     "type": "string",
-                    "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
+                    "maxLength": 100
                   }
                 },
                 "maxMinutes": {
@@ -265,7 +265,7 @@
                 }
               },
               "required": [
-                "times",
+                "crons",
                 "maxMinutes"
               ],
               "additionalProperties": false

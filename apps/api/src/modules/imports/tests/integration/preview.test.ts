@@ -20,7 +20,7 @@ const spec = (more: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
     { code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true },
     { code: "4625", sourceType: "HOST", transactionType: "KAI", verified: false },
   ] },
-  schedule: { times: ["06:30", "08:30"], maxMinutes: 30 },
+  schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 },
   ...more,
 });
 
@@ -61,7 +61,7 @@ describe("a feed's spec is checked on save", () => {
     [{ mapping: HOST_BILLER_MAPPING.filter((m) => m.column !== "ref_id") }, "Mapping: ref_id is required, so it needs an expression."],
     [{ mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "rc" ? { column: "rc", expr: "exec(row.A)" } : m)) }, "Mapping: rc: The function exec() is not allowed."],
     [{ codeRules: { column: "TLBXX", rules: [] } }, "Code rules: the query doesn't select TLBXX."],
-    [{ schedule: { times: ["06:30", "06:30"], maxMinutes: 30 } }, "Schedule: a run time is listed twice."],
+    [{ schedule: { crons: ["30 6 * * *", "30 6 * * *"], maxMinutes: 30 } }, "Schedule: a cron is listed twice."],
   ] as [Partial<ImportFeedSpec>, string][])("refuses %o", async (more, why) => {
     const r = await create(spec(more));
     expect([r.status, await message(r)]).toEqual([400, why]);

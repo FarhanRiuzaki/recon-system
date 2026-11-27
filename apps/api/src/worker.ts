@@ -5,7 +5,7 @@ import { closeJobs, enqueue, QUEUES, scheduleEvery, startWorker, unschedule, wor
 import { log } from "./kernel/log";
 import { workerClient, workerDb } from "./kernel/worker-db";
 import { engineHandlers, queueBackfill } from "./modules/engine";
-import { closeStaging, importsHandlers } from "./modules/imports";
+import { closeStaging, importsHandlers, syncAllSchedules } from "./modules/imports";
 import { ingestHandlers } from "./modules/ingest";
 import { callsLogged, integrationsHandlers } from "./modules/integrations";
 import { reportsHandlers } from "./modules/reports";
@@ -33,6 +33,8 @@ await scheduleEvery(QUEUES.integrationsAction, "sweep", "* * * * *", { sweep: tr
 await scheduleEvery(QUEUES.integrationsAction, "groups", "* * * * *", { groups: true });
 // the Import section's worker minute (Monitoring tells a stopped worker or a stuck cron from it, DEC-066)
 await scheduleEvery(QUEUES.importsBeat, "beat", "* * * * *", {});
+// every feed's cron schedules as its spec and switch say (also re-keys schedules made before crons)
+await syncAllSchedules(workerDb);
 // 200 while the queue loops are alive (fetched within 60 s or holding a job), else 503; anything else 404.
 const server = Bun.serve({
   hostname: API_HOST,

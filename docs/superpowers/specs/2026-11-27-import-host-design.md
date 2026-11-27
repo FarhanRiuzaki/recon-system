@@ -87,7 +87,14 @@ connection, query, table and mapping, create or adopt, verify codes, scheduler):
 3. **Table and mapping**: one row per column of the new `stg_<biller>_host` table: type, size, required, dedupe key, and
    its source (a column of the tested query, or a CEL expression). Start from the query's columns or from the host-biller
    layout. Code rules (verified) under a fold. Create table, Adopt existing table, Add a column, Test mapping.
-4. **Schedule**: run times, longest run, the scheduler switch, Run now (dry run, forced reread).
+4. **Schedule** (revised 27 Nov: "pakai cron"): when it runs as one to five five-field crons in Asia/Jakarta (`30 6,8 * * *`,
+   `*/15 6-9 * * *`), each shown in words with the next runs, runs at least 5 minutes apart (`packages/shared/src/cron.ts`,
+   one reader for the screen and the API); **Stuck after** N minutes (a run past it shows as stuck and can be released; it
+   isn't stopped); the scheduler switch; **Run now** for chosen MIS dates (Dry run: check, write nothing; Read imported
+   dates again: replace their rows, confirmed first). Each cron is one pg-boss schedule `<feedId>/<n>`; the worker brings
+   every schedule in line at start (also the HH:MM-keyed ones of before). A scheduled run stands for the latest occurrence
+   of its crons; a slot is missed only when no run stood for it and no run was alive at it (runs of a feed never overlap).
+   Migration `0083_import_crons` turned stored run times into crons.
 
 ### 4.3 The query
 
@@ -217,7 +224,7 @@ turns it on (§10). Off = no scheduled run; manual actions still work.
 
 | Setting | Host default (today's behaviour) |
 |---|---|
-| Run times | 06:30 and 08:30 Asia/Jakarta (a list of times; stored as cron) |
+| Schedule | `30 6,8 * * *` Asia/Jakarta: 06:30 and 08:30 |
 | Dates to keep complete | from the feed's start date to yesterday |
 | What a run takes | history-driven: every date in range without a current row (never run, NOT READY, released), plus RERUN, plus a stale PROCESSING; IMPORTED dates are not read again; FAILED dates wait for a person |
 | Revision policy | host: none automatic (IMPORTED is final until Rerun). Biller later: a changed file is a revision only on the same day as the imported version, ignored after |

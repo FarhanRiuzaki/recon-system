@@ -7,13 +7,13 @@ const full: ImportFeedSpec = {
   ...watch, query: "the query",
   readinessQuery: "the readiness query",
   table: { name: "stg_kai_host", columns: [{ name: "x", type: "integer", required: true }], dedupe: [{ column: "x", normalize: false }] },
-  mapping: [{ column: "x", expr: "row.x" }], schedule: { times: ["06:30"], maxMinutes: 30 },
+  mapping: [{ column: "x", expr: "row.x" }], schedule: { crons: ["30 6 * * *"], maxMinutes: 30 },
 };
 
 describe("blockers: what keeps a feed's scheduler off", () => {
   it("a feed entered for Monitoring lists every missing part, in the order of the screen", () => {
     expect(blockers(watch, "missing", false)).toEqual([
-      "Save the host connection (Feeds, Host connection).", "Write the query.", "Write the readiness query.", "Define the target table.", "Map the table's columns.", "Set the run times.",
+      "Save the host connection (Feeds, Host connection).", "Write the query.", "Write the readiness query.", "Define the target table.", "Map the table's columns.", "Set when it runs (its cron).",
     ]);
   });
 

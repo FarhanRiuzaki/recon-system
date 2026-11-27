@@ -59,7 +59,7 @@ export function CreateFeed() {
   const spec = (): ImportFeedSpec => ({
     kind: "db_host", historySource, batchPrefix: prefix, startDate: startDate || "2000-01-01", due: { time: due, graceMinutes: Number(grace) || 0 },
     query: query.trim(), readinessQuery: ready.trim() || READY, codeRules: codeRulesFromQuery(query, labelOf(historySource)),
-    schedule: { times: ["06:30", "08:30"], maxMinutes: 30 }, revision: "none",
+    schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 }, revision: "none",
   });
   const dirty = !!(name || query || startDate);
 

@@ -6,14 +6,14 @@
 import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED } from "@starterkit/shared/imports";
-import { appDate, shiftDate } from "@starterkit/ui/lib/format";
+import { lastRun, parseCron } from "@starterkit/shared/cron";
 import type { Tx } from "../../kernel/db";
 import { log } from "../../kernel/log";
 import { ConnectorError } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
 import { contentHash } from "./hash";
 import { compileAll, mapRow, type Raw } from "./mapping";
-import { jakartaAt, validateRow } from "./rules";
+import { validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import {
   claim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
@@ -208,12 +208,16 @@ function summary(outcomes: Outcome[], stillFailed: string[]): string {
 }
 
 /** What a job of queue imports.run carries. */
-export type RunJob = { feedId: string; time?: string; dates?: string[]; force?: boolean; dryRun?: boolean; userId?: string | null };
+/** `scheduled`: sent by the feed's cron; `time`: sent by a schedule of before crons (HH:MM), read as scheduled. */
+export type RunJob = { feedId: string; scheduled?: true; time?: string; dates?: string[]; force?: boolean; dryRun?: boolean; userId?: string | null };
 
-/** The run time a scheduled job stands for: today's `time` (WIB), or yesterday's when it isn't reached yet (a catch-up). */
-export function scheduledFor(time: string, now = Date.now()): Date {
-  const today = jakartaAt(appDate(now), time);
-  return today.getTime() <= now ? today : jakartaAt(shiftDate(appDate(now), -1), time);
+/**
+ * The slot a scheduled job stands for: the latest occurrence of the feed's crons at or before `now` (a catch-up job
+ * comes late, so it stands for the latest missed one); null when no cron had one in the last day.
+ */
+export function slotOf(crons: readonly string[], now = Date.now()): Date | null {
+  const last = crons.map((c) => parseCron(c)).flatMap((c) => (typeof c === "string" ? [] : [lastRun(c, now)])).filter((x): x is number => x !== null);
+  return last.length ? new Date(Math.max(...last)) : null;
 }
 
 /**
@@ -223,12 +227,13 @@ export function scheduledFor(time: string, now = Date.now()): Date {
  */
 export async function runJob(on: Tx, job: RunJob, now = Date.now()): Promise<{ status: "done" | "failed"; message: string } | null> {
   const [feed] = await on.select().from(importFeeds).where(eq(importFeeds.id, job.feedId));
-  if (!feed || (job.time && !feed.schedulerOn)) return null;
+  const scheduled = !!(job.scheduled || job.time);
+  if (!feed || (scheduled && !feed.schedulerOn)) return null;
   await on.update(importRuns).set({ status: "crashed", finishedAt: sql`now()`, message: "The worker stopped during this run." })
     .where(and(eq(importRuns.feedId, feed.id), eq(importRuns.status, "running")));
   const runId = Bun.randomUUIDv7();
-  const trigger = job.time ? "schedule" : "manual";
-  await on.insert(importRuns).values({ id: runId, feedId: feed.id, trigger, scheduledFor: job.time ? scheduledFor(job.time, now) : null, userId: job.userId ?? null });
+  const trigger = scheduled ? "schedule" : "manual";
+  await on.insert(importRuns).values({ id: runId, feedId: feed.id, trigger, scheduledFor: scheduled ? slotOf((feed.spec as ImportFeedSpec).schedule?.crons ?? [], now) : null, userId: job.userId ?? null });
   const beat = setInterval(() => { void on.update(importRuns).set({ heartbeatAt: sql`now()` }).where(eq(importRuns.id, runId)).catch(() => {}); }, HEARTBEAT_MS);
   let result: RunSummary;
   try {

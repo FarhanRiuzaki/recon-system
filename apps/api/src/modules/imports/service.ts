@@ -35,7 +35,7 @@ const rowDto = (r: Row, hasHost: boolean): ImportFeedRowDto => {
   const spec = r.spec as ImportFeedSpec;
   return {
     id: r.id, name: r.name, historySource: spec.historySource, table: spec.table?.name ?? null, schedulerOn: r.schedulerOn,
-    runTimes: spec.schedule?.times ?? [], complete: blockers(spec, r.tableState as TableState, hasHost).length === 0, updatedAt: r.updatedAt.toISOString(),
+    crons: spec.schedule?.crons ?? [], complete: blockers(spec, r.tableState as TableState, hasHost).length === 0, updatedAt: r.updatedAt.toISOString(),
   };
 };
 const target = (id: string, name: string) => ({ type: "import_feed", id, label: name });
@@ -100,7 +100,7 @@ async function lockFeed(tx: Tx, id: string): Promise<Row> {
  * would lose its dates and its lock. Nothing changed → the feed, no entry.
  */
 export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): Promise<ImportFeedDto> {
-  const resync: { times: { before: string[]; after: string[] } | null } = { times: null };
+  const resync: { crons: string[] | null } = { crons: null };
   const out = await db.transaction(async (tx) => {
     const cur = await lockFeed(tx, id);
     const spec = cur.spec as ImportFeedSpec;
@@ -119,12 +119,12 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
       throw isUniqueViolation(e) ? duplicate(e) : e;
     }
     await recordActivity(tx, ctx, { action: "import.feed_update", target: target(id, row.name), before: change.before, after: change.after });
-    const before = spec.schedule?.times ?? [], after = (row.spec as ImportFeedSpec).schedule?.times ?? [];
-    if (row.schedulerOn && JSON.stringify(before) !== JSON.stringify(after)) resync.times = { before, after };
+    const before = spec.schedule?.crons ?? [], after = (row.spec as ImportFeedSpec).schedule?.crons ?? [];
+    if (row.schedulerOn && JSON.stringify(before) !== JSON.stringify(after)) resync.crons = after;
     return dto(row, await hasHostConnection(tx));
   });
   // the run times changed while the scheduler is on: pg-boss's schedules follow, after the commit
-  if (resync.times) await syncSchedule(id, resync.times.before, resync.times.after, true);
+  if (resync.crons) await syncSchedule(id, resync.crons, true);
   return out;
 }
 

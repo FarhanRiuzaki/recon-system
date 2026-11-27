@@ -147,7 +147,7 @@ export function hostBillerParts(i: HostBillerInput) {
         ...i.dwhCodes.map((c) => ({ code: String(c), sourceType: "DWH", transactionType: "", verified: i.verified.includes(c) })),
       ],
     },
-    schedule: { times: ["06:30", "08:30"], maxMinutes: 30 },
+    schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 },
     revision: "none" as const,
   };
 }

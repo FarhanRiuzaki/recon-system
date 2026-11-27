@@ -1,10 +1,14 @@
 // Pure rules of the Import section (unit-tested).
 import type { ImportFeedPatchBody, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { appDate, shiftDate } from "@starterkit/ui/lib/format";
+import { nextRuns, parseCron, runsBetween } from "@starterkit/shared/cron";
+import { shiftDate } from "@starterkit/ui/lib/format";
 import {
   canonicalJson, CONNECTION_FAILED, type CheckResult, type DateState, HEARTBEAT_STALE_SECONDS, type HistoryStatus, LOCK_STALE_MINUTES, type RunStatus,
   type SchedulerState, START_GRACE_MINUTES,
 } from "@starterkit/shared/imports";
+
+/** The blocker of a feed without a schedule; Run now doesn't need one. */
+export const NO_SCHEDULE = "Set when it runs (its cron).";
 
 /**
  * What still keeps a feed's scheduler from going on, as sentences for the screen (spec §4–§6); empty = complete.
@@ -18,7 +22,7 @@ export function blockers(spec: ImportFeedSpec, tableState: "missing" | "created"
   if (!spec.table) out.push("Define the target table.");
   else if (tableState === "missing") out.push("Create or adopt the target table.");
   if (!spec.mapping?.length) out.push("Map the table's columns.");
-  if (!spec.schedule) out.push("Set the run times.");
+  if (!spec.schedule) out.push(NO_SCHEDULE);
   return out;
 }
 
@@ -90,16 +94,14 @@ export function dateState(o: { versions: HistoryVersion[]; lastCheck: CheckSeen 
   return { state: "waiting", rows: null, at: null, message: null };
 }
 
-/** Every run time of `times` (HH:MM, Asia/Jakarta) after `from` and at or before `to`, oldest first. */
-export function slotsBetween(times: readonly string[], from: Date, to: Date): Date[] {
-  const out: Date[] = [];
-  for (let d = appDate(from.getTime()); d <= appDate(to.getTime()); d = shiftDate(d, 1)) {
-    for (const t of times) {
-      const at = jakartaAt(d, t);
-      if (at > from && at <= to) out.push(at);
-    }
+/** Every occurrence of the crons (Asia/Jakarta) after `from` and at or before `to`, oldest first, each once. */
+export function slotsBetween(crons: readonly string[], from: Date, to: Date): Date[] {
+  const all = new Set<number>();
+  for (const text of crons) {
+    const c = parseCron(text);
+    if (typeof c !== "string") for (const at of runsBetween(c, from.getTime(), to.getTime())) all.add(at);
   }
-  return out.sort((a, b) => a.getTime() - b.getTime());
+  return [...all].sort((a, b) => a - b).map((at) => new Date(at));
 }
 
 export type RunSeen = { status: RunStatus; scheduledFor: Date | null; startedAt: Date; heartbeatAt: Date };
@@ -112,11 +114,12 @@ export type LockSeen = { fileDate: string | null; updatedAt: Date };
  * changed), the source unreachable at the last check, else ok.
  */
 export function schedulerState(o: {
-  on: boolean; changedAt: Date | null; times: readonly string[]; maxMinutes: number;
+  on: boolean; changedAt: Date | null; crons: readonly string[]; maxMinutes: number;
   runs: RunSeen[]; locks: LockSeen[]; lastCheck: CheckSeen | null; now: Date;
 }): { state: SchedulerState; message: string | null; nextRun: Date | null; lockDate?: string | null } {
   const now = o.now.getTime();
-  const nextRun = o.on ? (slotsBetween(o.times, o.now, new Date(now + 2 * 24 * 60 * MIN))[0] ?? null) : null;
+  const next = o.crons.map((t) => parseCron(t)).flatMap((c) => (typeof c === "string" ? [] : nextRuns(c, now, 1)));
+  const nextRun = o.on && next.length ? new Date(Math.min(...next)) : null;
   const lock = o.locks.find((l) => now - l.updatedAt.getTime() > LOCK_STALE_MINUTES * MIN);
   if (lock) return { state: "lock_left", message: `The batch of ${lock.fileDate ?? "a date"} is still held by a run that stopped.`, nextRun, lockDate: lock.fileDate };
   const stuck = o.runs.find((r) => r.status === "running"
@@ -124,8 +127,11 @@ export function schedulerState(o: {
   if (stuck) return { state: "stuck", message: "A run stopped answering, or is taking longer than the feed allows.", nextRun };
   if (!o.on) return { state: "off", message: null, nextRun };
   const since = Math.max(o.changedAt?.getTime() ?? 0, now - 24 * 60 * MIN);
-  const started = new Set(o.runs.flatMap((r) => (r.scheduledFor ? [r.scheduledFor.getTime()] : [])));
-  const missed = slotsBetween(o.times, new Date(since), new Date(now - START_GRACE_MINUTES * MIN)).filter((s) => !started.has(s.getTime())).at(-1);
+  // a slot is covered by a run that stands for it, or by any run alive at it (a run longer than the gap to the next
+  // slot absorbs that one: runs of a feed never overlap)
+  const covered = (s: Date) => o.runs.some((r) => r.scheduledFor?.getTime() === s.getTime()
+    || (r.startedAt.getTime() <= s.getTime() + START_GRACE_MINUTES * MIN && r.heartbeatAt.getTime() >= s.getTime()));
+  const missed = slotsBetween(o.crons, new Date(since), new Date(now - START_GRACE_MINUTES * MIN)).filter((s) => !covered(s)).at(-1);
   if (missed) return { state: "missed", message: `The ${hhmm(missed)} run didn't start.`, nextRun };
   if (o.lastCheck?.result === "failed" && o.lastCheck.message?.startsWith(CONNECTION_FAILED)) {
     return { state: "connection_failing", message: o.lastCheck.message, nextRun };

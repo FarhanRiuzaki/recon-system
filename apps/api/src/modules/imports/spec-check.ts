@@ -56,5 +56,5 @@ export function checkSpec(spec: ImportFeedSpec): void {
       throw bad(`Code rules: the query doesn't select ${spec.codeRules.column}.`);
     }
   }
-  if (spec.schedule && new Set(spec.schedule.times).size !== spec.schedule.times.length) throw bad("Schedule: a run time is listed twice.");
+  if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
 }

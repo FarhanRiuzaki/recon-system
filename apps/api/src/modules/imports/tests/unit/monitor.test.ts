@@ -62,8 +62,12 @@ describe("dateState", () => {
 });
 
 describe("slotsBetween", () => {
-  it("every run time in (from, to], across days, in Asia/Jakarta", () => {
-    expect(slotsBetween(["06:30", "08:30"], t("2026-11-03T00:00:00Z"), t("2026-11-04T01:30:00Z")).map((d) => d.toISOString())).toEqual([
+  it("every occurrence of the crons in (from, to], across days, in Asia/Jakarta, each once", () => {
+    // 06:00 (from) is out; 07:00 comes from both crons and is listed once
+    expect(slotsBetween(["*/30 6-7 * * *", "0 7 * * *"], t("2026-11-03T23:00:00Z"), t("2026-11-04T00:30:00Z")).map((d) => d.toISOString())).toEqual([
+      "2026-11-03T23:30:00.000Z", "2026-11-04T00:00:00.000Z", "2026-11-04T00:30:00.000Z",
+    ]);
+    expect(slotsBetween(["30 6,8 * * *"], t("2026-11-03T00:00:00Z"), t("2026-11-04T01:30:00Z")).map((d) => d.toISOString())).toEqual([
       "2026-11-03T01:30:00.000Z", "2026-11-03T23:30:00.000Z", "2026-11-04T01:30:00.000Z",
     ]);
     expect(slotsBetween([], t("2026-11-03T00:00:00Z"), t("2026-11-05T00:00:00Z"))).toEqual([]);
@@ -75,7 +79,7 @@ describe("schedulerState", () => {
   const run = (more: Partial<RunSeen>): RunSeen => ({ status: "done", scheduledFor: jakartaAt("2026-11-04", "06:30"), startedAt: t("2026-11-03T23:30:05Z"), heartbeatAt: t("2026-11-03T23:31:00Z"), ...more });
   // yesterday's 08:30 ran too (the last 24 hours are checked)
   const yesterday = run({ scheduledFor: jakartaAt("2026-11-03", "08:30"), startedAt: t("2026-11-03T01:30:05Z"), heartbeatAt: t("2026-11-03T01:31:00Z") });
-  const base = { on: true, changedAt: t("2026-11-01T00:00:00Z"), times: ["06:30", "08:30"], maxMinutes: 30, runs: [yesterday, run({})], locks: [], lastCheck: null, now };
+  const base = { on: true, changedAt: t("2026-11-01T00:00:00Z"), crons: ["30 6,8 * * *"], maxMinutes: 30, runs: [yesterday, run({})], locks: [], lastCheck: null, now };
 
   it("ok, with the next run", () => {
     expect(schedulerState(base)).toEqual({ state: "ok", message: null, nextRun: jakartaAt("2026-11-04", "08:30") });
@@ -86,6 +90,15 @@ describe("schedulerState", () => {
     expect(schedulerState({ ...base, runs: [yesterday], now: t("2026-11-03T23:35:00Z") }).state).toBe("ok"); // 06:35: within the grace
     expect(schedulerState({ ...base, runs: [], changedAt: t("2026-11-03T23:50:00Z") }).state).toBe("ok"); // turned on after 06:30
     expect(schedulerState({ ...base, runs: [run({})] })).toMatchObject({ state: "missed", message: "The 08:30 run didn't start." }); // yesterday's
+  });
+
+  it("every 15 minutes: a slot a longer run was alive at isn't missed (runs never overlap), a slot with no run is", () => {
+    // turned on at 05:00 WIB today, so only today's slots count
+    const every = { ...base, crons: ["*/15 6-7 * * *"], changedAt: t("2026-11-03T22:00:00Z"), now: t("2026-11-04T00:10:00Z") }; // 07:10 WIB; slots 06:00 … 07:00
+    const long = run({ scheduledFor: t("2026-11-03T23:00:00Z"), startedAt: t("2026-11-03T23:00:05Z"), heartbeatAt: t("2026-11-03T23:40:00Z") }); // 06:00–06:40
+    const next = run({ scheduledFor: t("2026-11-03T23:45:00Z"), startedAt: t("2026-11-03T23:45:03Z"), heartbeatAt: t("2026-11-04T00:05:00Z") }); // 06:45–07:05
+    expect(schedulerState({ ...every, runs: [long, next] }).state).toBe("ok"); // 06:15 and 06:30 inside the long run; 07:00 inside the next
+    expect(schedulerState({ ...every, runs: [long] })).toMatchObject({ state: "missed", message: "The 07:00 run didn't start." });
   });
 
   it("stuck: a running run without a heartbeat for 2 minutes, or longer than maxMinutes", () => {

@@ -92,7 +92,7 @@ export async function monitor(q: ImportMonitorQuery, now = new Date()): Promise<
       return cellDto(d, c);
     });
     const s = schedulerState({
-      on: f.schedulerOn, changedAt: f.schedulerChangedAt, times: spec.schedule?.times ?? [], maxMinutes: spec.schedule?.maxMinutes ?? 30,
+      on: f.schedulerOn, changedAt: f.schedulerChangedAt, crons: spec.schedule?.crons ?? [], maxMinutes: spec.schedule?.maxMinutes ?? 30,
       runs: recent.filter((r) => r.feedId === f.id).map((r) => ({ status: r.status as ImportRunDto["status"], scheduledFor: r.scheduledFor, startedAt: r.startedAt, heartbeatAt: r.heartbeatAt })),
       locks: locks.filter((l) => l.source === spec.historySource), lastCheck: seen(latest.find((c) => c.feedId === f.id)), now,
     });

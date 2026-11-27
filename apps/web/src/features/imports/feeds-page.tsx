@@ -6,6 +6,7 @@ import { ActionMenu, type Column, ColumnsMenu, DataTable, FilterLayout, FilterSe
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, UploadIcon } from "@starterkit/ui/ui/icons";
+import { describeCron } from "@starterkit/shared/cron";
 import type { ImportFeedRowDto } from "@starterkit/shared/contracts/imports";
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { PageHeader } from "@/components/shell/page-header";
@@ -35,7 +36,7 @@ const COLUMNS: Column<ImportFeedRowDto>[] = [
   ) },
   { key: "table", header: "Target table", mobile: "meta", cell: (f) => (f.table ? <span className="font-mono text-body-sm">{f.table}</span> : <span className="text-fg-3">Not set</span>) },
   { key: "scheduler", header: "Scheduler", hideable: false, mobile: "meta", cell: (f) => <StatusChip {...schedulerOnOff(f.schedulerOn ? "on" : "off")} /> },
-  { key: "runTimes", header: "Run times", mobile: "meta", cell: (f) => (f.runTimes.length ? f.runTimes.join(", ") : <span className="text-fg-3">Not set</span>) },
+  { key: "crons", header: "Runs", mobile: "meta", cell: (f) => (f.crons.length ? f.crons.map((c) => describeCron(c).text).join("; ") : <span className="text-fg-3">Not set</span>) },
   { key: "setup", header: "Setup", mobile: "meta", cell: (f) => (f.complete ? "Complete" : <span className="text-fg-3">Watch only</span>) },
   { key: "updatedAt", header: "Updated", sortable: true, mobile: "hidden", cell: (f) => <RelativeTime at={Date.parse(f.updatedAt)} /> },
 ];

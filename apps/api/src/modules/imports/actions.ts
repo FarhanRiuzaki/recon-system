@@ -7,12 +7,12 @@ import { HEARTBEAT_STALE_SECONDS } from "@starterkit/shared/imports";
 import { shiftDate } from "@starterkit/ui/lib/format";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
-import { enqueue, QUEUES, scheduleEvery, unschedule } from "../../kernel/jobs";
+import { enqueue, QUEUES, scheduleEvery, scheduleKeys, unschedule } from "../../kernel/jobs";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
 import { hasHostConnection } from "./connections";
 import type { RunJob } from "./engine";
-import { blockers } from "./rules";
+import { blockers, NO_SCHEDULE } from "./rules";
 import { importFeeds, importRuns } from "./schema";
 import { feedById } from "./service";
 import { releaseFailed, releaseLock, setRerun } from "./staging/history";
@@ -20,20 +20,26 @@ import { staging } from "./staging/pool";
 
 type Row = typeof importFeeds.$inferSelect;
 const target = (r: Row) => ({ type: "import_feed", id: r.id, label: r.name });
-/** A run time's pg-boss schedule key: one schedule per feed and time. */
-const key = (feedId: string, time: string) => `${feedId}/${time.replace(":", "")}`;
+/** A cron's pg-boss schedule key: one schedule per cron of a feed, by its place in the list. */
+const key = (feedId: string, i: number) => `${feedId}/${i}`;
 
 /**
- * Brings pg-boss's schedules of a feed in line: every time of `before` and `after` unscheduled, then each of `after`
- * scheduled when `on` (cron `mm HH * * *`, Asia/Jakarta; the job carries the time it stands for).
+ * Brings pg-boss's schedules of a feed in line with its crons (Asia/Jakarta): each cron scheduled when `on`, every
+ * other schedule of the feed gone (also the HH:MM-keyed ones of before crons). A job carries no time: the run takes
+ * the latest occurrence of the feed's crons as the slot it stands for (engine.ts slotOf).
  */
-export async function syncSchedule(feedId: string, before: readonly string[], after: readonly string[], on: boolean): Promise<void> {
-  for (const t of new Set([...before, ...after])) await unschedule(QUEUES.importsRun, key(feedId, t));
-  if (!on) return;
-  for (const t of after) {
-    const [hh, mm] = t.split(":");
-    await scheduleEvery(QUEUES.importsRun, key(feedId, t), `${Number(mm)} ${Number(hh)} * * *`, { feedId, time: t } satisfies RunJob);
-  }
+export async function syncSchedule(feedId: string, crons: readonly string[], on: boolean): Promise<void> {
+  const want = new Set((on ? crons : []).map((_, i) => key(feedId, i)));
+  for (const k of await scheduleKeys(QUEUES.importsRun)) if (k.startsWith(`${feedId}/`) && !want.has(k)) await unschedule(QUEUES.importsRun, k);
+  if (on) for (const [i, cron] of crons.entries()) await scheduleEvery(QUEUES.importsRun, key(feedId, i), cron, { feedId, scheduled: true } satisfies RunJob);
+}
+
+/** Every feed's schedules in line with its crons and switch, and no schedule left of a deleted feed (the worker, at start). */
+export async function syncAllSchedules(on: Tx): Promise<void> {
+  const feeds = await on.select({ id: importFeeds.id, spec: importFeeds.spec, schedulerOn: importFeeds.schedulerOn }).from(importFeeds);
+  const ids = new Set(feeds.map((f) => f.id));
+  for (const k of await scheduleKeys(QUEUES.importsRun)) if (!ids.has(k.split("/")[0]!)) await unschedule(QUEUES.importsRun, k);
+  for (const f of feeds) await syncSchedule(f.id, (f.spec as ImportFeedSpec).schedule?.crons ?? [], f.schedulerOn);
 }
 
 async function lockFeed(tx: Tx, id: string): Promise<Row> {
@@ -44,7 +50,7 @@ async function lockFeed(tx: Tx, id: string): Promise<Row> {
 
 /** POST /v1/imports/feeds/:id/scheduler: on needs a complete feed (its blockers listed in the 409); off unschedules. */
 export async function setScheduler(ctx: Ctx, id: string, on: boolean): Promise<ImportFeedDto> {
-  const times = await db.transaction(async (tx) => {
+  const crons = await db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
     const spec = r.spec as ImportFeedSpec;
     if (r.schedulerOn === on) return null;
@@ -54,15 +60,15 @@ export async function setScheduler(ctx: Ctx, id: string, on: boolean): Promise<I
     }
     await tx.update(importFeeds).set({ schedulerOn: on, schedulerChangedAt: sql`now()`, updatedAt: sql`now()`, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id));
     await recordActivity(tx, ctx, { action: "import.feed_schedule", target: target(r), before: { on: r.schedulerOn }, after: { on } });
-    return spec.schedule?.times ?? [];
+    return spec.schedule?.crons ?? [];
   });
-  if (times) await syncSchedule(id, times, times, on);
+  if (crons) await syncSchedule(id, crons, on);
   return (await feedById(id))!;
 }
 
 /** A feed ready to load by hand: everything but the run times. */
 async function readyToRun(tx: Tx, r: Row): Promise<void> {
-  const missing = blockers(r.spec as ImportFeedSpec, r.tableState as ImportFeedDto["tableState"], await hasHostConnection(tx)).filter((m) => m !== "Set the run times.");
+  const missing = blockers(r.spec as ImportFeedSpec, r.tableState as ImportFeedDto["tableState"], await hasHostConnection(tx)).filter((m) => m !== NO_SCHEDULE);
   if (missing.length) throw new ApiError("invalid_state", `The feed can't load yet: ${missing.join(" ")}`);
 }
 

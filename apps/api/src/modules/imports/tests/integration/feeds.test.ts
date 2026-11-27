@@ -79,11 +79,11 @@ describe("feeds", () => {
 
   it("lists by name, searches by name, pages", async () => {
     await make("Garuda host", spec("GARUDA_TLHIST"));
-    await make("KAI host", spec("KAI_TLHIST", { schedule: { times: ["06:30", "08:30"], maxMinutes: 30 } }));
+    await make("KAI host", spec("KAI_TLHIST", { schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 } }));
     await make("Indovision host", spec("INDOVISION_TLHIST"));
     const page = (await (await get("/v1/imports/feeds", sa)).json()) as Page<ImportFeedRowDto>;
     expect(page.items.map((x) => x.name)).toEqual(["Garuda host", "Indovision host", "KAI host"]);
-    expect(page.items[2]).toMatchObject({ historySource: "KAI_TLHIST", table: null, schedulerOn: false, runTimes: ["06:30", "08:30"], complete: false });
+    expect(page.items[2]).toMatchObject({ historySource: "KAI_TLHIST", table: null, schedulerOn: false, crons: ["30 6,8 * * *"], complete: false });
     expect(((await (await get("/v1/imports/feeds?q=kai", sa)).json()) as Page<ImportFeedRowDto>).items.map((x) => x.name)).toEqual(["KAI host"]);
     expect(((await (await get("/v1/imports/feeds?sort=-name", sa)).json()) as Page<ImportFeedRowDto>).items[0]!.name).toBe("KAI host");
   });

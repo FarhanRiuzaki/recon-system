@@ -21,7 +21,7 @@
     "schedulerOn": {
       "type": "boolean"
     },
-    "runTimes": {
+    "crons": {
       "type": "array",
       "items": {
         "type": "string"
@@ -40,7 +40,7 @@
     "historySource",
     "table",
     "schedulerOn",
-    "runTimes",
+    "crons",
     "complete",
     "updatedAt"
   ],

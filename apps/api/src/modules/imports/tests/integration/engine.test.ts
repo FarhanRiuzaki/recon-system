@@ -11,7 +11,7 @@ import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
 import { connectorFor } from "../../../ingest";
 import { importsHooks } from "../../connections";
-import { type FeedRow, processDate, runJob, scheduledFor } from "../../engine";
+import { type FeedRow, processDate, runJob, slotOf } from "../../engine";
 import { importChecks, importConnections, importFeeds, importRuns } from "../../schema";
 import { batchRows, setRerun } from "../../staging/history";
 import { staging } from "../../staging/pool";
@@ -29,7 +29,7 @@ const spec: ImportFeedSpec = {
     { code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true },
     { code: "4625", sourceType: "HOST", transactionType: "KAI", verified: false },
   ] },
-  schedule: { times: ["06:30", "08:30"], maxMinutes: 30 },
+  schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 },
 };
 
 let dwh: Awaited<ReturnType<typeof fakeDwh>>;
@@ -175,8 +175,10 @@ describe("runJob", () => {
     expect((await runJob(db, { feedId: feed.id, dates: [D] }, NOW))!.message).toBe("The target table stg_kai_host doesn't exist in the staging database: create or adopt it.");
   });
 
-  it("scheduledFor: today's run time once reached, else yesterday's (a catch-up)", () => {
-    expect(scheduledFor("06:30", NOW).toISOString()).toBe("2026-11-04T23:30:00.000Z");
-    expect(scheduledFor("08:30", NOW).toISOString()).toBe("2026-11-04T01:30:00.000Z");
+  it("slotOf: the latest occurrence of the feed's crons once reached (a catch-up stands for the latest missed one)", () => {
+    expect(slotOf(["30 6,8 * * *"], NOW)!.toISOString()).toBe("2026-11-04T23:30:00.000Z");
+    expect(slotOf(["30 8 * * *"], NOW)!.toISOString()).toBe("2026-11-04T01:30:00.000Z");
+    expect(slotOf(["30 8 * * *", "0 6 * * *"], NOW)!.toISOString()).toBe("2026-11-04T23:00:00.000Z");
+    expect(slotOf([], NOW)).toBeNull();
   });
 });

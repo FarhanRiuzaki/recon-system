@@ -8,17 +8,18 @@ import { KAI_QUERY, READY_QUERY } from "../../../../../test/helpers/dwh";
 import { historyRow, resetStaging, STAGING_SCHEMA, stagingSql } from "../../../../../test/helpers/staging";
 import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
-import { boss, QUEUES } from "../../../../kernel/jobs";
+import { boss, QUEUES, scheduleEvery } from "../../../../kernel/jobs";
 import { activity } from "../../../audit";
+import { syncAllSchedules } from "../../actions";
 import { importConnections, importFeeds, importRuns } from "../../schema";
 import { batchRows } from "../../staging/history";
 import { staging } from "../../staging/pool";
 
-const full = (times = ["06:30", "08:30"]): ImportFeedSpec => ({
+const full = (crons = ["30 6,8 * * *"]): ImportFeedSpec => ({
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 },
   query: KAI_QUERY, readinessQuery: READY_QUERY,
   table: { name: "stg_kai_host", columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) },
-  mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })), codeRules: null, schedule: { times, maxMinutes: 30 },
+  mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })), codeRules: null, schedule: { crons, maxMinutes: 30 },
 });
 
 let sa: string;
@@ -34,7 +35,7 @@ beforeEach(async () => {
   await db.insert(importFeeds).values({ id, name: "KAI host", spec: full(), tableState: "adopted" });
   await db.insert(importConnections).values({ id: Bun.randomUUIDv7(), scope: "host", engine: "mssql", options: {}, secretEnc: encryptSecret("p") });
   const b = await boss();
-  for (const t of ["0630", "0830", "0700"]) await b.unschedule(QUEUES.importsRun, `${id}/${t}`);
+  for (const t of ["0", "1", "0630"]) await b.unschedule(QUEUES.importsRun, `${id}/${t}`);
   await b.deleteAllJobs?.(QUEUES.importsRun).catch(() => {});
 });
 
@@ -44,15 +45,14 @@ const schedule = async (t: string) => (await boss()).getSchedule(QUEUES.importsR
 const acts = async () => (await db.select({ action: activity.action, after: activity.after }).from(activity).orderBy(asc(activity.at), asc(activity.id))).map((a) => a.action);
 
 describe("the scheduler", () => {
-  it("on: one pg-boss schedule per run time (Asia/Jakarta); off: none; the change time is kept and logged", async () => {
+  it("on: one pg-boss schedule per cron (Asia/Jakarta); off: none; the change time is kept and logged", async () => {
     const r = await post("/scheduler", { on: true });
     expect(((await r.json()) as ImportFeedDto).schedulerOn).toBe(true);
-    expect(await schedule("0630")).toMatchObject({ cron: "30 6 * * *", timezone: "Asia/Jakarta", data: { feedId: id, time: "06:30" } });
-    expect(await schedule("0830")).toMatchObject({ cron: "30 8 * * *", data: { time: "08:30" } });
+    expect(await schedule("0")).toMatchObject({ cron: "30 6,8 * * *", timezone: "Asia/Jakarta", data: { feedId: id, scheduled: true } });
     const [f] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
     expect(f!.schedulerChangedAt).not.toBeNull();
     await post("/scheduler", { on: false });
-    expect([await schedule("0630"), await schedule("0830")]).toEqual([null, null]);
+    expect(await schedule("0")).toBeNull();
     expect(await acts()).toEqual(["import.feed_schedule", "import.feed_schedule"]);
   });
 
@@ -60,14 +60,29 @@ describe("the scheduler", () => {
     await db.update(importFeeds).set({ tableState: "missing" }).where(eq(importFeeds.id, id));
     const r = await post("/scheduler", { on: true });
     expect([r.status, await code(r)]).toEqual([409, { code: "invalid_state", message: "The scheduler can't go on yet: Create or adopt the target table." }]);
-    expect(await schedule("0630")).toBeNull();
+    expect(await schedule("0")).toBeNull();
   });
 
-  it("changing the run times while on moves the schedules", async () => {
+  it("changing the crons while on moves the schedules", async () => {
     await post("/scheduler", { on: true });
-    expect((await call("PATCH", `/v1/imports/feeds/${id}`, { token: sa, body: { spec: full(["07:00"]) } })).status).toBe(200);
-    expect([await schedule("0630"), await schedule("0830")]).toEqual([null, null]);
-    expect(await schedule("0700")).toMatchObject({ cron: "0 7 * * *" });
+    expect((await call("PATCH", `/v1/imports/feeds/${id}`, { token: sa, body: { spec: full(["0 7 * * *", "*/15 9-10 * * 1-5"]) } })).status).toBe(200);
+    expect(await schedule("0")).toMatchObject({ cron: "0 7 * * *" });
+    expect(await schedule("1")).toMatchObject({ cron: "*/15 9-10 * * 1-5" });
+    expect((await call("PATCH", `/v1/imports/feeds/${id}`, { token: sa, body: { spec: full(["30 6 * * *"]) } })).status).toBe(200);
+    expect([(await schedule("0"))?.cron, await schedule("1")]).toEqual(["30 6 * * *", null]);
+  });
+
+  it("a cron that runs too often or isn't one is 400", async () => {
+    for (const c of ["* * * * *", "30 6", "61 6 * * *"]) expect((await call("PATCH", `/v1/imports/feeds/${id}`, { token: sa, body: { spec: full([c]) } })).status, c).toBe(400);
+  });
+
+  it("the worker's start brings every schedule in line: an HH:MM schedule of before crons goes, a deleted feed's too", async () => {
+    await db.update(importFeeds).set({ schedulerOn: true }).where(eq(importFeeds.id, id));
+    await scheduleEvery(QUEUES.importsRun, `${id}/0630`, "30 6 * * *", { feedId: id, time: "06:30" });
+    const gone = Bun.randomUUIDv7();
+    await scheduleEvery(QUEUES.importsRun, `${gone}/0`, "0 7 * * *", { feedId: gone, scheduled: true });
+    await syncAllSchedules(db);
+    expect([await schedule("0630"), (await schedule("0"))?.cron, await (await boss()).getSchedule(QUEUES.importsRun, `${gone}/0`)]).toEqual([null, "30 6,8 * * *", null]);
   });
 
   it("guard: import.manage", async () => {
@@ -91,7 +106,7 @@ describe("manual actions", () => {
     expect(await acts()).toEqual(["import.run"]);
   });
 
-  it("Run now needs a loadable feed (the run times aren't needed)", async () => {
+  it("Run now needs a loadable feed (a schedule isn't needed)", async () => {
     await db.delete(importConnections);
     const r = await post("/run", { from: "2026-11-01", to: "2026-11-01" });
     expect((await code(r)).message).toBe("The feed can't load yet: Save the host connection (Feeds, Host connection).");

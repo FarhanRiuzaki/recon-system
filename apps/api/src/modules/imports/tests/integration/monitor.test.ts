@@ -30,7 +30,7 @@ beforeEach(async () => {
   kai = Bun.randomUUIDv7();
   garuda = Bun.randomUUIDv7();
   await db.insert(importFeeds).values([
-    { id: kai, name: "KAI host", spec: spec("KAI_TLHIST", { schedule: { times: ["06:30", "08:30"], maxMinutes: 30 } }), schedulerOn: true, schedulerChangedAt: new Date("2026-11-01T00:00:00Z") },
+    { id: kai, name: "KAI host", spec: spec("KAI_TLHIST", { schedule: { crons: ["30 6,8 * * *"], maxMinutes: 30 } }), schedulerOn: true, schedulerChangedAt: new Date("2026-11-01T00:00:00Z") },
     { id: garuda, name: "Garuda host", spec: spec("GARUDA_TLHIST", { startDate: "2026-11-03" }) },
   ]);
 });
