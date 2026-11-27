@@ -99,3 +99,55 @@ export const HOST_BILLER_COLUMNS: readonly TemplateColumn[] = [
 export const HOST_BILLER_DEDUPE: readonly { column: string; normalize: boolean }[] = [
   { column: "date", normalize: false }, { column: "ref_id", normalize: true }, { column: "amount", normalize: false }, { column: "ref_number", normalize: false },
 ];
+
+/** import-host's HISTORY_TLHIST columns a host-biller feed reads (feeds/host_biller.py DWH_COLUMNS), in its order: the hash input. */
+export const HOST_BILLER_DWH_COLUMNS = [
+  "JULIAN_MIS_DATE", "MIS_DATE", "TLBTCD", "TLBTDT", "TLBJSN", "TLBID", "TLSVBR", "TLBF01", "TLBF04", "TLBF15", "TLBF16",
+  "TLBTPN", "TLBDS1", "TLBDS2", "TERR01", "TLTXOK", "TLBDEL", "TLBCOR", "TLBDC1", "RMAPID",
+] as const;
+
+export type HostBillerInput = {
+  /** stg_<biller>_host */
+  table: string;
+  /** HOST codes (TLBTCD) of the biller, e.g. 4624, 4625; DWH codes shared by billers, told apart by RMAPID. */
+  hostCodes: number[];
+  dwhCodes: number[];
+  /** RMAPID of the biller's rows among the DWH codes, e.g. PAY TICKET KAI. */
+  provider: string;
+  /** transaction_type of the HOST codes (the old files' biller label), e.g. KAI. */
+  label: string;
+  /** Codes whose mapping was checked on real rows; the others fail their date until checked. */
+  verified: number[];
+  /** Raw TLHIST columns kept as-is in columns of their own (Garuda: TLBF05, TLBF07, TLBF10 → tlbf05, tlbf07, tlbf10). */
+  extra?: string[];
+};
+
+/**
+ * A host-biller feed's query, readiness query, table, mapping, code rules and schedule (feeds/host_biller.py
+ * `make_feed`), for SQL Server's HISTORY_TLHIST. The history source, batch prefix, start date and due stay the feed's.
+ */
+export function hostBillerParts(i: HostBillerInput) {
+  const extra = i.extra ?? [];
+  const ints = (xs: number[]) => xs.map((x) => String(Math.trunc(x))).join(", ");
+  const lit = (s: string) => `'${s.replaceAll("'", "''")}'`;
+  const cols = [...HOST_BILLER_DWH_COLUMNS, ...extra.filter((e) => !(HOST_BILLER_DWH_COLUMNS as readonly string[]).includes(e))];
+  return {
+    query: `SELECT ${cols.join(", ")}\nFROM [dbo].[HISTORY_TLHIST]\nWHERE JULIAN_MIS_DATE = :julian_mis_date\n  AND (TLBTCD IN (${ints(i.hostCodes)}) OR (TLBTCD IN (${ints(i.dwhCodes)}) AND RMAPID = ${lit(i.provider)}))`,
+    readinessQuery: "SELECT TOP (1) 1 AS loaded FROM [dbo].[HISTORY_TLHIST] WHERE JULIAN_MIS_DATE = :julian_mis_date",
+    table: {
+      name: i.table,
+      columns: [...HOST_BILLER_COLUMNS.map((c) => ({ ...c })), ...extra.map((e) => ({ name: e.toLowerCase(), type: "numeric" as const, required: false }))],
+      dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })),
+    },
+    mapping: [...HOST_BILLER_MAPPING.map((m) => ({ ...m })), ...extra.map((e) => ({ column: e.toLowerCase(), expr: `row.${e}` }))],
+    codeRules: {
+      column: "TLBTCD",
+      rules: [
+        ...i.hostCodes.map((c) => ({ code: String(c), sourceType: "HOST", transactionType: i.label, verified: i.verified.includes(c) })),
+        ...i.dwhCodes.map((c) => ({ code: String(c), sourceType: "DWH", transactionType: "", verified: i.verified.includes(c) })),
+      ],
+    },
+    schedule: { times: ["06:30", "08:30"], maxMinutes: 30 },
+    revision: "none" as const,
+  };
+}

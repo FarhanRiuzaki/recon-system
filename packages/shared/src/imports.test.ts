@@ -45,3 +45,26 @@ describe("import vocabulary", () => {
     expect([...withViews(["import.manage"])].sort()).toEqual(["import.manage", "import.view"]);
   });
 });
+
+describe("the host-biller template", () => {
+  it("builds import-host's KAI feed: its query, the stg_kai_host layout, the mapping and code rules", async () => {
+    const { hostBillerParts, HOST_BILLER_MAPPING } = await import("./imports");
+    const p = hostBillerParts({ table: "stg_kai_host", hostCodes: [4624, 4625], dwhCodes: [4785, 4788], provider: "PAY TICKET KAI", label: "KAI", verified: [4624] });
+    expect(p.query).toBe("SELECT JULIAN_MIS_DATE, MIS_DATE, TLBTCD, TLBTDT, TLBJSN, TLBID, TLSVBR, TLBF01, TLBF04, TLBF15, TLBF16, TLBTPN, TLBDS1, TLBDS2, TERR01, TLTXOK, TLBDEL, TLBCOR, TLBDC1, RMAPID\n"
+      + "FROM [dbo].[HISTORY_TLHIST]\nWHERE JULIAN_MIS_DATE = :julian_mis_date\n  AND (TLBTCD IN (4624, 4625) OR (TLBTCD IN (4785, 4788) AND RMAPID = 'PAY TICKET KAI'))");
+    expect(p.table.columns.map((c) => c.name)).toEqual(HOST_BILLER_MAPPING.map((m) => m.column));
+    expect(p.codeRules.rules).toEqual([
+      { code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true }, { code: "4625", sourceType: "HOST", transactionType: "KAI", verified: false },
+      { code: "4785", sourceType: "DWH", transactionType: "", verified: false }, { code: "4788", sourceType: "DWH", transactionType: "", verified: false },
+    ]);
+  });
+
+  it("Garuda's raw columns go to columns of their own; a quote in the provider is escaped", async () => {
+    const { hostBillerParts } = await import("./imports");
+    const p = hostBillerParts({ table: "stg_garuda_host", hostCodes: [4620, 4621], dwhCodes: [4785, 4788], provider: "O'NEIL", label: "GARUDA", verified: [4620], extra: ["TLBF05", "TLBF07", "TLBF10"] });
+    expect(p.query).toContain("RMAPID, TLBF05, TLBF07, TLBF10\nFROM");
+    expect(p.query).toContain("RMAPID = 'O''NEIL'");
+    expect(p.table.columns.slice(-3)).toEqual([{ name: "tlbf05", type: "numeric", required: false }, { name: "tlbf07", type: "numeric", required: false }, { name: "tlbf10", type: "numeric", required: false }]);
+    expect(p.mapping.slice(-1)).toEqual([{ column: "tlbf10", expr: "row.TLBF10" }]);
+  });
+});

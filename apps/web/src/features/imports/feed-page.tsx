@@ -1,12 +1,15 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { useState } from "react";
 import { Facts, Failure, Notice, Panel, StatusChip } from "@starterkit/ui/ds";
 import { RouteTabs } from "@starterkit/ui/ds/navigation";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { UploadIcon } from "@starterkit/ui/ui/icons";
+import { Button } from "@starterkit/ui/ui/button";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BRAND } from "@starterkit/shared/brand";
 import type { ImportFeedDto } from "@starterkit/shared/contracts/imports";
@@ -32,6 +35,8 @@ const TABS = [
   { value: "schedule", label: "Schedule" }, { value: "monitor", label: "Monitor" }, { value: "history", label: "History" },
 ] as const;
 type Tab = (typeof TABS)[number]["value"];
+/** Opened on click only: the template and its shared layout load then, outside the page's first load. */
+const TemplateDialog = dynamic(() => import("./template-dialog").then((m) => m.TemplateDialog), { ssr: false });
 const asTab = (v: string | null): Tab => (TABS.some((t) => t.value === v) ? (v as Tab) : "settings");
 const onOff = statusChips<"on" | "off">({ on: ["on", "Scheduler on"], off: ["off", "Scheduler off"] });
 
@@ -43,6 +48,7 @@ export function FeedPage({ id }: { id: string }) {
   const qc = useQueryClient();
   const { can } = useAuth();
   const q = useFeed(id);
+  const [template, setTemplate] = useState(false);
   const skeleton = useDelayedFlag(!q.data && !q.error);
   if (isNotFound(q.error)) return <DetailNotFound title="Feed" noun="feed" list={{ href: "/imports/feeds", label: "Feeds" }} />;
   if (q.error && !q.data) return <div className="grid gap-section"><PageHeader title="Feed" /><Panel><Failure title="Couldn't load this feed" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel></div>;
@@ -73,6 +79,9 @@ export function FeedPage({ id }: { id: string }) {
       </RouteTabs>
       {tab === "settings" && <>
         {feed.missing.length > 0 && <Notice>Monitoring watches this feed from its history. To load data on its own it still needs: {feed.missing.join(" ")}</Notice>}
+        {can("import.manage") && !feed.spec.query && (
+          <Notice>A host biller like KAI, INDOVISION or GARUDA? <Button variant="link" size="sm" onClick={() => setTemplate(true)}>Fill from the host-biller template</Button></Notice>
+        )}
         {can("import.manage") ? <FeedForm key={feed.updatedAt} feed={feed} /> : (
           <Panel icon={UploadIcon} title="Monitoring settings">
             <div className="p-4"><Facts items={[
@@ -90,6 +99,7 @@ export function FeedPage({ id }: { id: string }) {
       {tab === "schedule" && <ScheduleTab key={`${feed.updatedAt}${feed.schedulerOn}`} feed={feed} />}
       {tab === "monitor" && <FeedMonitor feed={feed} />}
       {tab === "history" && <FeedHistory feed={feed} />}
+      {template && <TemplateDialog feed={feed} onClose={() => setTemplate(false)} />}
     </div>
   );
 }

@@ -91,3 +91,9 @@ export async function insertRows(on: Tx, t: ImportTable, rows: Record<string, st
   }
   return n;
 }
+
+/** The rows one batch loaded, every column as text (the comparison script reads them; nothing is written). */
+export async function batchValues(on: Tx, t: ImportTable, historyId: string): Promise<Record<string, string | null>[]> {
+  const cols = t.columns.map((c) => `${q(c.name)}::text AS ${q(c.name)}`).join(", ");
+  return (await on.execute(sql`${sql.raw(`SELECT ${cols} FROM ${tableRef(t)} WHERE file_history_id = `)}${historyId}::uuid`)) as unknown as Record<string, string | null>[];
+}
