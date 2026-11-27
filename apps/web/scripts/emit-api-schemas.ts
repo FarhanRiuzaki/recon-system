@@ -218,6 +218,11 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "import.table_create": ["import_feed", "–", "`{ table, statements }` (the table created in the staging database and the DDL it ran)"],
   "import.table_adopt": ["import_feed", "–", "`{ table }` (an existing staging table that matches the feed)"],
   "import.table_column": ["import_feed", "–", "`{ table, column }` (the nullable column added to the table and the feed)"],
+  "import.feed_schedule": ["import_feed", "`{ on }`", "`{ on }`"],
+  "import.run": ["import_feed", "–", "`{ jobId, dates, dryRun, force }`"],
+  "import.rerun": ["import_feed", "–", "`{ date, historyIds }` (the IMPORTED or FAILED batches set to RERUN)"],
+  "import.retry": ["import_feed", "–", "`{ date, historyIds }` (the FAILED batches released)"],
+  "import.release": ["import_feed", "–", "`{ runId }` (a stuck run closed as crashed) or `{ date, historyIds }` (a stale PROCESSING batch released)"],
   "import.connection_save": ["import_connection", "`{ host, port, database, user, tls, … }` (null for the first; never the password)", "the same fields, new values; `password` (masked) when it was replaced"],
 };
 

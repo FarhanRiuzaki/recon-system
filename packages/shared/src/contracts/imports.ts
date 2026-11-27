@@ -302,3 +302,24 @@ export type ImportAdoptDto = z.infer<typeof ImportAdoptDto>;
 /** POST …/table/columns: one column added to the table and the feed (nullable: the table may have rows). */
 export const ImportAddColumnBody = z.strictObject({ column: ImportColumn.refine((c) => !c.required, "A column added later is optional (the table may have rows).") });
 export type ImportAddColumnBody = z.infer<typeof ImportAddColumnBody>;
+
+// ---- Scheduler and manual actions (spec §5, §8.2).
+
+/** POST /api/imports/feeds/{feedId}/scheduler. */
+export const ImportSchedulerBody = z.strictObject({ on: z.boolean() });
+export type ImportSchedulerBody = z.infer<typeof ImportSchedulerBody>;
+/** POST …/run: the MIS dates from–to (at most 62), read again even when imported (`force`), or a dry run. */
+export const ImportRunBody = z.strictObject({ from: isoDate, to: isoDate, dryRun: z.boolean().default(false), force: z.boolean().default(false) })
+  .refine((b) => b.from <= b.to, "From must be on or before To.")
+  .refine((b) => (Date.parse(b.to) - Date.parse(b.from)) / 86_400_000 < 62, "Run at most 62 dates at a time.");
+export type ImportRunBody = z.infer<typeof ImportRunBody>;
+export const ImportRunStartedDto = z.object({ jobId: z.string(), dates: z.array(z.string()) });
+export type ImportRunStartedDto = z.infer<typeof ImportRunStartedDto>;
+/** POST …/rerun and …/retry: one MIS date. */
+export const ImportDateBody = z.strictObject({ date: isoDate });
+export type ImportDateBody = z.infer<typeof ImportDateBody>;
+/** POST …/release: a stuck run (its id) or a lock left on a MIS date. */
+export const ImportReleaseBody = z.union([z.strictObject({ runId: z.uuid() }), z.strictObject({ date: isoDate })]);
+export type ImportReleaseBody = z.infer<typeof ImportReleaseBody>;
+export const ImportActionDto = z.object({ done: z.boolean(), message: z.string() });
+export type ImportActionDto = z.infer<typeof ImportActionDto>;

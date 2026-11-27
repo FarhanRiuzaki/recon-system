@@ -10,6 +10,7 @@ import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
+import { syncSchedule } from "./actions";
 import { hasHostConnection } from "./connections";
 import { blockers, feedChanges, renamesHistory } from "./rules";
 import { importFeeds } from "./schema";
@@ -98,7 +99,8 @@ async function lockFeed(tx: Tx, id: string): Promise<Row> {
  * would lose its dates and its lock. Nothing changed → the feed, no entry.
  */
 export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): Promise<ImportFeedDto> {
-  return db.transaction(async (tx) => {
+  const resync: { times: { before: string[]; after: string[] } | null } = { times: null };
+  const out = await db.transaction(async (tx) => {
     const cur = await lockFeed(tx, id);
     const spec = cur.spec as ImportFeedSpec;
     const change = feedChanges({ name: cur.name, spec }, b);
@@ -116,8 +118,13 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
       throw isUniqueViolation(e) ? duplicate(e) : e;
     }
     await recordActivity(tx, ctx, { action: "import.feed_update", target: target(id, row.name), before: change.before, after: change.after });
+    const before = spec.schedule?.times ?? [], after = (row.spec as ImportFeedSpec).schedule?.times ?? [];
+    if (row.schedulerOn && JSON.stringify(before) !== JSON.stringify(after)) resync.times = { before, after };
     return dto(row, await hasHostConnection(tx));
   });
+  // the run times changed while the scheduler is on: pg-boss's schedules follow, after the commit
+  if (resync.times) await syncSchedule(id, resync.times.before, resync.times.after, true);
+  return out;
 }
 
 /**

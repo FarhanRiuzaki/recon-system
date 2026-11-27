@@ -1,9 +1,10 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
+import { release, rerunDate, retryDate, runNow, setScheduler } from "./actions";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { checkPage, feedDate, historyPage, issues, monitor, runPage } from "./monitor";
 import { preview } from "./preview";
@@ -69,6 +70,29 @@ export const importsController = () =>
     .post("/v1/imports/feeds/:id/table/columns", async (c) => {
       const b = await body(c, ImportAddColumnBody);
       return addFeedColumn(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    /** The scheduler and the manual actions. */
+    .post("/v1/imports/feeds/:id/scheduler", async (c) => {
+      const b = await body(c, ImportSchedulerBody);
+      return setScheduler(c.ctx, idParam(c.params.id, "import feed"), b.on);
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/run", async (c) => {
+      const b = await body(c, ImportRunBody);
+      const started = await runNow(c.ctx, idParam(c.params.id, "import feed"), b);
+      c.set.status = 202;
+      return started;
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/rerun", async (c) => {
+      const b = await body(c, ImportDateBody);
+      return rerunDate(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/retry", async (c) => {
+      const b = await body(c, ImportDateBody);
+      return retryDate(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/release", async (c) => {
+      const b = await body(c, ImportReleaseBody);
+      return release(c.ctx, idParam(c.params.id, "import feed"), b);
     }, { guard: "import.manage" })
     .get("/v1/imports/feeds/:id/dates/:date", ({ params }) => feedDate(idParam(params.id, "import feed"), dateParam(params.date)), { guard: "import.view" })
     .get("/v1/imports/feeds/:id/history", ({ params, query }) => historyPage(idParam(params.id, "import feed"), query), { query: ImportHistoryListQuery, guard: "import.view" })

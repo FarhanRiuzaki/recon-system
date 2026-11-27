@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportRunStartedDto",
+  "type": "object",
+  "properties": {
+    "jobId": {
+      "type": "string"
+    },
+    "dates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "jobId",
+    "dates"
+  ],
+  "additionalProperties": false
+}
