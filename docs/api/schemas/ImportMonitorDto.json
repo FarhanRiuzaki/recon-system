@@ -72,6 +72,12 @@
                   "off"
                 ]
               },
+              "lockDate": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "lastRun": {
                 "anyOf": [
                   {
@@ -187,6 +193,7 @@
             },
             "required": [
               "state",
+              "lockDate",
               "lastRun",
               "nextRun",
               "message"

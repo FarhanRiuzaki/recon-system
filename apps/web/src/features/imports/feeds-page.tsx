@@ -13,7 +13,7 @@ import { errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { useTableQuery } from "@/lib/client/use-table-query";
 import { statusChips } from "@/lib/shared/categories";
-import { IMPORT_FEEDS, type ImportFeedFilters } from "@/lib/shared/queries";
+import { IMPORT_FEEDS, type ImportFeedFilters } from "@/lib/shared/queries-imports";
 import { feedHref } from "./import-model";
 import { IssuesNotice } from "./issues-notice";
 

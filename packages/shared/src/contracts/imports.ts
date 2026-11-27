@@ -195,6 +195,8 @@ export type ImportCellDto = z.infer<typeof ImportCellDto>;
 
 export const ImportSchedulerDto = z.object({
   state: ImportSchedulerState,
+  /** For `lock_left`: the MIS date whose batch is held (Release frees it). */
+  lockDate: z.string().nullable(),
   lastRun: ImportRunDto.nullable(),
   nextRun: z.string().nullable(),
   message: z.string().nullable(),

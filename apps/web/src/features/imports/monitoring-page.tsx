@@ -1,24 +1,28 @@
 "use client";
 
+import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { EmptyState, Failure, Notice, Panel, RelativeTime, StatTile, StatTiles, StatusChip } from "@starterkit/ui/ds";
+import { ActionMenu, EmptyState, Failure, Notice, Panel, RelativeTime, StatTile, StatTiles, StatusChip } from "@starterkit/ui/ds";
 import { appDayStart, formatDate, formatDateTime, formatNumber, formatTime } from "@starterkit/ui/lib/format";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { ActivityIcon, AddIcon, AlertsIcon, CalendarIcon, RefreshIcon, SpinnerIcon, UploadIcon } from "@starterkit/ui/ui/icons";
+import { toast } from "@starterkit/ui/ui/toast";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
 import { BRAND } from "@starterkit/shared/brand";
 import type { ImportCellDto, ImportMonitorDto } from "@starterkit/shared/contracts/imports";
 import { LoadingShape } from "@/components/route-skeleton";
 import { PageHeader } from "@/components/shell/page-header";
-import { ApiError, errorText } from "@/lib/client/api";
+import { ApiError, api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
+import { feedUrl } from "./feed-api";
 import { BAD_SCHEDULERS, DATE_LEGEND, dateChip, feedHref, SCHEDULER_LEGEND, schedulerChip } from "./import-model";
 import { MONITORING_SHAPE } from "./shapes";
-import { useMonitor } from "./use-imports";
+import { IMPORTS_KEY, useMonitor } from "./use-imports";
 
 /** Opened on a cell's click only: the dialog loads then, outside the page's first load. */
 const DateDialog = dynamic(() => import("./date-dialog").then((m) => m.DateDialog), { ssr: false });
@@ -87,12 +91,23 @@ function Monitor({ m, stale, refreshing, fetching, onRefresh }: { m: ImportMonit
 }
 
 function Schedulers({ m }: { m: ImportMonitorDto }) {
+  const { can } = useAuth();
+  const router = useRouter();
+  const qc = useQueryClient();
+  async function release(feedId: string, body: object) {
+    try {
+      toast((await api<{ message: string }>(feedUrl(feedId, "release"), { method: "POST", body: JSON.stringify(body) })).message);
+      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
+    } catch (e) {
+      toast.error(errorText(e));
+    }
+  }
   return (
     <Panel flush icon={ActivityIcon} title="Schedulers" count={m.feeds.length} legend={SCHEDULER_LEGEND}>
       <div className="scroll-quiet overflow-x-auto">
         <Table aria-label="Schedulers">
           <TableHeader>
-            <TableRow><TableHead>Feed</TableHead><TableHead>Scheduler</TableHead><TableHead>Last run</TableHead><TableHead>Next run</TableHead><TableHead>Note</TableHead></TableRow>
+            <TableRow><TableHead>Feed</TableHead><TableHead>Scheduler</TableHead><TableHead>Last run</TableHead><TableHead>Next run</TableHead><TableHead>Note</TableHead><TableHead><span className="sr-only">Actions</span></TableHead></TableRow>
           </TableHeader>
           <TableBody>
             {m.feeds.map((f) => {
@@ -105,6 +120,12 @@ function Schedulers({ m }: { m: ImportMonitorDto }) {
                   <TableCell>{last ? <span className="grid"><RelativeTime at={Date.parse(last.startedAt)} /><span className="text-caption text-fg-3">{last.trigger === "manual" ? "Started by hand" : "Scheduled"}, {last.status}</span></span> : <span className="text-fg-3">No run yet</span>}</TableCell>
                   <TableCell>{f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : <span className="text-fg-3">–</span>}</TableCell>
                   <TableCell className="max-w-96 whitespace-normal text-body-sm text-fg-2">{f.scheduler.message ?? <span className="text-fg-3">–</span>}</TableCell>
+                  <TableCell><ActionMenu label={`Actions for ${f.name}`} actions={[
+                    { id: "open", label: "Open feed", onSelect: () => router.push(feedHref(f.id)) },
+                    { id: "runs", label: "Open its runs", onSelect: () => router.push(`${feedHref(f.id)}?tab=monitor`) },
+                    ...(can("import.manage") && f.scheduler.state === "stuck" && last ? [{ id: "release", label: "Release stuck run", onSelect: () => void release(f.id, { runId: last.id }) }] : []),
+                    ...(can("import.manage") && f.scheduler.state === "lock_left" && f.scheduler.lockDate ? [{ id: "lock", label: `Release the lock of ${day(f.scheduler.lockDate)}`, onSelect: () => void release(f.id, { date: f.scheduler.lockDate }) }] : []),
+                  ]} /></TableCell>
                 </TableRow>
               );
             })}

@@ -4,28 +4,21 @@ import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { type FormEvent, useRef, useState } from "react";
-import { ErrorSummary, Failure, Field, FormFooter, Notice, Panel, RequiredNote, useForm } from "@starterkit/ui/ds";
+import { ErrorSummary, Field, FormFooter, Panel, RequiredNote, useForm } from "@starterkit/ui/ds";
 import { rules, type Rule, type Schema } from "@starterkit/ui/lib/validate";
-import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { SpinnerIcon, UploadIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { toast } from "@starterkit/ui/ui/toast";
-import { BRAND } from "@starterkit/shared/brand";
 import type { ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { BATCH_PREFIX, HISTORY_SOURCE, RUN_TIME } from "@starterkit/shared/imports";
-import { DetailNotFound } from "@/components/detail-not-found";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
-import { LoadingShape } from "@/components/route-skeleton";
 import { PageHeader } from "@/components/shell/page-header";
-import { ApiError, api, errorText, isNotFound } from "@/lib/client/api";
-import { useAuth } from "@/lib/client/auth-context";
+import { ApiError, api, errorText } from "@/lib/client/api";
 import { useLeaveGuard } from "@/lib/client/use-leave-guard";
 import { feedHref } from "./import-model";
-import { IssuesNotice } from "./issues-notice";
-import { FEED_FORM_SHAPE } from "./shapes";
-import { IMPORTS_KEY, useFeed } from "./use-imports";
+import { IMPORTS_KEY } from "./use-imports";
 
 const CREATE = { title: "Add feed", description: "Name the feed and its history source, so Monitoring watches its dates. The query, table and schedule come next." };
 
@@ -55,7 +48,7 @@ export function CreateFeed() {
  * The feed's monitoring settings (create, or edit with the rest of its spec kept as it is): what Monitoring needs to
  * watch it from staging history. The history source and batch prefix can't change once history has a batch of them.
  */
-function FeedForm({ feed }: { feed?: ImportFeedDto }) {
+export function FeedForm({ feed }: { feed?: ImportFeedDto }) {
   const router = useRouter();
   const qc = useQueryClient();
   const initial = valuesOf(feed);
@@ -132,51 +125,5 @@ function FeedForm({ feed }: { feed?: ImportFeedDto }) {
           impact={["What you typed is discarded."]} actionLabel="Leave page" onConfirm={async () => guard.leave()} />
       )}
     </Panel>
-  );
-}
-
-/** /imports/feeds/[feedId]: what the feed still needs to run on its own, and its monitoring settings. */
-export function FeedPage({ id }: { id: string }) {
-  const router = useRouter();
-  const qc = useQueryClient();
-  const { can } = useAuth();
-  const q = useFeed(id);
-  const skeleton = useDelayedFlag(!q.data && !q.error);
-  if (isNotFound(q.error)) return <DetailNotFound title="Feed" noun="feed" list={{ href: "/imports/feeds", label: "Feeds" }} />;
-  if (q.error && !q.data) return <div className="grid gap-section"><PageHeader title="Feed" /><Panel><Failure title="Couldn't load this feed" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel></div>;
-  if (!q.data || skeleton) return <LoadingShape sections={FEED_FORM_SHAPE} shown={skeleton} />;
-  const feed = q.data;
-  async function remove() {
-    await api(`/api/imports/feeds/${encodeURIComponent(feed.id)}`, { method: "DELETE" });
-    toast(`Deleted ${feed.name}.`);
-    await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
-    router.push("/imports/feeds");
-  }
-  return (
-    <div className="grid gap-section">
-      <PageHeader title={feed.name} description={`History source ${feed.spec.historySource} · scheduler ${feed.schedulerOn ? "on" : "off"}`}
-        trail={[{ label: "Feeds", href: "/imports/feeds" }]}
-        more={can("import.manage") ? [{
-          label: "Delete feed", destructive: true as const, reason: feed.schedulerOn ? "Turn the scheduler off first." : null,
-          confirm: { title: `Delete ${feed.name}`, description: "Monitoring stops watching it.", impact: ["Its settings and its run and check logs are removed.", "Its staging table and history stay as they are.", "This can't be undone."], onConfirm: remove },
-        }] : undefined} />
-      <IssuesNotice />
-      {q.error && <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing the last loaded settings.</Notice>}
-      {feed.missing.length > 0 && (
-        <Notice>
-          Monitoring watches this feed from its history. To load data on its own it still needs: {feed.missing.join(" ")}
-        </Notice>
-      )}
-      {can("import.manage") ? <FeedForm key={feed.updatedAt} feed={feed} /> : (
-        <Panel icon={UploadIcon} title="Monitoring settings">
-          <dl className="grid gap-2 p-4 text-body-sm md:grid-cols-[12rem_1fr]">
-            <dt className="text-fg-3">History source</dt><dd className="font-mono">{feed.spec.historySource}</dd>
-            <dt className="text-fg-3">Batch prefix</dt><dd className="font-mono">{feed.spec.batchPrefix}</dd>
-            <dt className="text-fg-3">First MIS date</dt><dd>{feed.spec.startDate}</dd>
-            <dt className="text-fg-3">Due</dt><dd>The next day at {feed.spec.due.time}, plus {feed.spec.due.graceMinutes} minutes</dd>
-          </dl>
-        </Panel>
-      )}
-    </div>
   );
 }

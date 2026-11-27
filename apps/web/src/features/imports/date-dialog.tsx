@@ -3,12 +3,21 @@
 import { Failure, StatusChip } from "@starterkit/ui/ds";
 import { appDayStart, formatDate, formatDateTime, formatNumber } from "@starterkit/ui/lib/format";
 import { useDelayedFlag } from "@starterkit/ui/motion";
-import { Dialog, DialogBody, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@starterkit/ui/ui/dialog";
+import { useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Button } from "@starterkit/ui/ui/button";
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@starterkit/ui/ui/dialog";
+import { Icon } from "@starterkit/ui/ui/icon";
+import { SpinnerIcon } from "@starterkit/ui/ui/icons";
+import { toast } from "@starterkit/ui/ui/toast";
 import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import { BRAND } from "@starterkit/shared/brand";
 import type { ImportCheckDto, ImportHistoryDto } from "@starterkit/shared/contracts/imports";
+import { api, errorText } from "@/lib/client/api";
+import { useAuth } from "@/lib/client/auth-context";
+import { feedUrl } from "./feed-api";
 import { DATE_DESCRIPTION, dateChip } from "./import-model";
-import { useFeedDate } from "./use-imports";
+import { IMPORTS_KEY, useFeedDate } from "./use-imports";
 
 const RESULT: Record<ImportCheckDto["result"], string> = {
   not_ready: "Source not ready", imported: "Imported", skipped: "Nothing new", failed: "Failed", dry_run: "Dry run",
@@ -21,6 +30,30 @@ const at = (iso: string | null) => (iso ? formatDateTime(Date.parse(iso)) : "–
 /** One cell of Monitoring's grid opened: the date's state, every check of it and every history version. */
 export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string; feedName: string; date: string; onClose: () => void }) {
   const q = useFeedDate(feedId, date);
+  const { can } = useAuth();
+  const qc = useQueryClient();
+  const [busy, setBusy] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  async function act(kind: "retry" | "rerun" | "release") {
+    setBusy(kind);
+    setError(null);
+    try {
+      toast((await api<{ message: string }>(feedUrl(feedId, kind), { method: "POST", body: JSON.stringify({ date }) })).message);
+      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
+      onClose();
+    } catch (e) {
+      setError(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  const s = q.data?.state;
+  const loading = q.data?.versions.some((v) => v.status === "PROCESSING");
+  const actions = !can("import.manage") || !q.data ? [] : [
+    ...(s === "failed" ? [{ kind: "retry" as const, label: "Retry date" }] : []),
+    ...(s === "imported" || s === "late" || s === "failed" ? [{ kind: "rerun" as const, label: "Rerun date" }] : []),
+    ...(loading ? [{ kind: "release" as const, label: "Release lock" }] : []),
+  ];
   const skeleton = useDelayedFlag(!q.data && !q.error);
   const day = formatDate(appDayStart(date));
   return (
@@ -65,7 +98,17 @@ export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string
               )}
             </section>
           </>}
+          {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
         </DialogBody>
+        {actions.length > 0 && (
+          <DialogFooter>
+            {actions.map((a) => (
+              <Button key={a.kind} variant="secondary" disabled={!!busy} aria-busy={busy === a.kind || undefined} onClick={() => void act(a.kind)}>
+                {busy === a.kind && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{a.label}
+              </Button>
+            ))}
+          </DialogFooter>
+        )}
       </DialogContent>
     </Dialog>
   );

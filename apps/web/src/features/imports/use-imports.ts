@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ImportDateDto, ImportFeedDto, ImportMonitorDto } from "@starterkit/shared/contracts/imports";
 import { api, retryUnlessNotFound } from "@/lib/client/api";
-import { IMPORTS_KEY, importDate, importFeed, importMonitor } from "@/lib/shared/queries";
+import { IMPORTS_KEY } from "@/lib/shared/queries";
+import { importDate, importFeed, importMonitor } from "@/lib/shared/queries-imports";
 
 export { IMPORTS_KEY };
 

@@ -99,7 +99,7 @@ export async function monitor(q: ImportMonitorQuery, now = new Date()): Promise<
     const last = lastRuns.find((r) => r.run.feedId === f.id);
     return {
       id: f.id, name: f.name, schedulerOn: f.schedulerOn, cells,
-      scheduler: { state: s.state, message: s.message, nextRun: s.nextRun?.toISOString() ?? null, lastRun: last ? runDto({ ...last.run, byName: last.byName }) : null },
+      scheduler: { state: s.state, lockDate: s.lockDate ?? null, message: s.message, nextRun: s.nextRun?.toISOString() ?? null, lastRun: last ? runDto({ ...last.run, byName: last.byName }) : null },
     };
   });
   return { now: now.toISOString(), workerAlive: alive, dates, today, feeds: out };

@@ -114,11 +114,11 @@ export type LockSeen = { fileDate: string | null; updatedAt: Date };
 export function schedulerState(o: {
   on: boolean; changedAt: Date | null; times: readonly string[]; maxMinutes: number;
   runs: RunSeen[]; locks: LockSeen[]; lastCheck: CheckSeen | null; now: Date;
-}): { state: SchedulerState; message: string | null; nextRun: Date | null } {
+}): { state: SchedulerState; message: string | null; nextRun: Date | null; lockDate?: string | null } {
   const now = o.now.getTime();
   const nextRun = o.on ? (slotsBetween(o.times, o.now, new Date(now + 2 * 24 * 60 * MIN))[0] ?? null) : null;
   const lock = o.locks.find((l) => now - l.updatedAt.getTime() > LOCK_STALE_MINUTES * MIN);
-  if (lock) return { state: "lock_left", message: `The batch of ${lock.fileDate ?? "a date"} is still held by a run that stopped.`, nextRun };
+  if (lock) return { state: "lock_left", message: `The batch of ${lock.fileDate ?? "a date"} is still held by a run that stopped.`, nextRun, lockDate: lock.fileDate };
   const stuck = o.runs.find((r) => r.status === "running"
     && (now - r.heartbeatAt.getTime() > HEARTBEAT_STALE_SECONDS * 1000 || now - r.startedAt.getTime() > o.maxMinutes * MIN));
   if (stuck) return { state: "stuck", message: "A run stopped answering, or is taking longer than the feed allows.", nextRun };
