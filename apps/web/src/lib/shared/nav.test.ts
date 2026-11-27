@@ -31,16 +31,19 @@ describe("navFor", () => {
 
   it("the Import group (DEC-066): its own group under Setup, global, Monitoring first, both with import.view; adding a feed needs import.manage", () => {
     const g = navFor(new Set(["import.view"])).find((x) => x.id === "import")!;
-    expect([g.label, g.items.map((n) => [n.label, n.href, n.shortcut, n.space])]).toEqual(["Import", [["Monitoring", "/imports", "G G", undefined], ["Feeds", "/imports/feeds", "G F", undefined]]]);
+    expect([g.label, g.items.map((n) => [n.label, n.href, n.shortcut, n.space])]).toEqual(["Import", [["Monitoring", "/imports/monitoring", "G G", undefined], ["Feeds", "/imports/feeds", "G F", undefined]]]);
     expect(navFor(new Set()).some((x) => x.id === "import")).toBe(false);
-    expect([pagePerm("/imports"), pagePerm("/imports/feeds"), pagePerm("/imports/feeds/x"), pagePerm("/imports/feeds/new")]).toEqual(["import.view", "import.view", "import.view", "import.manage"]);
+    expect([pagePerm("/imports/monitoring"), pagePerm("/imports/feeds"), pagePerm("/imports/feeds/x"), pagePerm("/imports/feeds/new")]).toEqual(["import.view", "import.view", "import.view", "import.manage"]);
     expect(crumbs("/imports/feeds/x", new Set(["import.view"]))).toEqual([{ label: "Feeds", href: "/imports/feeds", icon: "feeds" }]);
+    // two sibling pages: opening a feed doesn't light Monitoring too (owner 27 Nov)
+    const [monitoring, feeds] = g.items;
+    expect([onItem("/imports/feeds/x", monitoring!), onItem("/imports/feeds/x", feeds!), onItem("/imports/monitoring", feeds!)]).toEqual([false, true, false]);
   });
 
   it("the Monitoring badge counts open import issues, a failure", () => {
-    expect(importsNavCount("/imports", 3)).toEqual({ value: 3, text: "3", name: "3 need attention", tone: "down" });
-    expect(importsNavCount("/imports", 0)?.name).toBe("");
-    expect(importsNavCount("/imports", undefined)).toBeNull();
+    expect(importsNavCount("/imports/monitoring", 3)).toEqual({ value: 3, text: "3", name: "3 need attention", tone: "down" });
+    expect(importsNavCount("/imports/monitoring", 0)?.name).toBe("");
+    expect(importsNavCount("/imports/monitoring", undefined)).toBeNull();
     expect(importsNavCount("/imports/feeds", 3)).toBeNull();
   });
 

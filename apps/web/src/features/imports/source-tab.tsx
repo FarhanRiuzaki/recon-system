@@ -7,17 +7,17 @@ import { formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { EditIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
-import { Input } from "@starterkit/ui/ui/input";
-import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
 import { Textarea } from "@starterkit/ui/ui/textarea";
 import { toast } from "@starterkit/ui/ui/toast";
-import type { ImportConnectionDto, ImportFeedDto, ImportFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
+import type { ImportConnectionDto, ImportFeedDto } from "@starterkit/shared/contracts/imports";
+import { codeRulesFromQuery, labelOf } from "@starterkit/shared/imports";
 import { api, errorText, isNotFound } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
 import { hostConnection } from "@/lib/shared/queries-imports";
-import { feedUrl, misDate, saveSpec } from "./feed-api";
+import { saveSpec } from "./feed-api";
 import { HostConnectionDialog } from "./host-connection-dialog";
+import { QueryTest } from "./query-test";
 import { LeaveGuard } from "./leave-guard";
 
 /** The host connection, or null before one is saved. */
@@ -44,7 +44,9 @@ export function SourceTab({ feed }: { feed: ImportFeedDto }) {
     setBusy(true);
     setError(null);
     try {
-      await saveSpec(feed, { query: query.trim() || undefined, readinessQuery: ready.trim() || undefined });
+      // the code rules follow the query's TLBTCD lists; a code kept keeps its verified flag
+      const codeRules = codeRulesFromQuery(query, labelOf(feed.spec.historySource), feed.spec.codeRules?.rules ?? []);
+      await saveSpec(feed, { query: query.trim() || undefined, readinessQuery: ready.trim() || undefined, codeRules });
       toast("Saved the queries.");
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
     } catch (e) {
@@ -81,65 +83,11 @@ export function SourceTab({ feed }: { feed: ImportFeedDto }) {
           {manage && <div><Button disabled={!dirty || busy} aria-busy={busy || undefined} onClick={() => void save()}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save queries</Button></div>}
         </div>
       </Panel>
-      <PreviewPanel feed={feed} unsaved={dirty ? { query, readinessQuery: ready } : null} />
+      <Panel title="Test the query" description="Runs it for one MIS date as a run would read it: nothing is written.">
+        <div className="p-4"><QueryTest id="src-test" spec={dirty ? { ...feed.spec, query, readinessQuery: ready } : undefined} feedId={dirty ? undefined : feed.id} onNoConnection={() => setEditing(true)} /></div>
+      </Panel>
       <LeaveGuard dirty={dirty && !busy} what="the queries" />
       {editing && <HostConnectionDialog connection={conn.data ?? null} onClose={() => setEditing(false)} />}
     </div>
-  );
-}
-
-/** Preview: one MIS date read as a run reads it (nothing written): ready or not, the rows, their count and hash. */
-export function PreviewPanel({ feed, unsaved, mapped }: { feed: ImportFeedDto; unsaved?: Partial<ImportFeedSpec> | null; mapped?: boolean }) {
-  const [date, setDate] = useState(misDate());
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [p, setP] = useState<ImportPreviewDto | null>(null);
-  async function run() {
-    setBusy(true);
-    setError(null);
-    try {
-      setP(unsaved
-        ? await api<ImportPreviewDto>("/api/imports/feeds/preview", { method: "POST", body: JSON.stringify({ date, spec: { ...feed.spec, ...unsaved } }) })
-        : await api<ImportPreviewDto>(feedUrl(feed.id, "preview"), { method: "POST", body: JSON.stringify({ date }) }));
-    } catch (e) {
-      setError(errorText(e));
-      setP(null);
-    } finally {
-      setBusy(false);
-    }
-  }
-  const columns = mapped ? feed.spec.table?.columns.map((c) => c.name) ?? [] : p?.columns ?? [];
-  return (
-    <Panel title={mapped ? "Preview mapped rows" : "Preview"} description="Reads one MIS date from the DWH as a run would. Nothing is written.">
-      <div className="grid gap-4 p-4">
-        <div className="flex flex-wrap items-end gap-3">
-          <Field id={`preview-date-${mapped ? "m" : "s"}`} label="MIS date"><Input id={`preview-date-${mapped ? "m" : "s"}`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="md:w-44" /></Field>
-          <Button variant="secondary" disabled={busy || !date} aria-busy={busy || undefined} onClick={() => void run()}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Preview date</Button>
-        </div>
-        {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
-        {p && !p.ready && <Notice live>Not ready: the DWH hasn&apos;t loaded this date yet, so nothing else was read.</Notice>}
-        {p?.ready && <>
-          <p role="status" className="text-body-sm text-fg-2">
-            {formatNumber(p.total)}{p.capped ? "+" : ""} rows{p.total > p.rows.length ? `, the first ${formatNumber(p.rows.length)} shown` : ""}.{p.hash && <> Hash <span className="font-mono">{p.hash.slice(0, 12)}</span>.</>}
-          </p>
-          {p.unmapped.map((u) => <Notice key={u.reason} tone="warn">{formatNumber(u.rows)} rows can&apos;t be loaded: {u.reason}.</Notice>)}
-          {p.total > 0 && (
-            <div className="scroll-quiet max-h-96 overflow-auto rounded-md border border-line">
-              <Table aria-label={mapped ? "Mapped rows" : "Rows"}>
-                <TableHeader><TableRow>{mapped && <TableHead>Problems</TableHead>}{columns.map((c) => <TableHead key={c} className="font-mono">{c}</TableHead>)}</TableRow></TableHeader>
-                <TableBody>
-                  {(mapped ? p.mapped.map((m) => ({ values: m.values ?? {}, errors: m.errors })) : p.rows.map((r) => ({ values: r, errors: [] as string[] }))).map((r, i) => (
-                    <TableRow key={i}>
-                      {mapped && <TableCell className="min-w-48 whitespace-normal text-caption text-down-ink">{r.errors.join("; ")}</TableCell>}
-                      {columns.map((c) => <TableCell key={c} className="font-mono text-body-sm">{r.values[c] ?? <span className="text-fg-3">NULL</span>}</TableCell>)}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          )}
-        </>}
-      </div>
-    </Panel>
   );
 }

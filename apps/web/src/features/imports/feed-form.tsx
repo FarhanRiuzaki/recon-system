@@ -14,13 +14,10 @@ import { toast } from "@starterkit/ui/ui/toast";
 import type { ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { BATCH_PREFIX, HISTORY_SOURCE, RUN_TIME } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
-import { PageHeader } from "@/components/shell/page-header";
 import { ApiError, api, errorText } from "@/lib/client/api";
 import { useLeaveGuard } from "@/lib/client/use-leave-guard";
 import { feedHref } from "./import-model";
 import { IMPORTS_KEY } from "./use-imports";
-
-const CREATE = { title: "Add feed", description: "Name the feed and its history source, so Monitoring watches its dates. The query, table and schedule come next." };
 
 type Values = { name: string; historySource: string; batchPrefix: string; startDate: string; dueTime: string; graceMinutes: string };
 const pattern = (re: RegExp, message: string): Rule => (value) => (typeof value === "string" && value !== "" && !re.test(value.trim()) ? message : null);
@@ -38,11 +35,6 @@ const valuesOf = (f?: ImportFeedDto): Values => ({
   name: f?.name ?? "", historySource: f?.spec.historySource ?? "", batchPrefix: f?.spec.batchPrefix ?? "HISTORY_TLHIST",
   startDate: f?.spec.startDate ?? "", dueTime: f?.spec.due.time ?? "06:30", graceMinutes: String(f?.spec.due.graceMinutes ?? 30),
 });
-
-/** /imports/feeds/new. */
-export function CreateFeed() {
-  return <div className="grid gap-section"><PageHeader {...CREATE} trail={[{ label: "Feeds", href: "/imports/feeds" }]} /><FeedForm /></div>;
-}
 
 /**
  * The feed's monitoring settings (create, or edit with the rest of its spec kept as it is): what Monitoring needs to
@@ -85,7 +77,7 @@ export function FeedForm({ feed }: { feed?: ImportFeedDto }) {
   })(event);
 
   return (
-    <Panel bodyClassName="md:p-6" icon={UploadIcon} title={feed ? "Monitoring settings" : undefined}>
+    <Panel bodyClassName="md:p-6" icon={UploadIcon} title={feed ? "Settings" : undefined} description={feed ? "The feed's name, how its batches are named in history, the dates it keeps complete and when a date counts as late." : undefined}>
       <form noValidate onSubmit={save} aria-label={feed ? "Monitoring settings" : "Add feed"} className="grid max-w-xl gap-4">
         {f.submitted && <ErrorSummary errors={f.shown} idPrefix="feed" labels={LABELS} />}
         <fieldset disabled={busy} className="contents">

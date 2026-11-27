@@ -6,7 +6,7 @@ import { formatDate, appDayStart, formatNumber } from "@starterkit/ui/lib/format
 import { ActionMenu } from "@starterkit/ui/ds";
 import { LogIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
-import type { ImportCheckDto, ImportFeedDto, ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
+import type { ImportCheckDto, ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
@@ -36,15 +36,14 @@ const CHECK_COLUMNS: Column<ImportCheckDto>[] = [
   { key: "message", header: "Message", mobile: "meta", className: "min-w-64 whitespace-normal", cell: (c) => c.message ?? <span className="text-fg-3">–</span> },
 ];
 
-/** The feed's run log (one row per job) and check log (one row per look at a MIS date). */
-export function FeedMonitor({ feed }: { feed: ImportFeedDto }) {
+/** A feed's run log: one row per job, scheduled or started by hand, also when it had no date to do. */
+export function RunsTable({ feedId }: { feedId: string }) {
   const { can } = useAuth();
   const qc = useQueryClient();
-  const runs = useTableQuery<ImportRunDto, { status: string }>(importRuns(feed.id));
-  const checks = useTableQuery<ImportCheckDto, { date: string }>(importChecks(feed.id));
+  const runs = useTableQuery<ImportRunDto, { status: string }>(importRuns(feedId));
   async function release(r: ImportRunDto) {
     try {
-      const res = await api<{ message: string }>(feedUrl(feed.id, "release"), { method: "POST", body: JSON.stringify({ runId: r.id }) });
+      const res = await api<{ message: string }>(feedUrl(feedId, "release"), { method: "POST", body: JSON.stringify({ runId: r.id }) });
       toast(res.message);
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
     } catch (e) {
@@ -52,22 +51,27 @@ export function FeedMonitor({ feed }: { feed: ImportFeedDto }) {
     }
   }
   return (
-    <div className="grid gap-section">
-      <Panel flush icon={LogIcon} title="Runs" count={runs.count} toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={RUN_COLUMNS} hidden={runs.hidden} onChange={runs.setHidden} /></>}>{null}</Toolbar>}>
-        {runs.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the runs. {errorText(runs.staleError)}</Notice>}
-        <DataTable label="Runs" columns={RUN_COLUMNS} hidden={runs.hidden} rows={runs.rows} rowKey={(r) => r.id} loading={runs.loading} sort={runs.sort} onSortChange={runs.onSortChange} paging={runs.paging}
-          error={runs.loadError ? { title: "Couldn't load runs", cause: errorText(runs.loadError), onRetry: () => void runs.query.refetch() } : null}
-          empty={{ icon: LogIcon, title: "No run yet", description: "A row appears for every run of this feed, scheduled or started by hand, also when it has no date to do." }}
-          rowActions={(r) => (can("import.manage") && r.status === "running"
-            ? <ActionMenu label={`Actions for the run of ${r.startedAt}`} actions={[{ id: "release", label: "Release stuck run", onSelect: () => void release(r) }]} />
-            : null)} />
-      </Panel>
-      <Panel flush icon={LogIcon} title="Checks" count={checks.count} toolbar={<Toolbar end={<ColumnsMenu columns={CHECK_COLUMNS} hidden={checks.hidden} onChange={checks.setHidden} />}>{null}</Toolbar>}>
-        <DataTable label="Checks" columns={CHECK_COLUMNS} hidden={checks.hidden} rows={checks.rows} rowKey={(c) => c.id} loading={checks.loading} sort={checks.sort} onSortChange={checks.onSortChange} paging={checks.paging}
-          error={checks.loadError ? { title: "Couldn't load checks", cause: errorText(checks.loadError), onRetry: () => void checks.query.refetch() } : null}
-          empty={{ icon: LogIcon, title: "No check yet", description: "A row appears each time a run of this app looks at a MIS date, Not ready included." }} />
-      </Panel>
-    </div>
+    <Panel flush icon={LogIcon} title="Runs" count={runs.count} toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={RUN_COLUMNS} hidden={runs.hidden} onChange={runs.setHidden} /></>}>{null}</Toolbar>}>
+      {runs.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the runs. {errorText(runs.staleError)}</Notice>}
+      <DataTable label="Runs" columns={RUN_COLUMNS} hidden={runs.hidden} rows={runs.rows} rowKey={(r) => r.id} loading={runs.loading} sort={runs.sort} onSortChange={runs.onSortChange} paging={runs.paging}
+        error={runs.loadError ? { title: "Couldn't load runs", cause: errorText(runs.loadError), onRetry: () => void runs.query.refetch() } : null}
+        empty={{ icon: LogIcon, title: "No run yet", description: "A row appears for every run of this feed, scheduled or started by hand, also when it has no date to do." }}
+        rowActions={(r) => (can("import.manage") && r.status === "running"
+          ? <ActionMenu label={`Actions for the run of ${r.startedAt}`} actions={[{ id: "release", label: "Release stuck run", onSelect: () => void release(r) }]} />
+          : null)} />
+    </Panel>
+  );
+}
+
+/** A feed's check log: one row per look at a MIS date, Not ready included. */
+export function ChecksTable({ feedId }: { feedId: string }) {
+  const checks = useTableQuery<ImportCheckDto, { date: string }>(importChecks(feedId));
+  return (
+    <Panel flush icon={LogIcon} title="Checks" count={checks.count} toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={CHECK_COLUMNS} hidden={checks.hidden} onChange={checks.setHidden} /></>}>{null}</Toolbar>}>
+      <DataTable label="Checks" columns={CHECK_COLUMNS} hidden={checks.hidden} rows={checks.rows} rowKey={(c) => c.id} loading={checks.loading} sort={checks.sort} onSortChange={checks.onSortChange} paging={checks.paging}
+        error={checks.loadError ? { title: "Couldn't load checks", cause: errorText(checks.loadError), onRetry: () => void checks.query.refetch() } : null}
+        empty={{ icon: LogIcon, title: "No check yet", description: "A row appears each time a run of this app looks at a MIS date, Not ready included." }} />
+    </Panel>
   );
 }
 
@@ -80,11 +84,11 @@ const HISTORY_COLUMNS: Column<ImportHistoryDto>[] = [
   { key: "error", header: "Error", mobile: "meta", className: "min-w-64 whitespace-normal", cell: (h) => h.errorMessage ?? <span className="text-fg-3">–</span> },
 ];
 
-/** The feed's batches in import_file_history (staging), whoever wrote them: this app or import-host. */
-export function FeedHistory({ feed }: { feed: ImportFeedDto }) {
-  const t = useTableQuery<ImportHistoryDto, { date: string; status: string }>(importHistory(feed.id));
+/** A feed's batches in import_file_history (staging), whoever wrote them: this app or import-host. */
+export function HistoryTable({ feedId, historySource }: { feedId: string; historySource: string }) {
+  const t = useTableQuery<ImportHistoryDto, { date: string; status: string }>(importHistory(feedId));
   return (
-    <Panel flush icon={LogIcon} title="History" count={t.count} description={`Batches of ${feed.spec.historySource} in the staging database, this app's and import-host's.`}
+    <Panel flush icon={LogIcon} title="History" count={t.count} description={`Batches of ${historySource} in the staging database, this app's and import-host's.`}
       toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={HISTORY_COLUMNS} hidden={t.hidden} onChange={t.setHidden} /></>}>{null}</Toolbar>}>
       <DataTable label="History" columns={HISTORY_COLUMNS} hidden={t.hidden} rows={t.rows} rowKey={(h) => h.id} loading={t.loading} sort={t.sort} onSortChange={t.onSortChange} paging={t.paging}
         error={t.loadError ? { title: "Couldn't load the history", cause: errorText(t.loadError), onRetry: () => void t.query.refetch() } : null}

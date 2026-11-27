@@ -55,6 +55,9 @@
           "name": {
             "type": "string"
           },
+          "historySource": {
+            "type": "string"
+          },
           "schedulerOn": {
             "type": "boolean"
           },
@@ -259,6 +262,7 @@
         "required": [
           "id",
           "name",
+          "historySource",
           "schedulerOn",
           "scheduler",
           "cells"

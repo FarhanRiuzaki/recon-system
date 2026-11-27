@@ -212,6 +212,7 @@ export const ImportMonitorDto = z.object({
   feeds: z.array(z.object({
     id: z.string(),
     name: z.string(),
+    historySource: z.string(),
     schedulerOn: z.boolean(),
     scheduler: ImportSchedulerDto,
     cells: z.array(ImportCellDto),

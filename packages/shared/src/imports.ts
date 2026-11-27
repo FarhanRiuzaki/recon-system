@@ -151,3 +151,35 @@ export function hostBillerParts(i: HostBillerInput) {
     revision: "none" as const,
   };
 }
+
+/** The default history source of a feed named `name`: its first word in upper case + _TLHIST ("KAI host" → KAI_TLHIST). */
+export function defaultHistorySource(name: string): string {
+  const w = (name.trim().split(/\s+/)[0] ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return /^[A-Z]/.test(w) ? `${w}_TLHIST` : "";
+}
+
+/** The label a history source stands for (KAI_TLHIST → KAI): the HOST rows' transaction type. */
+export const labelOf = (historySource: string): string => historySource.replace(/_TLHIST$/, "");
+
+type CodeRule = { code: string; sourceType: string; transactionType: string; verified: boolean };
+
+/**
+ * Code rules read from a host query (plan B, owner 27 Nov): every code in a `TLBTCD IN (…)` list; a list followed by
+ * `AND RMAPID` holds DWH codes (their transaction type is the row's RMAPID), the others HOST codes (transaction type
+ * `label`). Rules already there keep their verified flag and their types; a new code starts unverified, so a date with
+ * it fails until its mapping is checked (import-host's gate). Null when the query has no TLBTCD list.
+ */
+export function codeRulesFromQuery(query: string, label: string, current: readonly CodeRule[] = []): { column: string; rules: CodeRule[] } | null {
+  const lists = [...query.matchAll(/\bTLBTCD\s+IN\s*\(([\d\s,]+)\)(\s+AND\s+RMAPID\b)?/gi)];
+  if (!lists.length) return null;
+  const seen = new Map<string, CodeRule>();
+  for (const m of lists) {
+    const dwh = !!m[2];
+    for (const code of m[1]!.split(",").map((c) => c.trim()).filter(Boolean)) {
+      if (seen.has(code)) continue;
+      const had = current.find((r) => r.code === code);
+      seen.set(code, had ?? { code, sourceType: dwh ? "DWH" : "HOST", transactionType: dwh ? "" : label, verified: false });
+    }
+  }
+  return { column: "TLBTCD", rules: [...seen.values()] };
+}

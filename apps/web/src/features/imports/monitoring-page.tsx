@@ -3,9 +3,11 @@
 import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
-import { ActionMenu, EmptyState, Failure, Notice, Panel, RelativeTime, StatTile, StatTiles, StatusChip } from "@starterkit/ui/ds";
+import { ActionMenu, EmptyState, Failure, Field, Notice, Panel, RelativeTime, StatTile, StatTiles, StatusChip } from "@starterkit/ui/ds";
+import { RouteTabs } from "@starterkit/ui/ds/navigation";
+import { Select } from "@starterkit/ui/ui/select";
 import { appDayStart, formatDate, formatDateTime, formatNumber, formatTime } from "@starterkit/ui/lib/format";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
@@ -20,6 +22,7 @@ import { PageHeader } from "@/components/shell/page-header";
 import { ApiError, api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl } from "./feed-api";
+import { ChecksTable, HistoryTable, RunsTable } from "./feed-logs";
 import { BAD_SCHEDULERS, DATE_LEGEND, dateChip, feedHref, SCHEDULER_LEGEND, schedulerChip } from "./import-model";
 import { MONITORING_SHAPE } from "./shapes";
 import { IMPORTS_KEY, useMonitor } from "./use-imports";
@@ -84,6 +87,7 @@ function Monitor({ m, stale, refreshing, fetching, onRefresh }: { m: ImportMonit
         </StatTiles>
         <Schedulers m={m} />
         <DateGrid m={m} onOpen={setOpen} />
+        <FeedLogs m={m} />
       </>}
       {open && <DateDialog feedId={open.feedId} feedName={open.feedName} date={open.date} onClose={() => setOpen(null)} />}
     </div>
@@ -122,7 +126,7 @@ function Schedulers({ m }: { m: ImportMonitorDto }) {
                   <TableCell className="max-w-96 whitespace-normal text-body-sm text-fg-2">{f.scheduler.message ?? <span className="text-fg-3">–</span>}</TableCell>
                   <TableCell><ActionMenu label={`Actions for ${f.name}`} actions={[
                     { id: "open", label: "Open feed", onSelect: () => router.push(feedHref(f.id)) },
-                    { id: "runs", label: "Open its runs", onSelect: () => router.push(`${feedHref(f.id)}?tab=monitor`) },
+                    { id: "runs", label: "Show its runs", onSelect: () => router.replace(`/imports/monitoring?${new URLSearchParams({ feed: f.id, log: "runs" })}`, { scroll: false }) },
                     ...(can("import.manage") && f.scheduler.state === "stuck" && last ? [{ id: "release", label: "Release stuck run", onSelect: () => void release(f.id, { runId: last.id }) }] : []),
                     ...(can("import.manage") && f.scheduler.state === "lock_left" && f.scheduler.lockDate ? [{ id: "lock", label: `Release the lock of ${day(f.scheduler.lockDate)}`, onSelect: () => void release(f.id, { date: f.scheduler.lockDate }) }] : []),
                   ]} /></TableCell>
@@ -181,3 +185,35 @@ function DateGrid({ m, onOpen }: { m: ImportMonitorDto; onOpen: (o: { feedId: st
   );
 }
 
+const LOGS = [{ value: "runs", label: "Runs" }, { value: "checks", label: "Checks" }, { value: "history", label: "History" }] as const;
+type Log = (typeof LOGS)[number]["value"];
+
+/**
+ * One feed's logs (owner 27 Nov: monitoring lives here, the feed page is its setup): its runs, its checks and its staging
+ * history, one table at a time; the feed and the log in the URL (a change of either starts the table on its first page).
+ */
+function FeedLogs({ m }: { m: ImportMonitorDto }) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const sp = useSearchParams();
+  const feed = m.feeds.find((f) => f.id === sp.get("feed")) ?? m.feeds[0]!;
+  const log: Log = LOGS.some((l) => l.value === sp.get("log")) ? (sp.get("log") as Log) : "runs";
+  const href = (next: { feed?: string; log?: Log }) => `${pathname}?${new URLSearchParams({ feed: next.feed ?? feed.id, log: next.log ?? log })}`;
+  return (
+    <section id="feed-logs" aria-label="Feed logs" className="grid gap-3">
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <Field id="logs-feed" label="Feed">
+          <Select id="logs-feed" value={feed.id} onChange={(e) => router.replace(href({ feed: e.target.value }), { scroll: false })}>
+            {m.feeds.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
+          </Select>
+        </Field>
+        <RouteTabs aria-label="Logs">
+          {LOGS.map((l) => <Link key={l.value} href={href({ log: l.value })} replace scroll={false} aria-current={log === l.value ? "page" : undefined}>{l.label}</Link>)}
+        </RouteTabs>
+      </div>
+      {log === "runs" && <RunsTable key={feed.id} feedId={feed.id} />}
+      {log === "checks" && <ChecksTable key={feed.id} feedId={feed.id} />}
+      {log === "history" && <HistoryTable key={feed.id} feedId={feed.id} historySource={feed.historySource} />}
+    </section>
+  );
+}

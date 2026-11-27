@@ -68,3 +68,24 @@ describe("the host-biller template", () => {
     expect(p.mapping.slice(-1)).toEqual([{ column: "tlbf10", expr: "row.TLBF10" }]);
   });
 });
+
+describe("a feed from its query", () => {
+  it("the default history source is the name's first word + _TLHIST, as import-host's", async () => {
+    const { defaultHistorySource, labelOf } = await import("./imports");
+    expect([defaultHistorySource("KAI host"), defaultHistorySource("Indovision host"), defaultHistorySource(" garuda"), defaultHistorySource("1x"), defaultHistorySource("")])
+      .toEqual(["KAI_TLHIST", "INDOVISION_TLHIST", "GARUDA_TLHIST", "", ""]);
+    expect(labelOf("GARUDA_TLHIST")).toBe("GARUDA");
+  });
+
+  it("code rules come from the query's TLBTCD lists: HOST codes take the label, codes beside RMAPID are DWH; verified flags stay", async () => {
+    const { codeRulesFromQuery } = await import("./imports");
+    const q = "SELECT * FROM [dbo].[HISTORY_TLHIST] WHERE JULIAN_MIS_DATE = :julian_mis_date AND (TLBTCD IN (4624, 4625) OR (TLBTCD IN (4785,4788) AND RMAPID = 'PAY TICKET KAI'))";
+    expect(codeRulesFromQuery(q, "KAI")).toEqual({ column: "TLBTCD", rules: [
+      { code: "4624", sourceType: "HOST", transactionType: "KAI", verified: false }, { code: "4625", sourceType: "HOST", transactionType: "KAI", verified: false },
+      { code: "4785", sourceType: "DWH", transactionType: "", verified: false }, { code: "4788", sourceType: "DWH", transactionType: "", verified: false },
+    ] });
+    const kept = codeRulesFromQuery(q, "KAI", [{ code: "4624", sourceType: "HOST", transactionType: "KAI", verified: true }, { code: "4733", sourceType: "HOST", transactionType: "X", verified: true }]);
+    expect(kept!.rules.map((r) => [r.code, r.verified])).toEqual([["4624", true], ["4625", false], ["4785", false], ["4788", false]]); // 4733 left the query
+    expect(codeRulesFromQuery("select a from t where d = :mis_date", "KAI")).toBeNull();
+  });
+});

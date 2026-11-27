@@ -50,7 +50,7 @@ export const NAV: readonly NavItem[] = [
   { href: "/sources", label: "Sources", icon: "sources", shortcut: "G O", group: "setup", perm: null, space: "sources" },
   { href: "/inbox", label: "Inbox files", icon: "inbox", shortcut: "G B", group: "setup", perm: null, space: "inbox" },
   // The Import section (DEC-066): global, its own group under Setup; Monitoring first (late data and stuck schedulers)
-  { href: "/imports", label: "Monitoring", icon: "monitoring", shortcut: "G G", group: "import", perm: "import.view" },
+  { href: "/imports/monitoring", label: "Monitoring", icon: "monitoring", shortcut: "G G", group: "import", perm: "import.view" },
   { href: "/imports/feeds", label: "Feeds", icon: "feeds", shortcut: "G F", group: "import", perm: "import.view" },
   { href: "/projects", label: "Projects", icon: "projects", shortcut: "", group: "main", perm: "project.view", hidden: true },
   { href: "/spaces", label: "Members", icon: "members", shortcut: "G E", group: "space", perm: null, space: "members" },
@@ -148,7 +148,7 @@ export function centerScrollTop(c: { scrollTop: number; clientHeight: number; sc
 }
 /** The Monitoring item's badge (GET /api/imports/issues): open import issues, a failure (down); null until read. */
 export function importsNavCount(href: string, issues: number | undefined): NavCount | null {
-  if (href !== "/imports" || issues === undefined) return null;
+  if (href !== "/imports/monitoring" || issues === undefined) return null;
   return { value: issues, text: countText(issues), name: issues ? `${formatNumber(issues)} need attention` : "", tone: "down" };
 }
 /** A count badge's text: the number, "99+" past 99 (a frame of the roll may be fractional: rounded). */

@@ -12,7 +12,7 @@ export function IssuesNotice() {
   return (
     <Notice tone="warn" live>
       {plural(n, "import issue needs", "import issues need")} attention: late or failed dates, or a stuck scheduler.{" "}
-      <Link href="/imports" className="font-medium underline">Open monitoring</Link>
+      <Link href="/imports/monitoring" className="font-medium underline">Open monitoring</Link>
     </Notice>
   );
 }

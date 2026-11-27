@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { CreateFeed } from "@/features/imports/feed-form";
+import { CreateFeed } from "@/features/imports/create-feed";
 import { guardedTitle, requirePagePermission } from "@/lib/server/page-guard";
 import { Prefetch } from "@/lib/server/prefetch";
 

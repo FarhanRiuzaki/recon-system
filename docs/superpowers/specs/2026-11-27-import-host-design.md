@@ -70,19 +70,24 @@ reader and an FTP readiness check); rolling data back; maker-checker.
 
 ### 4.2 Feeds (`/imports/feeds`, `/imports/feeds/<id>`)
 
-List: feed, kind, target table, schedule (on / off), last date imported, today's state.
+Revised with the owner, 27 Nov: a feed is its query first, then the fields of its new table; no host code, provider or
+label inputs (plan B: the code rules are read from the query and stay, so the verified gate stays).
 
-A feed's page has tabs:
+**Add feed**: Name, Query with **Test query** (one MIS date: Not ready, or its rows, count and hash), First MIS date;
+under Advanced, with defaults: history source (the name's first word + `_TLHIST`), batch prefix (`HISTORY_TLHIST`),
+readiness query (`SELECT TOP (1) 1 … WHERE JULIAN_MIS_DATE = :julian_mis_date`), due time 06:30 and grace 30. The code
+rules come from the query's `TLBTCD IN (…)` lists (a list beside `AND RMAPID` holds DWH codes), unverified.
 
-1. **Source** — connection, the query, the readiness query, a date picker with **Preview** (runs both for that date,
-   at most 50 rows, shows the columns and the hash the run would record).
-2. **Table** — target table name, its columns, the dedupe key; **Create table** (shows the DDL first) or **Adopt**
-   an existing table.
-3. **Mapping** — each target column ← an expression over the query's columns, plus the code rules; a live preview of
-   mapped rows for the picked date, with each row's validation errors.
-4. **Schedule and rules** — run times, date range, revision policy, due time.
-5. **Monitor** — this feed's scheduler health, date grid, run log and check log (§8).
-6. **History** — `import_file_history` rows of this feed: versions per date, counts, errors.
+A feed's page is its setup only (its logs are in Monitoring), as route tabs, with a setup checklist on Settings (host
+connection, query, table and mapping, create or adopt, verify codes, scheduler):
+
+1. **Settings**: name, history source, batch prefix, first MIS date, due and grace.
+2. **Query**: the shared host connection (edited in its dialog), the two queries, Test query. Saving the query reads
+   its codes again (a code kept keeps its verified flag).
+3. **Table and mapping**: one row per column of the new `stg_<biller>_host` table: type, size, required, dedupe key, and
+   its source (a column of the tested query, or a CEL expression). Start from the query's columns or from the host-biller
+   layout. Code rules (verified) under a fold. Create table, Adopt existing table, Add a column, Test mapping.
+4. **Schedule**: run times, longest run, the scheduler switch, Run now (dry run, forced reread).
 
 ### 4.3 The query
 
@@ -225,11 +230,11 @@ turns it on (§10). Off = no scheduled run; manual actions still work.
   view (`withViews`). Superadmin gets both from the seed; the demo Admin gets them too.
 - Navigation (owner, 27 Nov): a sidebar group of its own, **Import**, placed under Setup, global (no `space`), shown
   with `import.view`:
-  - **Monitoring** `/imports` — the group's entry, with a count badge of open issues (§8);
+  - **Monitoring** `/imports/monitoring`: the group's entry, with a count badge of open issues (§8), and each feed's runs, checks and history (owner 27 Nov: monitoring lives here, the feed page is its setup; a sibling of Feeds, so opening a feed doesn't light it);
   - **Feeds** `/imports/feeds`.
   Shortcuts are "G" plus the first free letter of the label (`nav.test.ts`), fixed in the plan.
 
-## 8. Monitoring (`/imports`)
+## 8. Monitoring (`/imports/monitoring`)
 
 The page the owner opens first. Two kinds of issue, each detected from data, never guessed:
 

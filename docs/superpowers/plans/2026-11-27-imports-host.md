@@ -39,7 +39,7 @@ Reference code to port: `/root/apps/import-engine/import-host/src/{history,engin
   the table `created` or `adopted`.
 - Permissions: `import.view` (read, preview, monitoring), `import.manage` (everything else; implies view).
 - Navigation: `NavGroup` + `"import"` with label "Import", placed right after `setup` in `NAV_GROUPS`; items
-  **Monitoring** `/imports` (shortcut "G G": every earlier letter of the label is taken) and **Feeds** `/imports/feeds`
+  **Monitoring** `/imports/monitoring` (shortcut "G G": every earlier letter of the label is taken) and **Feeds** `/imports/feeds`
   ("G F"); both `perm: "import.view"`, no `space`. No Connections item.
 - Connections: one **host connection** shared by every host feed (`import_connections.scope = 'host'`), edited from the
   Feeds page; a biller/file feed's connection (later) is owned by that feed (`scope = 'feed'`, `feed_id` unique) and
