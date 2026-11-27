@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { ResultColumn } from "@starterkit/shared/contracts/results";
 import type { RecordField } from "@starterkit/shared/recon";
-import { addColumn, columnChoices } from "./result-columns-model";
+import { addColumn, columnChoices, formatSummary } from "./result-columns-model";
 
 const f = (kind: RecordField["kind"], from: string | null = null): RecordField => ({ kind, from, fromType: null });
 const sides = [
@@ -33,5 +33,15 @@ describe("adding and moving columns", () => {
   it("a 21st column is refused", () => {
     const twenty = Array.from({ length: 20 }, (_, i): ResultColumn => ({ kind: "a", field: `attrs.f${i}`, label: `F${i}` }));
     expect(addColumn(twenty, "recon:pass", sides)).toEqual({ error: "At most 20 columns" });
+  });
+});
+
+describe("formatSummary", () => {
+  it("says a column's format in a few words", () => {
+    expect(formatSummary(undefined)).toBe("As is");
+    expect(formatSummary({ kind: "auto" })).toBe("As is");
+    expect(formatSummary({ kind: "number", decimals: 2, thousands: ".", negative: "paren", prefix: "", suffix: "" })).toBe("Number, such as (1.234.567,89)");
+    expect(formatSummary({ kind: "date", pattern: "dd/MM/yyyy" })).toBe("Date as dd/MM/yyyy");
+    expect(formatSummary({ kind: "text", case: "upper" })).toBe("Text, upper case");
   });
 });

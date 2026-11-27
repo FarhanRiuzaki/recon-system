@@ -1,6 +1,8 @@
 // A recon's Operation result columns as the Configuration edits them (spec "Column setup"): what may be a column, a
 // pick turned into a column, moving one. Pure. The API (recon result-columns.ts) stays the judge on save.
+import type { ColumnFormat } from "@starterkit/shared/contracts/reports";
 import type { ResultColumn } from "@starterkit/shared/contracts/results";
+import { formatCell } from "@starterkit/shared/report-format";
 import { FIELD_LABEL } from "@starterkit/shared/recon";
 import { RECON_INFO_FIELDS, RECON_INFO_LABEL, type ReconInfoField, RESULT_COLUMNS_MAX, RESULT_LABEL_MAX } from "@starterkit/shared/results";
 import { fieldRefs, type SideFields } from "./spec-model";
@@ -31,3 +33,12 @@ export function addColumn(columns: readonly ResultColumn[], value: string, sides
 
 /** A column's pick value, its key in a list. */
 export const columnValue = valueOf;
+
+const LETTERS = { as_is: "as they are", upper: "upper case", lower: "lower case" } as const;
+/** A column's format in a few words, with an example for a number ("Number, such as -1.234.567,89"). */
+export function formatSummary(f: ColumnFormat | undefined): string {
+  if (!f || f.kind === "auto") return "As is";
+  if (f.kind === "number") return `Number, such as ${formatCell(-1234567.891, f)}`;
+  if (f.kind === "date") return `Date as ${f.pattern}`;
+  return `Text, ${LETTERS[f.case]}`;
+}

@@ -2,7 +2,7 @@
 
 import { useQueryClient } from "@tanstack/react-query";
 import { useMemo, useState } from "react";
-import { Checkbox, Combobox, Field } from "@starterkit/ui/ds";
+import { BlockedButton, Combobox, Field, Notice, SwitchRow } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, RemoveIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
@@ -49,6 +49,7 @@ export default function ResultColumnsEditor({ spaceId, configId, spec, value, on
   const [addError, setAddError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "default" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [resetting, setResetting] = useState(false);
   const dirty = JSON.stringify(cols) !== JSON.stringify(value.columns);
   const guard = useLeaveGuard(dirty && !busy);
   const missing = new Set(value.missing.map(columnValue));
@@ -66,6 +67,8 @@ export default function ResultColumnsEditor({ spaceId, configId, spec, value, on
       toast(how === "default" ? "Back to the default columns." : "Saved the Operation result columns.");
       onDone();
     } catch (e) {
+      // Back to default fails inside its confirm dialog (it shows the error); a save fails beside the Save button
+      if (how === "default") throw e;
       setError(errorText(e));
     } finally {
       setBusy(null);
@@ -89,26 +92,32 @@ export default function ResultColumnsEditor({ spaceId, configId, spec, value, on
   return (
     <div className="grid gap-4">
       <SortableList items={cols} getKey={columnValue} noun="Column" label="Columns in order" className="gap-2" onReorder={(next) => setCols(next)}
-        itemClassName="grid grid-cols-[auto_minmax(0,1fr)_auto] items-end gap-2 rounded-md border border-line bg-card p-3"
+        itemClassName="grid grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-x-2 gap-y-4 rounded-md border border-line bg-card p-3"
         renderItem={(c, { index: i, handle }) => {
           const id = `result-col-${i}`;
           return (
             <>
-              <span className="flex h-8 items-center">{handle}</span>
+              {/* row 1: the grip, the heading with where it comes from, remove; the grip and remove sit on the input's line */}
+              <span className="mt-6 flex h-8 items-center">{handle}</span>
               <Field id={id} label={`Column ${i + 1} heading`} required note={missing.has(columnValue(c)) ? `${sideOf(c)}: field not in the source` : sideOf(c)}
                 error={c.label.trim() ? null : "Give the column a heading."}>
                 <Input id={id} value={c.label} maxLength={RESULT_LABEL_MAX} onChange={(e) => setLabel(i, e.target.value)} />
               </Field>
-              {/* customer data (an account, a name) is masked in report files unless an official report shows it (DEC-060) */}
-              {c.kind !== "recon" && <span className="flex h-8 items-center"><Checkbox checked={!!c.customer} label="Customer data" onToggle={() => setCols((cs) => cs.map((x, j) => (j === i && x.kind !== "recon" ? { ...x, customer: !x.customer } : x)))} /></span>}
-              <Button type="button" size="icon" variant="remove" aria-label={`Remove ${c.label || `column ${i + 1}`}`} onClick={() => setCols(cols.filter((_, j) => j !== i))}><Icon icon={RemoveIcon} /></Button>
-              <div className="col-span-full md:pl-8">
+              <Button type="button" size="icon" variant="remove" className="mt-6" aria-label={`Remove ${c.label || `column ${i + 1}`}`} onClick={() => setCols(cols.filter((_, j) => j !== i))}><Icon icon={RemoveIcon} /></Button>
+              {/* row 2, under the heading: the format, then whether it is customer data */}
+              <div className="col-start-2 grid gap-4">
                 <ColumnFormatFields id={`${id}-fmt`} value={c.format ?? { kind: "auto" }} number={numberFor(c)} onChange={(f) => setFormat(i, f)} />
+                {/* customer data (an account, a name) is masked in report files unless an official report shows it (DEC-060) */}
+                {c.kind !== "recon" && (
+                  <SwitchRow label="Customer data" checked={!!c.customer}
+                    description="Such as an account number or a name. Reports show it masked (last 4 kept); only an official report approved as full shows it whole."
+                    onChange={(on) => setCols((cs) => cs.map((x, j) => (j === i && x.kind !== "recon" ? { ...x, customer: on } : x)))} />
+                )}
               </div>
             </>
           );
         }} />
-      {!cols.length && <p className="text-body-sm text-fg-2">No columns: saving shows the default columns.</p>}
+      {!cols.length && <Notice>No columns. Add a field below, or save to show the default columns.</Notice>}
 
       {/* the button sits on the field's line (owner 24 Nov: the note under the field pushed it below); the count under both */}
       <div className="grid gap-2">
@@ -119,7 +128,8 @@ export default function ResultColumnsEditor({ spaceId, configId, spec, value, on
             options={choiceOptions} value={choiceOptions.find((o) => o.value === pick) ?? null}
             onChange={(o) => { setPick(o?.value ?? ""); setAddError(null); }} />
         </Field>
-        <Button type="button" variant="create" className={addError ? "md:mb-6" : undefined} disabled={!pick} onClick={add}><Icon icon={AddIcon} />Add column</Button>
+        <BlockedButton type="button" variant="create" className={addError ? "md:mb-6" : undefined} wrapClassName={addError ? "md:mb-6" : undefined}
+          reason={cols.length >= RESULT_COLUMNS_MAX ? `At most ${RESULT_COLUMNS_MAX} columns: remove one first.` : pick ? null : "Pick a field to add first."} onClick={add}><Icon icon={AddIcon} />Add column</BlockedButton>
       </div>
       <p className="text-caption text-fg-3">{cols.length} of {RESULT_COLUMNS_MAX} columns</p>
       </div>
@@ -127,12 +137,19 @@ export default function ResultColumnsEditor({ spaceId, configId, spec, value, on
       {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
       <div className="flex flex-wrap items-center justify-end gap-2">
         {!value.isDefault && <Button type="button" variant="secondary" className="mr-auto" disabled={!!busy} aria-busy={busy === "default" || undefined}
-          onClick={() => void save([], "default")}>{busy === "default" && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Back to default</Button>}
+          onClick={() => setResetting(true)}>{busy === "default" && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Back to default columns</Button>}
         <Button type="button" variant="ghost" disabled={!!busy} onClick={onDone}>Cancel</Button>
-        <Button type="button" disabled={!!busy || blank || !dirty} aria-busy={busy === "save" || undefined} onClick={() => void save(cols, "save")}>
+        <BlockedButton type="button" disabled={!!busy} aria-busy={busy === "save" || undefined} onClick={() => void save(cols, "save")}
+          reason={blank ? "Give every column a heading first." : dirty ? null : "Nothing changed yet."}>
           {busy === "save" && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save columns
-        </Button>
+        </BlockedButton>
       </div>
+      {resetting && (
+        <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setResetting(false); }} auditFields={false} reasons={[]} destructive
+          title="Back to the default columns" description="The Operation result table goes back to the default columns, at once, for everyone."
+          impact={["The headings, order, formats and customer data marks set here are removed."]}
+          actionLabel="Use default columns" onConfirm={() => save([], "default")} />
+      )}
       {guard.leaving && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) guard.stay(); }} auditFields={false} reasons={[]} destructive title="Leave without saving" description="Your column changes aren't saved."
           onCloseAutoFocus={(e) => { e.preventDefault(); guard.restoreFocus(); }}

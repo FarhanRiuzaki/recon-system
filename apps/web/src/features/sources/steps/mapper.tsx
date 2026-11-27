@@ -93,7 +93,11 @@ export function SourceMapper({ open, name, spec: given, examples, preview, initi
               <span className="text-caption text-fg-3">{f.type}{attrOf(f.name) ? " · extra attribute" : ""}</span>
             </span>
             {examples[f.name] && <span className="truncate text-caption text-fg-3">{examples[f.name]}</span>}
-            <Checkbox checked={!!attrOf(f.name)} label="Keep as extra attribute" onToggle={() => edit(toggleAttr(spec, f.name, !attrOf(f.name)))} />
+            {/* the shared Checkbox draws the box only: its text is this label (as two-factor-form.tsx) */}
+            <span className="flex items-center gap-2">
+              <Checkbox id={`mapper-attr-${f.name}`} checked={!!attrOf(f.name)} label={`Keep ${f.name} as extra attribute`} onToggle={() => edit(toggleAttr(spec, f.name, !attrOf(f.name)))} />
+              <label htmlFor={`mapper-attr-${f.name}`} className="cursor-pointer text-caption text-fg-2">Keep as extra attribute</label>
+            </span>
           </li>
         ))}
       </ul>
@@ -197,9 +201,24 @@ export function SourceMapper({ open, name, spec: given, examples, preview, initi
             {FIELD_TYPES.map((x) => <option key={x} value={x}>{TYPE_LABEL[x]}</option>)}
           </Select>
         </Field>
-        <Checkbox checked={info.nullable} label="Can be empty" onToggle={() => edit(setColumn(spec, col, { nullable: !info.nullable }))} />
-        <Checkbox checked={!!info.stored} label="Keep as extra attribute" onToggle={() => { setStoredTyped(null); edit(toggleAttr(spec, col, !info.stored)); }} />
-        {info.stored && <Checkbox checked={info.customer} label="Customer data (reports mask it)" onToggle={() => edit(setCustomer(spec, col, !info.customer))} />}
+        {/* the shared Checkbox draws the box only: each one's text is its label (as two-factor-form.tsx) */}
+        <span className="flex items-center gap-2">
+          <Checkbox id="mapper-col-empty" checked={info.nullable} label="Can be empty" onToggle={() => edit(setColumn(spec, col, { nullable: !info.nullable }))} />
+          <label htmlFor="mapper-col-empty" className="cursor-pointer text-body-sm text-fg">Can be empty</label>
+        </span>
+        <span className="flex items-center gap-2">
+          <Checkbox id="mapper-col-attr" checked={!!info.stored} label="Keep as extra attribute" onToggle={() => { setStoredTyped(null); edit(toggleAttr(spec, col, !info.stored)); }} />
+          <label htmlFor="mapper-col-attr" className="cursor-pointer text-body-sm text-fg">Keep as extra attribute</label>
+        </span>
+        {info.stored && (
+          <div className="grid gap-0.5">
+            <span className="flex items-center gap-2">
+              <Checkbox id="mapper-col-customer" checked={info.customer} label="Customer data" onToggle={() => edit(setCustomer(spec, col, !info.customer))} />
+              <label htmlFor="mapper-col-customer" className="cursor-pointer text-body-sm text-fg">Customer data</label>
+            </span>
+            <span className="pl-7 text-caption text-fg-3">Such as an account number or a name. Reports show it masked; only an official report approved as full shows it whole.</span>
+          </div>
+        )}
         {info.stored && (
           <Field id="mapper-stored" label="Stored as" error={typed?.why}>
             <Input id="mapper-stored" aria-label="Stored as" className="font-mono" value={typed?.name ?? info.stored} onChange={(e) => {
