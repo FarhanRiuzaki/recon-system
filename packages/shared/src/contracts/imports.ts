@@ -66,7 +66,6 @@ export const ImportFeedSpec = z.strictObject({
   startDate: isoDate,
   /** MIS date D is due on D + 1 at `time`, plus `graceMinutes`. */
   due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720) }),
-  connectionId: z.uuid().optional(),
   /** One SELECT for one MIS date, with :julian_mis_date and/or :mis_date. */
   query: z.string().min(1).max(20_000).optional(),
   /** Any row = the source is loaded for that date. */
@@ -230,3 +229,37 @@ export const ImportDateDto = z.object({
   versions: z.array(ImportHistoryDto),
 });
 export type ImportDateDto = z.infer<typeof ImportDateDto>;
+
+// ---- The host connection (spec §4.1): one DWH connection every host feed reads through. The password is stored
+// encrypted and never answered; the rest is shown on the form.
+
+const connectionFields = {
+  engine: z.literal("mssql"),
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  database: z.string().trim().min(1).max(128),
+  user: z.string().trim().min(1).max(128),
+  tls: z.boolean(),
+  connectTimeoutSeconds: z.number().int().min(1).max(120),
+  statementTimeoutSeconds: z.number().int().min(1).max(3600),
+};
+/** PUT /api/imports/connections/host: the password is required the first time; left out, the stored one stays. */
+export const ImportConnectionBody = z.strictObject({ ...connectionFields, password: z.string().min(1).max(512).optional() });
+export type ImportConnectionBody = z.infer<typeof ImportConnectionBody>;
+/** POST /api/imports/connections/test: a connection as typed; no password = the stored host connection's. */
+export const ImportConnectionTestBody = ImportConnectionBody;
+export type ImportConnectionTestBody = z.infer<typeof ImportConnectionTestBody>;
+
+export const ImportConnectionDto = z.object({
+  id: z.string(),
+  scope: z.enum(["host", "feed"]),
+  ...connectionFields,
+  /** Host feeds reading through it. */
+  usedBy: z.number().int(),
+  updatedAt: z.string(),
+});
+export type ImportConnectionDto = z.infer<typeof ImportConnectionDto>;
+
+/** A connection test: `ok`, one fixed sentence, the driver's code (never its text), the server's version when it answered. */
+export const ImportConnectionTestDto = z.object({ ok: z.boolean(), message: z.string(), code: z.string().nullable(), version: z.string().nullable() });
+export type ImportConnectionTestDto = z.infer<typeof ImportConnectionTestDto>;

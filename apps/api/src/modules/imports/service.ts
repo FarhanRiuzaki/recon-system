@@ -8,6 +8,7 @@ import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
+import { hasHostConnection } from "./connections";
 import { blockers, feedChanges, renamesHistory } from "./rules";
 import { importFeeds } from "./schema";
 import { historyExists } from "./staging/history-read";
@@ -17,18 +18,18 @@ const NOW = sql`now()`;
 type Row = typeof importFeeds.$inferSelect;
 type TableState = ImportFeedDto["tableState"];
 
-const dto = (r: Row): ImportFeedDto => {
+const dto = (r: Row, hasHost: boolean): ImportFeedDto => {
   const spec = r.spec as ImportFeedSpec;
   return {
     id: r.id, name: r.name, kind: "db_host", spec, schedulerOn: r.schedulerOn, tableState: r.tableState as TableState,
-    missing: blockers(spec, r.tableState as TableState), updatedAt: r.updatedAt.toISOString(),
+    missing: blockers(spec, r.tableState as TableState, hasHost), updatedAt: r.updatedAt.toISOString(),
   };
 };
-const rowDto = (r: Row): ImportFeedRowDto => {
+const rowDto = (r: Row, hasHost: boolean): ImportFeedRowDto => {
   const spec = r.spec as ImportFeedSpec;
   return {
     id: r.id, name: r.name, historySource: spec.historySource, table: spec.table?.name ?? null, schedulerOn: r.schedulerOn,
-    runTimes: spec.schedule?.times ?? [], complete: blockers(spec, r.tableState as TableState).length === 0, updatedAt: r.updatedAt.toISOString(),
+    runTimes: spec.schedule?.times ?? [], complete: blockers(spec, r.tableState as TableState, hasHost).length === 0, updatedAt: r.updatedAt.toISOString(),
   };
 };
 const target = (id: string, name: string) => ({ type: "import_feed", id, label: name });
@@ -42,26 +43,28 @@ function duplicate(e: unknown): ApiError {
 }
 
 /** One page of feeds (GET /v1/imports/feeds), name A–Z unless `sort` says otherwise; `q` matches the name. */
-export function feedPage(q: ImportFeedListQuery): Promise<Page<ImportFeedRowDto>> {
+export async function feedPage(q: ImportFeedListQuery): Promise<Page<ImportFeedRowDto>> {
+  const hasHost = await hasHostConnection();
   const where = q.q?.trim() ? ilike(importFeeds.name, `%${likeEscape(q.q.trim())}%`) : undefined;
   return pageQuery({
     rows: db.select().from(importFeeds).where(where).$dynamic(),
     count: db.select(one).from(importFeeds).where(where).$dynamic(),
     orderBy: sortSql(q.sort, { name: sql`lower(${importFeeds.name})`, updatedAt: importFeeds.updatedAt }, "name", importFeeds.id),
     query: q,
-    map: rowDto,
+    map: (r) => rowDto(r, hasHost),
   });
 }
 
 /** One feed; null = no such feed. */
 export async function feedById(id: string): Promise<ImportFeedDto | null> {
   const [r] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
-  return r ? dto(r) : null;
+  return r ? dto(r, await hasHostConnection()) : null;
 }
 
 /** Every feed, by name (the monitor reads them all; feeds are few). */
 export async function allFeeds(on: Tx = db): Promise<ImportFeedDto[]> {
-  return (await on.select().from(importFeeds).orderBy(sql`lower(${importFeeds.name})`, importFeeds.id)).map(dto);
+  const hasHost = await hasHostConnection(on);
+  return (await on.select().from(importFeeds).orderBy(sql`lower(${importFeeds.name})`, importFeeds.id)).map((r) => dto(r, hasHost));
 }
 
 /** POST /v1/imports/feeds: a new feed, scheduler off. Name and history source are each unique. */
@@ -74,7 +77,7 @@ export async function createFeed(ctx: Ctx, b: ImportFeedBody): Promise<ImportFee
       throw isUniqueViolation(e) ? duplicate(e) : e;
     }
     await recordActivity(tx, ctx, { action: "import.feed_create", target: target(row.id, row.name), after: { name: b.name, spec: b.spec } });
-    return dto(row);
+    return dto(row, await hasHostConnection(tx));
   });
 }
 
@@ -95,7 +98,7 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
     const cur = await lockFeed(tx, id);
     const spec = cur.spec as ImportFeedSpec;
     const change = feedChanges({ name: cur.name, spec }, b);
-    if (!change) return dto(cur);
+    if (!change) return dto(cur, await hasHostConnection(tx));
     if (b.spec && renamesHistory(spec, b.spec) && await historyExists(spec.historySource)) {
       throw new ApiError("invalid_state", `History already has batches of ${spec.historySource}, so its history source and batch prefix stay as they are.`);
     }
@@ -106,7 +109,7 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
       throw isUniqueViolation(e) ? duplicate(e) : e;
     }
     await recordActivity(tx, ctx, { action: "import.feed_update", target: target(id, row.name), before: change.before, after: change.after });
-    return dto(row);
+    return dto(row, await hasHostConnection(tx));
   });
 }
 

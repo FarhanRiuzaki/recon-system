@@ -1,9 +1,10 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportFeedBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportFeedBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
+import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { checkPage, feedDate, historyPage, issues, monitor, runPage } from "./monitor";
 import { createFeed, deleteFeed, feedById, feedPage, updateFeed } from "./service";
 
@@ -23,6 +24,11 @@ export const importsController = () =>
     .get("/v1/imports/monitor", ({ query }) => monitor(query), { query: ImportMonitorQuery, guard: "import.view" })
     /** The Monitoring badge: how many issues are open. */
     .get("/v1/imports/issues", () => issues(), { guard: "import.view" })
+    /** The host connection every host feed reads the DWH through (never its password). */
+    .get("/v1/imports/connections/host", () => hostConnection(), { guard: "import.view" })
+    .put("/v1/imports/connections/host", async (c) => saveHostConnection(c.ctx, await body(c, ImportConnectionBody)), { guard: "import.manage" })
+    .post("/v1/imports/connections/host/test", ({ ctx }) => testConnection(ctx, null), { guard: "import.manage" })
+    .post("/v1/imports/connections/test", async (c) => testConnection(c.ctx, await body(c, ImportConnectionTestBody)), { guard: "import.manage" })
     /** One page of feeds, name A–Z unless `sort` says otherwise; `q` matches the name. */
     .get("/v1/imports/feeds", ({ query }) => feedPage(query), { query: ImportFeedListQuery, guard: "import.view" })
     .post("/v1/imports/feeds", async (c) => {

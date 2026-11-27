@@ -10,9 +10,9 @@ import {
  * What still keeps a feed's scheduler from going on, as sentences for the screen (spec §4–§6); empty = complete.
  * Monitoring needs none of it: a feed is watched from its history source alone.
  */
-export function blockers(spec: ImportFeedSpec, tableState: "missing" | "created" | "adopted"): string[] {
+export function blockers(spec: ImportFeedSpec, tableState: "missing" | "created" | "adopted", hasHost: boolean): string[] {
   const out: string[] = [];
-  if (!spec.connectionId) out.push("Set the host connection.");
+  if (!hasHost) out.push("Save the host connection (Feeds, Host connection).");
   if (!spec.query) out.push("Write the query.");
   if (!spec.readinessQuery) out.push("Write the readiness query.");
   if (!spec.table) out.push("Define the target table.");

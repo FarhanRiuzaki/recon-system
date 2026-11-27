@@ -263,6 +263,7 @@ const NON_LIST_GETS: Record<string, string> = {
   "GET /v1/spaces/:spaceId/sources/:sourceId/connection/columns": "the columns of one table of a source database: bounded by the engine's column limit",
   "GET /v1/imports/monitor": "every import feed (few) by MONITOR_DAYS (14) MIS dates, fixed",
   "GET /v1/imports/issues": "one count for the Monitoring badge",
+  "GET /v1/imports/connections/host": "the one host connection (at most one row, a partial unique index)",
 };
 const ONE_RECORD = /\/:\w+$/;
 /** A list's filter counts (FacetsDto: per filter, per value; bounded by the filter's values), beside the list it counts. */
@@ -277,6 +278,8 @@ const IN_HANDLER_GATES: Record<string, string> = {
 };
 /** Non-GET routes that change no record of the activity log's kind (an auth step, a viewer's own list preference), so they record no entry. */
 const NO_ACTIVITY: Record<string, string> = {
+  "POST /v1/imports/connections/test": "a connection tried as typed (SELECT 1), nothing stored; logged without the login or password, rate limited",
+  "POST /v1/imports/connections/host/test": "the stored host connection tried (SELECT 1), nothing changes; logged as above",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview": "a read sent as POST for its body (a date): the stored design on one date's first rows, nothing changes",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview-draft": "a read sent as POST for its body (an unsaved design): the design on one date's first rows, nothing changes",
   "POST /v1/spaces/:spaceId/recons/:configId/versions/:versionId/approvals/preview": "a read sent as POST for its body (typed field values): who would approve a change of the version, nothing changes",

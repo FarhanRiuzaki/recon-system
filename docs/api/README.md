@@ -386,6 +386,7 @@ only: the stored snapshots, JSON DTO, CSV column order, filters and formula-safe
 | `import.feed_create` | Import feed created | import_feed | – | `{ name, spec }` |
 | `import.feed_update` | Import feed updated | import_feed | changed fields only, of `name`, `spec` | the same fields, new values |
 | `import.feed_delete` | Import feed deleted | import_feed | `{ name, spec }` | – |
+| `import.connection_save` | Host connection saved | import_connection | `{ host, port, database, user, tls, … }` (null for the first; never the password) | the same fields, new values; `password` (masked) when it was replaced |
 <!-- actions:end -->
 
 ### Backend notes
@@ -620,6 +621,10 @@ endpoint adds to the guard's 401/403 and the 400 for an invalid body or query.
 | GET | `/api/imports/feeds/{id}/history` | `import.view` | [ImportHistoryListQuery](schemas/ImportHistoryListQuery.json) | [ImportHistoryPage](schemas/ImportHistoryPage.json) (the feed's import_file_history rows in staging, newest first) | `not_found`, `invalid_state` |
 | GET | `/api/imports/feeds/{id}/runs` | `import.view` | [ImportRunListQuery](schemas/ImportRunListQuery.json) | [ImportRunPage](schemas/ImportRunPage.json) (one row per execution of the feed's job, newest first) | `not_found` |
 | GET | `/api/imports/feeds/{id}/checks` | `import.view` | [ImportCheckListQuery](schemas/ImportCheckListQuery.json) | [ImportCheckPage](schemas/ImportCheckPage.json) (one row per look at a MIS date, NOT READY included, newest first) | `not_found` |
+| GET | `/api/imports/connections/host` | `import.view` | none | [ImportConnectionDto](schemas/ImportConnectionDto.json) (the one DWH connection every host feed reads through: engine, host, port, database, login, TLS, timeouts, `usedBy` host feeds; never the password) | `not_found` (none saved yet) |
+| PUT | `/api/imports/connections/host` | `import.manage` | [ImportConnectionBody](schemas/ImportConnectionBody.json) (the password the first time; left out later, the stored one stays; encrypted, never answered nor logged) | [ImportConnectionDto](schemas/ImportConnectionDto.json) | `bad_request` (no password for a first save) |
+| POST | `/api/imports/connections/host/test` | `import.manage` | none | [ImportConnectionTestDto](schemas/ImportConnectionTestDto.json) (connects and runs SELECT 1 within 8 s; a failure is `ok: false` with a fixed sentence and the driver's code; one log line: user, engine, host, port, result) | `invalid_state` (none saved), `rate_limited` (20 tests a minute per user, both test routes) |
+| POST | `/api/imports/connections/test` | `import.manage` | [ImportConnectionTestBody](schemas/ImportConnectionTestBody.json) (the settings as typed; no password = the stored one's) | [ImportConnectionTestDto](schemas/ImportConnectionTestDto.json) (as above; nothing stored) | `invalid_state` (no password and none saved), `rate_limited` |
 | GET | `/api/imports/feeds` | `import.view` | [ImportFeedListQuery](schemas/ImportFeedListQuery.json) | [ImportFeedPage](schemas/ImportFeedPage.json) (each feed: history source, target table, scheduler on, run times, `complete` = nothing keeps its scheduler from going on) | `bad_request` |
 | POST | `/api/imports/feeds` | `import.manage` | [ImportFeedBody](schemas/ImportFeedBody.json) (the spec may stop after `due` while the scheduler is off: Monitoring needs only the history source) | 201 [ImportFeedDto](schemas/ImportFeedDto.json) (scheduler off; `missing` = what keeps it from going on) | `duplicate` (a feed of that name, any case, or one on the same history source) |
 | GET | `/api/imports/feeds/{id}` | `import.view` | none | [ImportFeedDto](schemas/ImportFeedDto.json) | `not_found` |

@@ -4,7 +4,7 @@ import { blockers, feedChanges, renamesHistory, validateRow } from "../../rules"
 
 const watch: ImportFeedSpec = { kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:00", graceMinutes: 30 } };
 const full: ImportFeedSpec = {
-  ...watch, connectionId: "01900000-0000-7000-8000-000000000001", query: "the query",
+  ...watch, query: "the query",
   readinessQuery: "the readiness query",
   table: { name: "stg_kai_host", columns: [{ name: "x", type: "integer", required: true }], dedupe: [{ column: "x", normalize: false }] },
   mapping: [{ column: "x", expr: "row.x" }], schedule: { times: ["06:30"], maxMinutes: 30 },
@@ -12,19 +12,20 @@ const full: ImportFeedSpec = {
 
 describe("blockers: what keeps a feed's scheduler off", () => {
   it("a feed entered for Monitoring lists every missing part, in the order of the screen", () => {
-    expect(blockers(watch, "missing")).toEqual([
-      "Set the host connection.", "Write the query.", "Write the readiness query.", "Define the target table.", "Map the table's columns.", "Set the run times.",
+    expect(blockers(watch, "missing", false)).toEqual([
+      "Save the host connection (Feeds, Host connection).", "Write the query.", "Write the readiness query.", "Define the target table.", "Map the table's columns.", "Set the run times.",
     ]);
   });
 
   it("a complete spec still needs its table created or adopted", () => {
-    expect(blockers(full, "missing")).toEqual(["Create or adopt the target table."]);
-    expect(blockers(full, "created")).toEqual([]);
-    expect(blockers(full, "adopted")).toEqual([]);
+    expect(blockers(full, "missing", true)).toEqual(["Create or adopt the target table."]);
+    expect(blockers(full, "created", true)).toEqual([]);
+    expect(blockers(full, "adopted", true)).toEqual([]);
   });
 
   it("an empty mapping counts as missing", () => {
-    expect(blockers({ ...full, mapping: [] }, "created")).toEqual(["Map the table's columns."]);
+    expect(blockers({ ...full, mapping: [] }, "created", true)).toEqual(["Map the table's columns."]);
+    expect(blockers(full, "created", false)).toEqual(["Save the host connection (Feeds, Host connection)."]);
   });
 });
 

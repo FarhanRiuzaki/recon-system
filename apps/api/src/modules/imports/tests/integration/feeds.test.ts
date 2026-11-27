@@ -72,7 +72,7 @@ describe("feeds", () => {
   it("a feed entered for Monitoring only: scheduler off, table missing, and what it still lacks", async () => {
     const f = await make("KAI host");
     expect(f).toMatchObject({ name: "KAI host", kind: "db_host", spec: spec(), schedulerOn: false, tableState: "missing" });
-    expect(f.missing[0]).toBe("Set the host connection.");
+    expect(f.missing[0]).toBe("Save the host connection (Feeds, Host connection).");
     expect(await (await get(`/v1/imports/feeds/${f.id}`, sa)).json()).toEqual(f);
     expect(await acts()).toEqual([{ action: "import.feed_create", targetType: "import_feed", targetLabel: "KAI host", before: null, after: { name: "KAI host", spec: spec() } }]);
   });

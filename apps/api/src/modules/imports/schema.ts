@@ -29,6 +29,28 @@ export const importFeeds = pgTable("import_feeds", {
   check("import_feeds_table_state_check", sql`${t.tableState} in ('missing', 'created', 'adopted')`),
 ]);
 
+/**
+ * A connection a feed reads its source through (spec §4.1). `host`: the one DWH connection every host feed shares (at
+ * most one row, partial unique index). `feed` (later, biller files): one feed's own, never shared. `options` holds
+ * what the form shows (host, port, database, user, TLS, timeouts); `secret_enc` = encryptSecret(password), never answered.
+ */
+export const importConnections = pgTable("import_connections", {
+  id: uuid("id").primaryKey(),
+  scope: text("scope").notNull(),
+  feedId: uuid("feed_id").references(() => importFeeds.id, { onDelete: "cascade" }),
+  engine: text("engine").notNull(),
+  options: jsonb("options").notNull(),
+  secretEnc: text("secret_enc").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: uuid("updated_by"),
+}, (t) => [
+  uniqueIndex("import_connections_host_key").on(t.scope).where(sql`${t.scope} = 'host'`),
+  uniqueIndex("import_connections_feed_key").on(t.feedId),
+  check("import_connections_scope_check", sql`(${t.scope} = 'host' and ${t.feedId} is null) or (${t.scope} = 'feed' and ${t.feedId} is not null)`),
+  check("import_connections_engine_check", sql`${t.engine} in ('mssql')`),
+]);
+
 /** One execution of a feed's job, also when it found no date to do (so a missed run can be told from an idle one). */
 export const importRuns = pgTable("import_runs", {
   id: uuid("id").primaryKey(),

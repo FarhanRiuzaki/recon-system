@@ -575,6 +575,13 @@
       "when": 1795755675781,
       "tag": "0081_import_monitoring",
       "breakpoints": true
+    },
+    {
+      "idx": 82,
+      "version": "7",
+      "when": 1795759611267,
+      "tag": "0082_import_connections",
+      "breakpoints": true
     }
   ]
 }

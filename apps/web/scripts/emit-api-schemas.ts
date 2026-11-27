@@ -215,6 +215,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "import.feed_create": ["import_feed", "–", "`{ name, spec }`"],
   "import.feed_update": ["import_feed", "changed fields only, of `name`, `spec`", "the same fields, new values"],
   "import.feed_delete": ["import_feed", "`{ name, spec }`", "–"],
+  "import.connection_save": ["import_connection", "`{ host, port, database, user, tls, … }` (null for the first; never the password)", "the same fields, new values; `password` (masked) when it was replaced"],
 };
 
 export const README = path.join(path.dirname(SCHEMA_DIR), "README.md");
