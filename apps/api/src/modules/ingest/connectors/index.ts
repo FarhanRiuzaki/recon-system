@@ -27,7 +27,7 @@ import { mysqlDriver } from "./mysql";
 import { oracleDriver } from "./oracle";
 import { postgresDriver } from "./postgres";
 
-export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf } from "./dialect";
+export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf } from "./dialect";
 export { ConnectorError, type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES } from "./errors";
 
 /** The stored credential (sources.source_connections.secret_enc, decrypted). */

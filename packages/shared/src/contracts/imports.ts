@@ -263,3 +263,30 @@ export type ImportConnectionDto = z.infer<typeof ImportConnectionDto>;
 /** A connection test: `ok`, one fixed sentence, the driver's code (never its text), the server's version when it answered. */
 export const ImportConnectionTestDto = z.object({ ok: z.boolean(), message: z.string(), code: z.string().nullable(), version: z.string().nullable() });
 export type ImportConnectionTestDto = z.infer<typeof ImportConnectionTestDto>;
+
+// ---- Preview (spec §4.2 Source and Mapping tabs): one MIS date read from the DWH as a run would read it.
+
+/** POST /api/imports/feeds/{feedId}/preview: the saved feed on `date`. */
+export const ImportPreviewBody = z.strictObject({ date: isoDate });
+export type ImportPreviewBody = z.infer<typeof ImportPreviewBody>;
+/** POST /api/imports/feeds/preview: a feed's spec as edited (not saved) on `date`. */
+export const ImportPreviewSpecBody = z.strictObject({ date: isoDate, spec: ImportFeedSpec });
+export type ImportPreviewSpecBody = z.infer<typeof ImportPreviewSpecBody>;
+
+export const ImportPreviewDto = z.object({
+  /** false: the readiness query found no row (the DWH hasn't loaded that date): nothing else was read. */
+  ready: z.boolean(),
+  columns: z.array(z.string()),
+  /** The first PREVIEW_ROWS rows as the query gives them (text). */
+  rows: z.array(z.record(z.string(), z.string().nullable())),
+  /** Rows the query gave (counted up to PREVIEW_COUNT_CAP: `capped`). */
+  total: z.number().int(),
+  capped: z.boolean(),
+  /** The content hash a run would record for this date (over every row; null when capped). */
+  hash: z.string().nullable(),
+  /** The first PREVIEW_ROWS rows mapped, with each one's problems (none without a mapping and table). */
+  mapped: z.array(z.object({ values: z.record(z.string(), z.string().nullable()).nullable(), errors: z.array(z.string()) })),
+  /** Rows the code rules keep out, grouped by reason, over every row read. */
+  unmapped: z.array(z.object({ reason: z.string(), rows: z.number().int() })),
+});
+export type ImportPreviewDto = z.infer<typeof ImportPreviewDto>;

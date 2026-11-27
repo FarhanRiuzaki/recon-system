@@ -4,7 +4,7 @@
 // read model the sources screens show (sourceStates); the sources' deliveries on time or late (deliveryCounts, the dashboard); and the seams later plans fill (ingestHooks).
 export { celCompiler, compileDerive, type Compiled, type ExtraFunction, runCompiled, runDerive } from "./cel";
 export {
-  CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, type Column, type Connector, ConnectorError, type ConnectorErrorKind, connectorFor, DEFAULT_DATABASE, type From, lookbackOf,
+  CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkSelect, type Column, type Connector, ConnectorError, type ConnectorErrorKind, connectorFor, DEFAULT_DATABASE, type From, lookbackOf,
   HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, type Row, type Secret, within,
 } from "./connectors";
 export { ingestController } from "./controller";

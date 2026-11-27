@@ -278,6 +278,8 @@ const IN_HANDLER_GATES: Record<string, string> = {
 };
 /** Non-GET routes that change no record of the activity log's kind (an auth step, a viewer's own list preference), so they record no entry. */
 const NO_ACTIVITY: Record<string, string> = {
+  "POST /v1/imports/feeds/preview": "a read sent as POST for its body (a spec as edited and a date): one MIS date read from the DWH, nothing written",
+  "POST /v1/imports/feeds/:id/preview": "a read sent as POST for its body (a date): the saved feed's MIS date read from the DWH, nothing written",
   "POST /v1/imports/connections/test": "a connection tried as typed (SELECT 1), nothing stored; logged without the login or password, rate limited",
   "POST /v1/imports/connections/host/test": "the stored host connection tried (SELECT 1), nothing changes; logged as above",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview": "a read sent as POST for its body (a date): the stored design on one date's first rows, nothing changes",

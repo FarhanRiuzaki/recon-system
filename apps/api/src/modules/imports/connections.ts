@@ -72,12 +72,18 @@ export async function saveHostConnection(ctx: Ctx, b: ImportConnectionBody): Pro
   });
 }
 
-/** The connector of saved or typed settings (closed by `within`). */
-export function connectorOf(o: ConnectionOptions, password: string): Connector {
-  return connectorFor(o.engine, { host: o.host, port: o.port, database: o.database, user: o.user, password }, {
+/**
+ * How a connector is made from saved or typed settings; tests swap `connect` for one over their own source database
+ * (as ingestHooks.connect), never a real DWH.
+ */
+export const importsHooks = {
+  connect: (o: ConnectionOptions, password: string): Connector => connectorFor(o.engine, { host: o.host, port: o.port, database: o.database, user: o.user, password }, {
     tls: o.tls, connectTimeoutSeconds: o.connectTimeoutSeconds, statementTimeoutMs: o.statementTimeoutSeconds * 1000,
-  });
-}
+  }),
+};
+
+/** The connector of saved or typed settings (closed by `within`). */
+export const connectorOf = (o: ConnectionOptions, password: string): Connector => importsHooks.connect(o, password);
 
 /** The saved host connection's settings and password, for a run or a preview; 409 when none is saved. */
 export async function hostCredential(on: Tx = db): Promise<{ options: ConnectionOptions; password: string }> {

@@ -1,12 +1,14 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportFeedBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { checkPage, feedDate, historyPage, issues, monitor, runPage } from "./monitor";
+import { preview } from "./preview";
 import { createFeed, deleteFeed, feedById, feedPage, updateFeed } from "./service";
+import { checkSpec } from "./spec-check";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 /** A path date (YYYY-MM-DD, a real day), else 404 like a path id that is not a UUID. */
@@ -32,7 +34,9 @@ export const importsController = () =>
     /** One page of feeds, name A–Z unless `sort` says otherwise; `q` matches the name. */
     .get("/v1/imports/feeds", ({ query }) => feedPage(query), { query: ImportFeedListQuery, guard: "import.view" })
     .post("/v1/imports/feeds", async (c) => {
-      const f = await createFeed(c.ctx, await body(c, ImportFeedBody));
+      const b = await body(c, ImportFeedBody);
+      checkSpec(b.spec);
+      const f = await createFeed(c.ctx, b);
       c.set.status = 201;
       return f;
     }, { guard: "import.manage" })
@@ -41,12 +45,26 @@ export const importsController = () =>
       if (!f) throw notFound("import feed");
       return f;
     }, { guard: "import.view" })
+    /** A spec as edited (not saved) read on one MIS date, nothing written. */
+    .post("/v1/imports/feeds/preview", async (c) => {
+      const b = await body(c, ImportPreviewSpecBody);
+      checkSpec(b.spec);
+      return preview(c.ctx, b.spec, b.date);
+    }, { guard: "import.view" })
+    /** The saved feed read on one MIS date, nothing written. */
+    .post("/v1/imports/feeds/:id/preview", async (c) => {
+      const b = await body(c, ImportPreviewBody);
+      const f = await feedById(idParam(c.params.id, "import feed"));
+      if (!f) throw notFound("import feed");
+      return preview(c.ctx, f.spec, b.date);
+    }, { guard: "import.view" })
     .get("/v1/imports/feeds/:id/dates/:date", ({ params }) => feedDate(idParam(params.id, "import feed"), dateParam(params.date)), { guard: "import.view" })
     .get("/v1/imports/feeds/:id/history", ({ params, query }) => historyPage(idParam(params.id, "import feed"), query), { query: ImportHistoryListQuery, guard: "import.view" })
     .get("/v1/imports/feeds/:id/runs", ({ params, query }) => runPage(idParam(params.id, "import feed"), query), { query: ImportRunListQuery, guard: "import.view" })
     .get("/v1/imports/feeds/:id/checks", ({ params, query }) => checkPage(idParam(params.id, "import feed"), query), { query: ImportCheckListQuery, guard: "import.view" })
     .patch("/v1/imports/feeds/:id", async (c) => {
       const b = await body(c, ImportFeedPatchBody);
+      if (b.spec) checkSpec(b.spec);
       return updateFeed(c.ctx, idParam(c.params.id, "import feed"), b);
     }, { guard: "import.manage" })
     .delete("/v1/imports/feeds/:id", async ({ ctx, params }) => {

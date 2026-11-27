@@ -2,5 +2,6 @@
 export { importsController } from "./controller";
 export { importChecks, importFeeds, importHeartbeat, importRuns } from "./schema";
 export { purgeImports } from "./purge";
+export { importsHooks } from "./connections";
 export { closeStaging } from "./staging/pool";
 export { importsHandlers } from "./worker";

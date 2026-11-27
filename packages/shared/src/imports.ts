@@ -20,6 +20,8 @@ export const SYSTEM_COLUMNS = ["file_history_id", "uuid", "created_at", "updated
 
 /** Rows a preview shows. */
 export const PREVIEW_ROWS = 50;
+/** Rows a preview reads at most (it counts and hashes them all below this). */
+export const PREVIEW_COUNT_CAP = 100_000;
 /** Dates the monitor shows, the newest last. */
 export const MONITOR_DAYS = 14;
 /** A scheduled run that hasn't started this many minutes after its time is missed. */
@@ -81,4 +83,19 @@ export const HOST_BILLER_MAPPING: readonly { column: string; expr: string }[] = 
   { column: "fee", expr: "" },
   { column: "merchant_id", expr: "" },
   { column: "source_type", expr: "code.source_type" },
+];
+
+type TemplateColumn = { name: string; type: ColumnType; required: boolean; precision?: number; scale?: number; length?: number; allowed?: string[] };
+const v = (name: string, required = true): TemplateColumn => ({ name, type: "varchar", required });
+/** import-host's stg_kai_host layout (sql/create_stg_kai_host.sql), shared by every host-biller table; Garuda adds tlbf05/07/10. */
+export const HOST_BILLER_COLUMNS: readonly TemplateColumn[] = [
+  v("transaction_code"), { name: "date", type: "date", required: true }, v("card_number"), { name: "amount", type: "numeric", precision: 18, scale: 2, required: true },
+  v("sender_account_number"), v("ref_id"), v("branch"), v("ref_number"), v("terminal_id"), { name: "time", type: "time", required: true }, v("remark", false),
+  v("channel_id"), v("status"), v("transaction_type"), v("rc"), { name: "drcr", type: "char", length: 1, required: true, allowed: ["D", "C"] }, v("jurnal_seq"),
+  { name: "business_date", type: "date", required: true }, { name: "fee", type: "numeric", precision: 18, scale: 2, required: false }, v("merchant_id", false),
+  { name: "source_type", type: "varchar", required: true, allowed: ["HOST", "DWH"] },
+];
+/** The dedupe key of every host-biller table, also its unique index ux_<table>_dedupe: date, upper(btrim(ref_id)), amount, ref_number. */
+export const HOST_BILLER_DEDUPE: readonly { column: string; normalize: boolean }[] = [
+  { column: "date", normalize: false }, { column: "ref_id", normalize: true }, { column: "amount", normalize: false }, { column: "ref_number", normalize: false },
 ];
