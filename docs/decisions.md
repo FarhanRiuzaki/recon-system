@@ -949,6 +949,9 @@ Reference implementation: `/root/apps/import-engine/import-host` (Python, cron),
 - Monitoring comes first and watches import-host's feeds from `import_file_history` while the cron still runs. It
   shows late, missing and failed dates and each scheduler's health from a run log (`import_runs`: missed, stuck, lock
   left, connection failing, off; worker down as a banner). Alerts: the badge and on-screen notices; no email.
+- One staging database for every feed: host, biller and other file feeds, new billers included, write their stg_*
+  tables and `import_file_history` only in `recon_engine_import` (`STAGING_DATABASE_URL`); a feed picks no target
+  database, only its source connection differs per biller.
 - No maker-checker on feeds. Rollback of data is wanted later, not now.
 - Switch: every feed's scheduler starts off; import-host's cron keeps running. The owner turns the schedulers on and
   disables the cron line when they choose. No formal parallel run.

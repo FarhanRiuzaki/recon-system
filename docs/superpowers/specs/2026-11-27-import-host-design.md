@@ -33,6 +33,9 @@ reader and an FTP readiness check); rolling data back; maker-checker.
 8. **Alerts:** a badge on Monitoring and alerts on screen are enough; no email.
 9. **Monitoring first:** it is built before the engine and watches import-host's feeds from `import_file_history`
    while the Python cron still runs.
+10. **One staging database for every feed** (owner, 27 Nov): host, biller and other file feeds, new billers included,
+   write their `stg_*` tables (and `import_file_history`) in `recon_engine_import` only (`STAGING_DATABASE_URL`,
+   `STAGING_SCHEMA`). A feed has no target database of its own; only its source connection differs per biller.
 
 ## 3. Where things live
 
