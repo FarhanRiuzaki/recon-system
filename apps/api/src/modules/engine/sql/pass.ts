@@ -40,6 +40,8 @@ export type SideRef = {
   key: "a" | "b"; sourceSpaceId: string; sourceId: string; fields: ReadonlyMap<string, RecordField>; negate: boolean;
   /** A db_snapshot source: its records count from their snapshot's activation, not their seq, so intake keeps no mark. */
   snapshot: boolean;
+  /** Its rows can change (`mutable`), and may be deleted at the source (`deleted_when`): what the person-made matches' checks read. */
+  mutable?: boolean; voids?: boolean;
 };
 /** Where a step works: the config's space, the run, live items (simRunId null) or a simulation's, the date window. */
 export type StepCtx = {

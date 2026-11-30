@@ -150,13 +150,37 @@ must not change a transaction's identity, or the sources reading the stg table (
   it; a run of an IMPORTED date updates only the rows that changed. A business date **signed off** in any recon reading
   the feed's table can't be run from the feed (as recon and source rollbacks already refuse it). Recon: automatic
   matches whose record was replaced are reversed and paired again at the recon's next run (REC-FUT-15, live since
-  22 Nov); a **manual** match whose record changed is kept and flagged **Changed after match**.
+  22 Nov); a **manual** match: deleted record → reversed; changed → kept, counted in the run log (owner, 30 Nov; no
+  flag on the Operation result).
 - **Built, 30 Nov (Sources and recon side):** a mutable source's version may name a `deleted_when` column (stg:
   `deleted_at`). A row read with a value there adds no record: its raw row is stored as the tombstone that voids the
   key's current record (`superseded_by` = the tombstone's id); a deleted row whose key has no record stores nothing; read
   again without the value, the row counts again as a new version. Pulls and files count the rows that voided a record
   (`source_pulls.deleted`, `source_files.rows_deleted`, migration 0092); a pull rollback makes them count again. At its
   next run the recon reverses automatic and suggested matches holding a voided record and closes its items with
-  "Source row deleted" (no record of its key counts) or "Source row replaced". No flag is shown (owner, 30 Nov): a
-  match made by hand or forced stays as it is, and a match the recon makes again from changed data reads like any
-  other.
+  "Source row deleted" (no record of its key counts) or "Source row replaced". No flag is shown on the Operation
+  result (owner, 30 Nov). **Manual match: deleted record → reversed; changed → kept, counted in the run log** (owner, 30 Nov): a match made by
+  hand or forced (kind manual, a FORCE_MATCHED one included) holding a record deleted at the source is reversed at the
+  next run of its date (`reverse_reason` source_deleted), only for a source with `deleted_when`; the deleted member
+  closes "Source row deleted", every other member is unmatch again with its reason (one outside the step's window that
+  never broke: "No counterpart" of the run), so the next runs pair them again. Its members are locked first and the
+  decision is read on a fresh snapshot. It is kept, and said with why on every run (`counters.byHand.keptDeleted`),
+  while a member is on a signed-off day, a member is no longer matched (`not_whole`), a pending approval request names
+  one, a posting of one is being sent (queued, sending, or in an open posting group) or was sent or its outcome is
+  unknown (posted, failed, timeout; the approved force match that made the group counts only when its own posting
+  posted or timed out: a failed one booked nothing). Notifications never hold it. An approved force match keeps its
+  request as decided, as after an approved undo. One whose record changed and still counts stays as it is; the run
+  counts it once in `counters.byHand.changed`: per source and business date, records.seq past where the last live run
+  reading that date stopped (`counters.handSeq`, the latest 62 dates, not answered). The run page lists each with a
+  member to open. Only the run's dates are read.
+- **Signed-off dates are final (owner, 30 Nov):** no rerun request is planned. Going forward the recon's intake leaves a
+  replaced or deleted record of a signed-off day as it is (its automatic match and its unmatch item); a run counts those
+  items once over its dates in `counters.signedOffKept`. At the source, a watermark pull or a file never adds, replaces
+  or voids a record of a business date a recon of any space reading the source signed off (REC-FUT-16): per natural key
+  the batch's last line decides; a held row is quarantined on that date, "Business date … is signed off in a recon, so
+  it is final: this row was not stored.", and counted as quarantined once (a look back reading it again stores and counts
+  nothing; an unchanged row read again is never held). The signed-off dates are read once per transaction (a file
+  once, a pull once per page), `recon_source_closed_days` (drizzle/0096; it also rebuilds `recon_source_day_closed`
+  to read every space under a schema owner without BYPASSRLS). Signing a day off takes the recon's run lock and its
+  sources' ingest locks (without waiting: busy is a 409 saying why), and a snapshot checks the date again in the
+  transaction that would make it active.

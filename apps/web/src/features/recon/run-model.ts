@@ -495,3 +495,38 @@ export function reasonCount(p: { a: Record<string, number>; b: Record<string, nu
   if (!a && !b) return null;
   return a === b ? `${formatNumber(a)} ${a === 1 ? "pair" : "pairs"}` : `${formatNumber(a)} ${labels[0]} · ${formatNumber(b)} ${labels[1]}`;
 }
+
+/** Why a match made by hand or forced holding a record deleted at the source was kept, as the run log says it. */
+export const KEPT_REASON_TEXT: Record<string, string> = {
+  signed_off: "its business date is signed off",
+  not_whole: "one of its items is no longer matched",
+  pending_request: "a request on it waits for a decision",
+  action_in_flight: "a posting of it is being sent",
+  posting_sent: "a posting of it was sent, or its outcome is unknown",
+};
+type Listed = { groupId: string; businessDate: string; itemId: string; ref: string | null };
+/** One part of the run log's word on matches made by hand or forced: its sentence, the matches it lists, how many more. */
+export type ByHandPart = { text: string; groups: (Listed & { why?: string })[]; more: number };
+const many = (n: number, one: string, other: string) => (n === 1 ? one : `${formatNumber(n)} ${other}`);
+
+/**
+ * What a run did with matches made by hand or forced (owner, 30 Nov), each part with the matches it lists (an item to
+ * open each): undone because a record they held was deleted at the source; kept although they hold one (with why);
+ * kept although a record they hold changed at the source since the last run. And the items of signed-off days left as
+ * they are although their record changed or was deleted. Empty when none of it happened.
+ */
+export function byHandParts(c: Pick<ReconRunDto["counters"], "byHand" | "signedOffKept">): { reversed: ByHandPart | null; kept: ByHandPart | null; changed: ByHandPart | null; signedOff: string | null } {
+  const h = c.byHand;
+  const part = (n: number, text: string, groups: ByHandPart["groups"]): ByHandPart | null => (n ? { text, groups, more: Math.max(0, n - groups.length) } : null);
+  return {
+    reversed: h ? part(h.reversed, `${many(h.reversed, "1 match made by hand or forced was", "matches made by hand or forced were")} undone: a record ${h.reversed === 1 ? "it" : "each"} held was deleted at the source. ${h.reversed === 1 ? "Its" : "Their"} other items are unmatch again; the next runs pair them again.`, h.reversedGroups) : null,
+    kept: h ? part(h.keptDeleted, h.keptDeleted === 1
+      ? "1 match made by hand or forced holds a record deleted at the source but stays for now, for the reason shown. A later run undoes it once that reason is gone, unless its day is signed off."
+      : `${formatNumber(h.keptDeleted)} matches made by hand or forced hold a record deleted at the source but stay for now, each for the reason shown. A later run undoes each once its reason is gone, unless its day is signed off.`,
+      h.keptDeletedGroups.map((g) => ({ ...g, why: KEPT_REASON_TEXT[g.reason] ?? g.reason }))) : null,
+    changed: h ? part(h.changed, h.changed === 1
+      ? "1 match made by hand or forced holds a record changed at the source since the last run. It stays as it is: check it, and undo the match if it no longer holds."
+      : `${formatNumber(h.changed)} matches made by hand or forced hold a record changed at the source since the last run. They stay as they are: check them, and undo a match that no longer holds.`, h.groups) : null,
+    signedOff: c.signedOffKept ? `${many(c.signedOffKept, "1 item of a signed-off day holds", "items of signed-off days hold")} a record changed or deleted at the source and ${c.signedOffKept === 1 ? "stays" : "stay"} as signed off.` : null,
+  };
+}

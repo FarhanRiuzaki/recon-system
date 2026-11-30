@@ -3,6 +3,10 @@ import { beforeEach, describe, expect, it } from "bun:test";
 import type { SignoffRowDto } from "@starterkit/shared/contracts/recon";
 import type { SpaceRole } from "@starterkit/shared/spaces";
 import { eq } from "drizzle-orm";
+import { holdTx } from "../../../../../test/helpers/db";
+import type { Tx } from "../../../../kernel/db";
+import { configLock, sourceLock } from "../../../../kernel/locks";
+import { reconConfigVersions, reconSourceUses } from "../../../recon";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { db } from "../../../../kernel/db";
 import { ensureMonthPartitions } from "../../../../kernel/partitions";
@@ -84,6 +88,20 @@ describe("day sign-off: prepared by one lead, signed by another; a signed day is
     const frozen = await call("POST", path(I.a1, "/close"), { token: t.op, body: { resolution: "NO_ACTION", note: "x" } });
     expect([frozen.status, await code(frozen)]).toEqual([409, "day_closed"]);
     expect(await code(await call("POST", path(I.a1, "/request"), { token: t.op, body: { kind: "write_off", note: "x" } }))).toBe("day_closed");
+  });
+
+  it("signing waits for nothing: while a run of the recon or an ingest step of its source works, it is refused with why", async () => {
+    const [src] = await db.select({ id: reconConfigVersions.spec }).from(reconConfigVersions).where(eq(reconConfigVersions.configId, cfg));
+    const sourceId = (src!.id as { sides: { source_id: string }[] }).sides[0]!.source_id;
+    await db.insert(reconSourceUses).values({ spaceId: A, configId: cfg, sourceSpaceId: A, sourceId, field: "ext_ref", configName: "R" });
+    expect((await so("prepare", t.rev)).status).toBe(200);
+    for (const lock of [(tx: Tx) => sourceLock(tx, sourceId), (tx: Tx) => configLock(tx, cfg)]) {
+      const h = await holdTx(lock);
+      const busy = await so("sign", t.op2);
+      expect([busy.status, await code(busy)]).toEqual([409, "invalid_state"]);
+      await h.rollback();
+    }
+    expect(await json(so("sign", t.op2))).toEqual({ date: D, stage: "signed" });
   });
 
   it("whoever resolved a break of the day can't sign it; a pending request blocks both steps", async () => {

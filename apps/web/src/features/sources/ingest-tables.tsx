@@ -155,7 +155,7 @@ export function RecordsTable({ spaceId, id }: { spaceId: string; id: string }) {
 
 /** Why "Pull <date> again" is off for a snapshot row, or null (Figma 27:7215, state d: a closed day needs a rerun request). */
 export function pullAgainReason(row: SourceSnapshotDto, blocked: string | null): string | null {
-  if (row.closed) return `Day ${day(row.businessDate)} is closed. Re-running it needs a rerun request (later release).`;
+  if (row.closed) return `Day ${day(row.businessDate)} is signed off in a recon, so it is final.`;
   return blocked;
 }
 

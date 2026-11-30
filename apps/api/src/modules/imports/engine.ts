@@ -328,7 +328,7 @@ export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.n
   const outcomes: Outcome[] = [];
   for (const date of dates) if (!signed.has(date)) outcomes.push(await processDate(on, feed, date, o));
   const message = summary(outcomes, p.failed);
-  return { ok: true, outcomes, stillFailed: p.failed, message: signed.size ? `${message.slice(0, -1)}; ${[...signed].join(", ")} signed off in a recon, left for a rerun request there.` : message };
+  return { ok: true, outcomes, stillFailed: p.failed, message: signed.size ? `${message.slice(0, -1)}; ${[...signed].join(", ")} signed off in a recon, so final: left as they are.` : message };
 }
 
 /** Explicit dates (Run now, a range, a forced reimport). */

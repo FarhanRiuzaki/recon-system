@@ -11,7 +11,7 @@ const render = (r: SourceSnapshotDto, blocked: string | null) =>
 
 describe("Pull <date> again (Figma 27:7215, 31:7924, state d)", () => {
   it("a closed day is a BlockedButton with the rerun reason, whatever the role", () => {
-    const reason = "Day 2 Nov is closed. Re-running it needs a rerun request (later release).";
+    const reason = "Day 2 Nov is signed off in a recon, so it is final.";
     expect(pullAgainReason(row(true), null)).toBe(reason);
     expect(pullAgainReason(row(true), "Only a source admin of this space starts a pull.")).toBe(reason);
     const html = render(row(true), null);

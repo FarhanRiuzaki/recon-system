@@ -420,8 +420,27 @@ export const PassCounters = z.object({
   matched: z.number().int(), suggested: z.number().int(), broken: z.number().int(), brokenRefs: z.number().int().optional(),
   matchedItems: PerSide.optional(), suggestedItems: PerSide.optional(), brokenItems: PerSide.optional(),
 });
-/** A run's counters: items taken in and closed (record replaced) per side, per pass by number, items still open per side. */
-export const RunCounters = z.object({ intake: PerSide, replaced: PerSide, passes: z.record(z.string(), PassCounters), open: PerSide });
+const ByHandListed = z.object({ groupId: z.string(), businessDate: z.string(), itemId: z.string(), ref: z.string().nullable() });
+/**
+ * A run's matches made by hand or forced (owner, 30 Nov, spec 2026-11-30 §8), each list the first 50 with a member item
+ * to open and its reference: `reversed` = undone because a record they held was deleted at the source; `keptDeleted` =
+ * still holding such a record, kept with its `reason` (signed_off, not_whole, pending_request, action_in_flight, posting_sent; said
+ * on every run while they stand); `changed` = kept although a record they hold changed at the source since the previous
+ * live run read (`groups`).
+ */
+export const RunByHand = z.object({
+  reversed: z.number().int(), reversedGroups: z.array(ByHandListed),
+  keptDeleted: z.number().int(), keptDeletedGroups: z.array(ByHandListed.extend({ reason: z.enum(["signed_off", "not_whole", "pending_request", "action_in_flight", "posting_sent"]) })),
+  changed: z.number().int(), groups: z.array(ByHandListed),
+});
+/**
+ * A run's counters: items taken in and closed (record replaced or deleted) per side, per pass by number, items still
+ * open per side; `byHand` when the run undid, kept or found changed matches made by hand (absent otherwise);
+ * `signedOffKept` = items whose record was replaced or deleted on a signed-off day, left as they are (absent when none).
+ */
+export const RunCounters = z.object({
+  intake: PerSide, replaced: PerSide, passes: z.record(z.string(), PassCounters), open: PerSide, byHand: RunByHand.optional(), signedOffKept: z.number().int().optional(),
+});
 export type RunCounters = z.infer<typeof RunCounters>;
 /** How many pairs a simulation changes against the published version, per kind of change. */
 export const SimChangeCounts = z.object({ gained: z.number().int(), lost: z.number().int(), repaired: z.number().int(), kind: z.number().int() });

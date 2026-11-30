@@ -673,6 +673,13 @@
       "when": 1796048604122,
       "tag": "0095_import_feed_table_key",
       "breakpoints": true
+    },
+    {
+      "idx": 96,
+      "version": "7",
+      "when": 1796054764648,
+      "tag": "0096_source_closed_days",
+      "breakpoints": true
     }
   ]
 }

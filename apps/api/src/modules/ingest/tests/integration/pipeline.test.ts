@@ -20,6 +20,8 @@ import { db } from "../../../../kernel/db";
 import { refusalStats, resetRefusalStats, retryDefaults } from "../../../../kernel/db-retry";
 import { log } from "../../../../kernel/log";
 import { calendars, sourceConnections, sources, sourceVersions } from "../../../sources";
+import { reconConfigs, reconSourceUses } from "../../../recon";
+import { reconDays } from "../../../engine";
 import { spaces, withSpace } from "../../../spaces";
 import { type Connector, ConnectorError, connectorOver, type Driver, retryingConnect, type Row, type Secret } from "../../connectors";
 import { postgresDriver } from "../../connectors/postgres";
@@ -100,13 +102,14 @@ beforeAll(async () => {
   probe = await appRoleDb();
   ({ sql: src, secret } = await sourceDb());
   await src.unsafe(`
-    drop table if exists medallion, bifast, chg, nulls_wm, mut, mutd;
+    drop table if exists medallion, bifast, chg, nulls_wm, mut, mutd, mutday;
     create table medallion (business_date date not null, sid text not null, sre text, fail boolean not null default false);
     create table bifast (id bigint generated always as identity primary key, updated_at timestamptz not null, ext_ref text not null, account_ref text not null, amount numeric(18,2) not null, event_time timestamptz not null);
     create table chg (id bigint generated always as identity primary key, updated_at timestamptz not null, ref text not null, amt numeric(18,2), extra text);
     create table nulls_wm (id bigint generated always as identity primary key, updated_at timestamptz, ref text not null);
     create table mut (id bigint primary key, updated_at timestamptz not null, ref text not null, status text not null);
     create table mutd (id bigint primary key, updated_at timestamptz not null, ref text not null, status text not null, deleted_at timestamptz);
+    create table mutday (id bigint primary key, updated_at timestamptz not null, ref text not null, status text not null, deleted_at timestamptz, day date not null);
   `);
 });
 afterAll(async () => {
@@ -121,7 +124,7 @@ beforeEach(async () => {
   await mkdir(DIR, { recursive: true });
   await db.insert(spaces).values([{ id: A, code: "a", name: "A" }, { id: B, code: "b", name: "B" }]);
   await db.insert(calendars).values({ id: Bun.randomUUIDv7(), code: "id-default", name: "Default", weekend: [6, 7], holidays: [] });
-  await src.unsafe("truncate medallion, chg, nulls_wm, mut, mutd; truncate bifast restart identity");
+  await src.unsafe("truncate medallion, chg, nulls_wm, mut, mutd, mutday; truncate bifast restart identity");
 });
 
 // ------------------------------------------------------------------------------------------------ KSEI two days
@@ -891,6 +894,163 @@ describe("rows deleted at the source (spec deleted_when; stg tables soft-delete 
   });
 });
 
+// ------------------------------------------------------------------------------------------------ signed off at the source
+describe("a business date signed off in a recon reading the source is never pulled again (REC-FUT-16 at the source)", () => {
+  const D19 = "2026-11-19", D20 = "2026-11-20";
+  /** A recon of space B reading source `s` of space A that signed off `date` (a share: the definer reads every space). */
+  async function signOff(s: Src, date: string) {
+    const configId = Bun.randomUUIDv7();
+    await db.insert(reconConfigs).values({ id: configId, spaceId: B, code: `r-${configId.slice(-12)}`, name: "R" });
+    await db.insert(reconSourceUses).values({ spaceId: B, configId, sourceSpaceId: s.spaceId, sourceId: s.sourceId, field: "ext_ref", configName: "R" });
+    await db.insert(reconDays).values({ spaceId: B, configId, businessDate: date, status: "signed", signedAt: new Date() });
+  }
+  // the row's own date column (mutday.day), so a row can move between a signed-off and an open date
+  const wmSpec = (): SourceSpec => ({
+    fields: [
+      { name: "ref", type: "string", nullable: false, trim: true }, { name: "status", type: "string", nullable: false, trim: true },
+      { name: "day", type: "date", nullable: false, trim: true }, { name: "deleted_at", type: "datetime", nullable: true, trim: true },
+    ],
+    mapping: { business_date: { field: "day" }, ext_ref: { field: "ref" }, attrs: { status: { field: "status" } } },
+    derive: {}, key_fields: ["ref"], mutable: true, deleted_when: { field: "deleted_at" }, calendar: "id-default",
+    input: { kind: "db_watermark", table: "public.mutday", watermark: { column: "updated_at", id_columns: ["id"] }, lookback_seconds: 60, chunk: 10 },
+  });
+  const now = async (s: Src) => (await db.transaction((tx) => tx.select({ ref: records.extRef, d: records.businessDate, attrs: records.attrs }).from(records)
+    .where(and(eq(records.sourceId, s.sourceId), currentRecord(tx))))).map((r) => `${r.ref} ${r.d} ${(r.attrs as { status: string }).status}`).sort();
+  const held = async (s: Src) => (await quarantined(s)).map((q) => (q.reasons as Record<string, string>).business_date ?? Object.keys(q.reasons as object).join());
+
+  it("a watermark pull: a change, a deletion and a new row of the signed-off date are quarantined, its records untouched; an open date as before", async () => {
+    await src`insert into mutday values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null, '2026-11-19'), (2, '2026-11-19T01:00:00Z', 'R2', 'pending', null, '2026-11-19'),
+      (3, '2026-11-20T01:00:00Z', 'R3', 'pending', null, '2026-11-20')`;
+    const s = await source(A, wmSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await signOff(s, D19);
+    // R1 changed, R2 deleted, R4 new on the 19th (signed off); R3 changed on the 20th (open)
+    await src`update mutday set status = 'success', updated_at = '2026-11-20T02:00:00Z' where id = 1`;
+    await src`update mutday set deleted_at = '2026-11-20T02:00:10Z', updated_at = '2026-11-20T02:00:10Z' where id = 2`;
+    await src`insert into mutday values (4, '2026-11-20T02:00:20Z', 'R4', 'pending', null, '2026-11-19')`;
+    await src`update mutday set status = 'success', updated_at = '2026-11-20T02:00:30Z' where id = 3`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await now(s)).toEqual([`R1 ${D19} pending`, `R2 ${D19} pending`, `R3 ${D20} success`]);
+    const why = `Business date ${D19} is signed off in a recon, so it is final: this row was not stored.`;
+    expect(await held(s)).toEqual([why, why, why]);
+    expect((await db.select().from(sourcePulls).where(eq(sourcePulls.sourceId, s.sourceId)).orderBy(asc(sourcePulls.startedAt))).at(-1)).toMatchObject({ added: 1, deleted: 0, quarantined: 3 });
+    await expectCounters(s);
+  });
+
+  it("a change moving a row off a signed-off date is held too: it would replace a record of that date", async () => {
+    await src`insert into mutday values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null, '2026-11-19')`;
+    const s = await source(A, wmSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await signOff(s, D19);
+    await src`update mutday set status = 'success', updated_at = '2026-11-20T02:00:00Z', day = '2026-11-20' where id = 1`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await now(s)).toEqual([`R1 ${D19} pending`]);
+    expect(await held(s)).toHaveLength(1);
+  });
+
+  const lastPullOf = async (s: Src) => (await db.select().from(sourcePulls).where(eq(sourcePulls.sourceId, s.sourceId)).orderBy(asc(sourcePulls.startedAt), asc(sourcePulls.id))).at(-1)!;
+
+  it("a look back reading an unchanged row of a signed-off date stores and counts nothing; a held change read again is stored once, counted once", async () => {
+    await src`insert into mutday values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null, '2026-11-19'), (2, '2026-11-19T01:00:00Z', 'R2', 'pending', null, '2026-11-19')`;
+    const s = await source(A, wmSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await signOff(s, D19);
+    // the look back (60 s) reads R1 and R2 again, unchanged: dedup drops them, nothing held
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await held(s)).toEqual([]);
+    expect(await lastPullOf(s)).toMatchObject({ rows: 2, added: 0, quarantined: 0, leftOut: 0 });
+    // R2 changed: held once, on its date; the look back reads it again: stored once, counted once
+    await src`update mutday set status = 'success', updated_at = '2026-11-19T01:00:20Z' where id = 2`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await lastPullOf(s)).toMatchObject({ added: 0, quarantined: 1, leftOut: 0 });
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await lastPullOf(s)).toMatchObject({ added: 0, quarantined: 0, leftOut: 0 });
+    const q = await db.select({ d: quarantineRows.businessDate }).from(quarantineRows).where(eq(quarantineRows.sourceId, s.sourceId));
+    expect(q.map((x) => x.d)).toEqual([D19]);
+    expect(await expectCounters(s)).toEqual([`quarantined ${D19} 1`, `records ${D19} 2`]);
+  });
+
+  it("per key the batch's last line decides: held, nothing of the key applies; applied, an earlier held line is moot", async () => {
+    // R5 and R6 on the 20th (open); the 19th signed off
+    await src`insert into mutday values (5, '2026-11-20T01:00:00Z', 'R5', 'pending', null, '2026-11-20'), (6, '2026-11-20T01:00:00Z', 'R6', 'pending', null, '2026-11-20')`;
+    const s = await source(A, wmSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await signOff(s, D19);
+    // one page: R5 moved onto the 19th then back to the 20th (applies), R6 changed on the 20th then moved onto the 19th (held)
+    await src`insert into mutday values (51, '2026-11-20T02:00:00Z', 'R5', 'x', null, '2026-11-19'), (52, '2026-11-20T02:00:01Z', 'R5', 'final', null, '2026-11-20'),
+      (61, '2026-11-20T02:00:00Z', 'R6', 'y', null, '2026-11-20'), (62, '2026-11-20T02:00:01Z', 'R6', 'z', null, '2026-11-19')`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await now(s)).toEqual([`R5 ${D20} final`, `R6 ${D20} pending`]);
+    expect(await held(s)).toHaveLength(2); // both of R6's new lines (its unchanged one read again changes nothing); R5's moot line dropped
+    expect(await lastPullOf(s)).toMatchObject({ rows: 6, added: 1, quarantined: 2, leftOut: 0 });
+  });
+
+  it("a re-sent file with unchanged rows of a signed-off date holds nothing", async () => {
+    const s = await source(A, { ...wmSpec(), input: { kind: "file_inbox", path: DIR, pattern: "re*.csv", completion: { kind: "stable_seconds", seconds: 60 }, format: { kind: "delimited", delimiter: ",", quote: '"', header: true, encoding: "utf-8" } } });
+    const head = "ref,status,day,deleted_at\n";
+    await put("re1.csv", `${head}R1,pending,${D19},\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    await signOff(s, D19);
+    await put("re2.csv", `${head}R1,pending,${D19},\nR3,pending,${D20},\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await held(s)).toEqual([]);
+    expect((await filesOf(s)).at(-1)).toMatchObject({ rowsTotal: 2, rowsOk: 2, rowsNew: 1, rowsQuarantined: 0 });
+  });
+
+  it("the signed-off dates are read across spaces also under a schema owner that doesn't bypass row level security", async () => {
+    await src`insert into mutday values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null, '2026-11-19')`;
+    const s = await source(A, wmSpec());
+    await signOff(s, D19); // a recon of space B
+    const ROLLBACK = new Error("rollback");
+    let seen: unknown = null;
+    await db.transaction(async (tx) => {
+      // production: the owner of these functions is neither superuser nor BYPASSRLS
+      await tx.execute(sql`alter function recon_source_closed_days(uuid, uuid, date) owner to recon_app_probe`);
+      await tx.execute(sql`alter function recon_source_day_closed(uuid, uuid, date) owner to recon_app_probe`);
+      await tx.execute(sql`set local role recon_app_probe`);
+      await tx.execute(sql`select set_config('app.space_ids', ${A}, true)`);
+      seen = [[...await ingestHooks.closedDays(tx, scope(s), null)], await ingestHooks.dayClosed(tx, scope(s), D19), await ingestHooks.dayClosed(tx, scope(s), D20),
+        ((await tx.execute(sql`select current_setting('app.space_ids', true) as s`)) as unknown as { s: string }[])[0]!.s];
+      throw ROLLBACK;
+    }).catch((e: unknown) => { if (e !== ROLLBACK) throw e; });
+    // B's sign-off seen from A's scope, and A's scope put back
+    expect(seen).toEqual([[D19], true, false, A]);
+  });
+
+  it("a snapshot whose date is signed off while it loads is never made active", async () => {
+    const m = await source(A, medallionSpec());
+    await medallion(D, [1, 2, 3]);
+    expect(await snapshotSource(scope(m), D, probe)).toBe("active");
+    await src`delete from medallion`;
+    await medallion(D, [1, 2]);
+    let asked = 0;
+    ingestHooks.dayClosed = async () => ++asked > 1; // open when it starts, signed off when it would switch
+    expect(await snapshotSource(scope(m), D, probe)).toBe("day_closed");
+    const snaps = await db.select({ status: sourceSnapshots.status, error: sourceSnapshots.error }).from(sourceSnapshots).where(eq(sourceSnapshots.sourceId, m.sourceId)).orderBy(asc(sourceSnapshots.startedAt));
+    expect(snaps.map((x) => x.status)).toEqual(["active", "failed"]);
+    expect(snaps[1]!.error).toBe(`Business date ${D} was signed off in a recon while this snapshot loaded, so it is final: the active snapshot was kept.`);
+    expect(await current(m, D)).toBe(3);
+  });
+
+  it("a file: the same, a change, a deletion and a new row of the signed-off date quarantined, an open date as before", async () => {
+    const spec: SourceSpec = {
+      ...wmSpec(),
+      input: { kind: "file_inbox", path: DIR, pattern: "sig*.csv", completion: { kind: "stable_seconds", seconds: 60 }, format: { kind: "delimited", delimiter: ",", quote: '"', header: true, encoding: "utf-8" } },
+    };
+    const s = await source(A, spec);
+    const head = "ref,status,day,deleted_at\n";
+    await put("sig1.csv", `${head}R1,pending,${D19},\nR2,pending,${D19},\nR3,pending,${D20},\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    await signOff(s, D19);
+    await put("sig2.csv", `${head}R1,success,${D19},\nR2,pending,${D19},${D20}\nR4,pending,${D19},\nR3,success,${D20},\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await now(s)).toEqual([`R1 ${D19} pending`, `R2 ${D19} pending`, `R3 ${D20} success`]);
+    expect(await held(s)).toHaveLength(3);
+    expect((await filesOf(s)).map((f) => [f.rowsTotal, f.rowsOk, f.rowsNew, f.rowsQuarantined, f.rowsDeleted])).toEqual([[3, 3, 3, 0, 0], [4, 1, 1, 3, 0]]);
+    await expectCounters(s);
+  });
+});
+
 // ------------------------------------------------------------------------------------------------ rollback
 describe("rolling back pulls (owner, 25 Nov: a changed mapping stored the rows pulled again a second time)", () => {
   // business_date from a fixed CEL: a new version moving it is the KAI case (v1 25 Nov, v3 24 Nov)
@@ -973,7 +1133,7 @@ describe("rolling back pulls (owner, 25 Nov: a changed mapping stored the rows p
     expect(await byDay(s)).toEqual(["R1 2026-11-24"]);
     const pulls = await pullsOf(s);
     expect(pulls.map((p) => [p.status, p.rolledBackAt])).toEqual([["new", null], ["failed", null]]);
-    expect(pulls[1]!.error).toBe("Rollback not done: business date 2026-11-24 is signed off in a recon. Pulling it again needs a rerun request (later release). Nothing was removed.");
+    expect(pulls[1]!.error).toBe("Rollback not done: business date 2026-11-24 is signed off in a recon, so it is final. Nothing was removed.");
     expect((await cursorOf(s))!.rollbackFrom).toBeNull();
   });
 

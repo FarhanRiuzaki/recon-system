@@ -87,7 +87,7 @@ export const RUN_DATES_MAX = 62;
 export const RUN_PLANS = ["load", "retry", "revise", "held", "signed_off"] as const;
 export type RunPlan = (typeof RUN_PLANS)[number];
 /** Why a MIS date can't run: a recon signed off a business date of its rows (the calendar, the Run dialog, POST …/run). */
-export const SIGNED_OFF_REASON = "Signed off in a recon: needs a rerun request.";
+export const SIGNED_OFF_REASON = "Signed off in a recon: final.";
 /** Dedupe key collisions a refused key change or a failed date names at most. */
 export const KEY_CLASHES_MAX = 10;
 /** The databases an import touches: the staging database (stg_* tables, history) and the DWH (the host connection). */

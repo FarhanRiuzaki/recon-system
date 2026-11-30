@@ -218,6 +218,141 @@
                   "b"
                 ],
                 "additionalProperties": false
+              },
+              "byHand": {
+                "type": "object",
+                "properties": {
+                  "reversed": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "reversedGroups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "groupId": {
+                          "type": "string"
+                        },
+                        "businessDate": {
+                          "type": "string"
+                        },
+                        "itemId": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "groupId",
+                        "businessDate",
+                        "itemId",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "keptDeleted": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "keptDeletedGroups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "groupId": {
+                          "type": "string"
+                        },
+                        "businessDate": {
+                          "type": "string"
+                        },
+                        "itemId": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "reason": {
+                          "type": "string",
+                          "enum": [
+                            "signed_off",
+                            "not_whole",
+                            "pending_request",
+                            "action_in_flight",
+                            "posting_sent"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "groupId",
+                        "businessDate",
+                        "itemId",
+                        "ref",
+                        "reason"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "changed": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "groups": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "groupId": {
+                          "type": "string"
+                        },
+                        "businessDate": {
+                          "type": "string"
+                        },
+                        "itemId": {
+                          "type": "string"
+                        },
+                        "ref": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "groupId",
+                        "businessDate",
+                        "itemId",
+                        "ref"
+                      ],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": [
+                  "reversed",
+                  "reversedGroups",
+                  "keptDeleted",
+                  "keptDeletedGroups",
+                  "changed",
+                  "groups"
+                ],
+                "additionalProperties": false
+              },
+              "signedOffKept": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
               }
             },
             "required": [

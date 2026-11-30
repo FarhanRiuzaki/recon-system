@@ -19,7 +19,9 @@ import { ensureMonthPartitions } from "../../../../kernel/partitions";
 import { ingestHandlers, records } from "../../../ingest";
 import { reconConfigVersions } from "../../../recon";
 import { calendars, sourceShares } from "../../../sources";
-import { matchGroups, matchMembers, reconItems, reconRuns } from "../../schema";
+import { matchGroups, matchMembers, reconDays, reconItems, reconRuns } from "../../schema";
+import { approvalRequests } from "../../../approvals";
+import { actionRuns, postingGroupItems, postingGroups } from "../../../integrations";
 import { classifyUnmatched, runRecon } from "../../service";
 import { spaces, withSpace } from "../../../spaces";
 import { ccyEq, D, D1, gateSource, gateSpec, makeSource, plainSource, put, range, recon, ref, spec, U } from "../fixtures";
@@ -427,6 +429,192 @@ describe("cases on records written directly", () => {
     await db.update(records).set({ supersededBy: Bun.randomUUIDv7() }).where(eq(records.id, x2!));
     await runRecon(probe, { ...r, mode: "manual", from: D });
     expect((await itemsOf(r.configId)).map((i) => [i.ref, i.status, i.reason])).toEqual([["X", "closed", "Source row deleted"], ["Y", "closed", "Source row replaced"], ["Y", "break", "No counterpart"]]);
+  });
+
+  describe("matches made by hand when the source deletes or changes a record (owner, 30 Nov)", () => {
+    // side A: a mutable source that deletes rows (deleted_when); its records carry their key
+    const voiding = (): SourceSpec => ({ ...plainSource(), mutable: true, key_fields: ["ref"], deleted_when: { field: "del" },
+      fields: [...plainSource().fields, { name: "del", type: "datetime", nullable: true, trim: true }] } as SourceSpec);
+    type Pair = { n: number; kind?: "manual" | "force"; res?: "MATCHED_MANUAL" | "FORCE_MATCHED"; date?: string };
+    /** Sources, a recon, one run (every item unmatch), then a match made by a person per pair (Pn with Qn). */
+    async function setup(pairs: Pair[], carry = 1) {
+      const [sa, sb] = [await source(A, voiding()), await source(A, plainSource())];
+      await put(sa, pairs.map((p) => ({ ref: `P${p.n}`, amount: BigInt(p.n), date: p.date ?? D })));
+      await put(sb, pairs.map((p) => ({ ref: `Q${p.n}`, amount: BigInt(p.n), date: p.date ?? D })));
+      await db.update(records).set({ naturalKey: sql`${records.extRef}` }).where(eq(records.sourceId, sa.sourceId));
+      const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact(), carry));
+      await runRecon(probe, { ...r, mode: "manual", from: D, to: D1 });
+      const items = await itemsOf(r.configId);
+      const id = (ref: string) => items.find((i) => i.ref === ref)!.id;
+      const groups: string[] = [];
+      for (const p of pairs) {
+        const g = Bun.randomUUIDv7();
+        groups[p.n] = g;
+        await db.insert(matchGroups).values({ id: g, spaceId: A, configId: r.configId, configVersionId: r.versionId, runId: null, passNo: 0, kind: p.kind ?? "manual", businessDate: p.date ?? D, evidence: {} });
+        await db.insert(matchMembers).values([{ groupId: g, spaceId: A, itemId: id(`P${p.n}`), side: "a" }, { groupId: g, spaceId: A, itemId: id(`Q${p.n}`), side: "b" }]);
+        await db.update(reconItems).set({ status: "matched", breakState: "resolved", resolution: p.res ?? "MATCHED_MANUAL" }).where(inArray(reconItems.id, [id(`P${p.n}`), id(`Q${p.n}`)]));
+      }
+      return { sa, sb, r, id, groups };
+    }
+    const request = (r: { configId: string; versionId: string }, itemId: string, itemIds: string[], kind: string, status: string) => ({
+      id: Bun.randomUUIDv7(), spaceId: A, configId: r.configId, kind, itemId, itemIds, label: "x", note: "n", status, configVersionId: r.versionId,
+    });
+    const run = (r: { spaceId: string; configId: string; versionId: string }, from = D, to = D1) => runRecon(probe, { ...r, mode: "manual", from, to });
+    const groupsOf2 = async (configId: string) => new Map((await db.select({ id: matchGroups.id, by: matchGroups.reversedBy, why: matchGroups.reverseReason }).from(matchGroups)
+      .where(eq(matchGroups.configId, configId))).map((x) => [x.id, x]));
+    const itemMap = async (configId: string) => new Map((await db.select({ id: reconItems.id, status: reconItems.status, reason: reconItems.breakReason, res: reconItems.resolution, at: reconItems.stateAt, by: reconItems.breakRunId })
+      .from(reconItems).where(eq(reconItems.configId, configId))).map((x) => [x.id, x]));
+    const deleteAtSource = (refs: string[]) => db.update(records).set({ supersededBy: Bun.randomUUIDv7() }).where(inArray(records.extRef, refs));
+
+    it("a deleted record undoes a match made by hand and a forced one (kind manual, FORCE_MATCHED, approved): named in the run log; members unmatch again, the deleted item closed", async () => {
+      const { r, id, groups } = await setup([{ n: 1 }, { n: 2, res: "FORCE_MATCHED" }]);
+      const forced = request(r, id("P2"), [id("Q2")], "force_match", "approved");
+      await db.insert(approvalRequests).values(forced);
+      await deleteAtSource(["P1", "P2"]);
+      const x = await run(r);
+      const g = await groupsOf2(r.configId);
+      expect([1, 2].map((n) => g.get(groups[n]!))).toEqual([1, 2].map((n) => ({ id: groups[n]!, by: x.runId, why: "source_deleted" })));
+      const it = await itemMap(r.configId);
+      for (const ref of ["P1", "P2"]) expect(it.get(id(ref))).toMatchObject({ status: "closed", reason: "Source row deleted", res: null });
+      // the other member is an unmatch again with its reason (in the queue; the passes pool it), its state time written
+      for (const ref of ["Q1", "Q2"]) expect(it.get(id(ref))).toMatchObject({ status: "break", reason: "No counterpart", res: null });
+      expect(it.get(id("Q1"))!.at).not.toBeNull();
+      // the approved force match stays as decided (its history), as after an approved undo
+      expect((await db.select({ s: approvalRequests.status }).from(approvalRequests).where(eq(approvalRequests.id, forced.id)))[0]!.s).toBe("approved");
+      expect(x.counters.byHand).toMatchObject({ reversed: 2, keptDeleted: 0, changed: 0 });
+      expect(x.counters.byHand!.reversedGroups.map((h) => [h.groupId, h.ref, h.itemId]).sort()).toEqual([[groups[1]!, "Q1", id("Q1")], [groups[2]!, "Q2", id("Q2")]].sort());
+    });
+
+    it("kept and reported with why: a member on a signed-off day, a pending request, an action being sent, one in a posting group being sent, one sent", async () => {
+      const { r, id, groups } = await setup([{ n: 1, date: D1 }, { n: 2 }, { n: 3 }, { n: 4 }, { n: 5, res: "FORCE_MATCHED" }, { n: 6, res: "FORCE_MATCHED" }, { n: 7 }]);
+      await db.insert(reconDays).values({ spaceId: A, configId: r.configId, businessDate: D1, status: "signed", signedAt: new Date() });
+      const pending = request(r, id("P2"), [id("Q2")], "unmatch", "pending"), forced = request(r, id("P5"), [id("Q5")], "force_match", "approved");
+      const sent = request(r, id("P3"), [id("Q3")], "force_match", "approved");
+      await db.insert(approvalRequests).values([pending, forced, sent]);
+      const runRow = (o: Partial<typeof actionRuns.$inferInsert> & { status: string }): typeof actionRuns.$inferInsert => ({ id: Bun.randomUUIDv7(), spaceId: A, configVersionId: r.versionId, actionIndex: 0, actionName: "Post", kind: "posting", event: "approved", seq: 0, ...o });
+      // P3: the force match's posting still queued
+      await db.insert(actionRuns).values(runRow({ requestId: sent.id, itemId: id("P3"), status: "queued" }));
+      // Q4: in a posting group whose run (group_id, no request) is being sent
+      const pg = Bun.randomUUIDv7();
+      await db.insert(postingGroups).values({ id: pg, spaceId: A, configId: r.configId, configVersionId: r.versionId, change: "force_match", actionIndex: 0, variantIndex: 0, actionName: "Post", variantName: "Daily", keys: [], keyText: "", currency: "IDR", period: D, at: "day_close", status: "closed" });
+      await db.insert(postingGroupItems).values({ groupId: pg, spaceId: A, requestId: forced.id, actionIndex: 0, itemId: id("Q4"), ref: "Q4", amountMinor: 4n });
+      await db.insert(actionRuns).values(runRow({ groupId: pg, status: "sending" }));
+      // P5: its gap posting already sent
+      await db.insert(actionRuns).values(runRow({ requestId: forced.id, itemId: null, status: "posted" }));
+      // P6: the force match's own gap posting failed (nothing booked) and a notification was sent: nothing holds it
+      const made = request(r, id("P6"), [id("Q6")], "force_match", "approved");
+      await db.insert(approvalRequests).values(made);
+      await db.insert(actionRuns).values([runRow({ requestId: made.id, itemId: null, status: "failed" }), runRow({ requestId: made.id, itemId: null, kind: "notify", status: "posted", seq: 1, actionIndex: 1 })]);
+      // P7's match no longer whole: one member isn't matched any more
+      await db.update(reconItems).set({ status: "break" }).where(eq(reconItems.id, id("Q7")));
+      await deleteAtSource(["P1", "P2", "P3", "P4", "P5", "P6", "P7"]);
+      const x = await run(r);
+      const after = await groupsOf2(r.configId);
+      expect([1, 2, 3, 4, 5, 7].every((n) => after.get(groups[n]!)!.by === null)).toBe(true);
+      expect(after.get(groups[6]!)!.why).toBe("source_deleted");
+      expect(x.counters.byHand).toMatchObject({ reversed: 1, keptDeleted: 6 });
+      expect(Object.fromEntries(x.counters.byHand!.keptDeletedGroups.map((k) => [k.groupId, k.reason]))).toEqual({
+        [groups[1]!]: "signed_off", [groups[2]!]: "pending_request", [groups[3]!]: "action_in_flight", [groups[4]!]: "action_in_flight", [groups[5]!]: "posting_sent", [groups[7]!]: "not_whole",
+      });
+      const it = await itemMap(r.configId);
+      for (const n of [1, 2, 3, 4, 5]) for (const s of ["P", "Q"]) expect(it.get(id(`${s}${n}`))!.status).toBe("matched");
+    });
+
+    it("a match spanning dates: its members outside the run's window are unmatch again (one that never broke: \"No counterpart\" of the run), never left open", async () => {
+      const [sa, sb] = [await source(A, voiding()), await source(A, plainSource())];
+      await put(sa, [{ ref: "P1", amount: 1n, date: D1 }]);
+      await put(sb, [{ ref: "Q1", amount: 1n }, { ref: "Q2", amount: 2n }]);
+      await db.update(records).set({ naturalKey: sql`${records.extRef}` }).where(eq(records.sourceId, sa.sourceId));
+      const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact(), 0));
+      await run(r, D, D1);
+      const items = await itemsOf(r.configId);
+      const id = (ref: string) => items.find((i) => i.ref === ref)!.id;
+      const g = Bun.randomUUIDv7();
+      await db.insert(matchGroups).values({ id: g, spaceId: A, configId: r.configId, configVersionId: r.versionId, runId: null, passNo: 0, kind: "manual", businessDate: D1, evidence: {} });
+      await db.insert(matchMembers).values([{ groupId: g, spaceId: A, itemId: id("P1"), side: "a" }, { groupId: g, spaceId: A, itemId: id("Q1"), side: "b" }, { groupId: g, spaceId: A, itemId: id("Q2"), side: "b" }]);
+      await db.update(reconItems).set({ status: "matched", breakState: "resolved", resolution: "MATCHED_MANUAL" }).where(eq(reconItems.configId, r.configId));
+      await db.update(reconItems).set({ breakReason: null }).where(eq(reconItems.id, id("Q1")));
+      const firstRun = (await db.select({ by: reconItems.breakRunId }).from(reconItems).where(eq(reconItems.id, id("Q2"))))[0]!.by;
+      await deleteAtSource(["P1"]);
+      // a run of D1 alone (carry over 0): Q1 and Q2 on D are outside its window, no later run reads D
+      const x = await run(r, D1, D1);
+      expect((await groupsOf2(r.configId)).get(g)!.why).toBe("source_deleted");
+      const it = await itemMap(r.configId);
+      expect(it.get(id("P1"))).toMatchObject({ status: "closed", reason: "Source row deleted" });
+      expect(it.get(id("Q1"))).toMatchObject({ status: "break", reason: "No counterpart", res: null, by: x.runId });
+      expect(it.get(id("Q2"))).toMatchObject({ status: "break", reason: "No counterpart", res: null, by: firstRun });
+    });
+
+    it("a changed record keeps the match made by hand and counts it once in the run log, with a member to open", async () => {
+      const { sa, r, id, groups } = await setup([{ n: 5 }]);
+      const [old] = await db.select().from(records).where(eq(records.extRef, "P5"));
+      const [fresh] = await put(sa, [{ ref: "P5", amount: 6n }]);
+      await db.update(records).set({ naturalKey: "P5" }).where(eq(records.id, fresh!));
+      await db.update(records).set({ supersededBy: fresh! }).where(eq(records.id, old!.id));
+      const x = await run(r);
+      expect(x.counters.byHand).toMatchObject({ reversed: 0, changed: 1, groups: [{ groupId: groups[5]!, businessDate: D, itemId: id("P5"), ref: "P5" }] });
+      expect([...(await groupsOf2(r.configId)).values()].every((g) => g.by === null)).toBe(true);
+      // the next run doesn't report the same change again; a later change is reported again
+      expect((await run(r)).counters.byHand).toBeUndefined();
+      const [later] = await put(sa, [{ ref: "P5", amount: 7n }]);
+      await db.update(records).set({ naturalKey: "P5" }).where(eq(records.id, later!));
+      await db.update(records).set({ supersededBy: later! }).where(eq(records.id, fresh!));
+      expect((await run(r)).counters.byHand).toMatchObject({ changed: 1 });
+    });
+
+    it("a change on a date a run doesn't read is reported by the next run reading that date (marks per business date)", async () => {
+      const { sa, r, groups } = await setup([{ n: 5 }], 0);
+      const [old] = await db.select().from(records).where(eq(records.extRef, "P5"));
+      const [fresh] = await put(sa, [{ ref: "P5", amount: 6n }]);
+      await db.update(records).set({ naturalKey: "P5" }).where(eq(records.id, fresh!));
+      await db.update(records).set({ supersededBy: fresh! }).where(eq(records.id, old!.id));
+      // a run of the 3rd alone (carry over 0) reads newer records of the 3rd only
+      expect((await run(r, D1, D1)).counters.byHand).toBeUndefined();
+      expect((await run(r, D, D)).counters.byHand).toMatchObject({ changed: 1, groups: [{ groupId: groups[5]! }] });
+      expect((await run(r, D, D)).counters.byHand).toBeUndefined();
+    });
+
+    it("a source that doesn't delete rows never undoes a match made by hand", async () => {
+      const [sa, sb] = [await source(A, plainSource()), await source(A, plainSource())];
+      const [p] = await put(sa, [{ ref: "P", amount: 1n }]);
+      await put(sb, [{ ref: "Q", amount: 1n }]);
+      const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact()));
+      await runRecon(probe, { ...r, mode: "manual", from: D });
+      const items = await itemsOf(r.configId);
+      const g = Bun.randomUUIDv7();
+      await db.insert(matchGroups).values({ id: g, spaceId: A, configId: r.configId, configVersionId: r.versionId, runId: null, passNo: 0, kind: "manual", businessDate: D, evidence: {} });
+      await db.insert(matchMembers).values(items.map((i) => ({ groupId: g, spaceId: A, itemId: i.id, side: i.side })));
+      await db.update(reconItems).set({ status: "matched", resolution: "MATCHED_MANUAL", breakState: "resolved" }).where(eq(reconItems.configId, r.configId));
+      await db.update(records).set({ naturalKey: "P", supersededBy: Bun.randomUUIDv7() }).where(eq(records.id, p!));
+      const x = await runRecon(probe, { ...r, mode: "manual", from: D });
+      expect((await groupsOf2(r.configId)).get(g)!.by).toBeNull();
+      expect(x.counters.byHand).toBeUndefined();
+    });
+  });
+
+  it("a signed-off day keeps what a replaced record holds: its automatic match and its unmatch item stay, counted; an open day as before", async () => {
+    const [sa, sb] = [await source(A, { ...plainSource(), mutable: true, key_fields: ["ref"] } as SourceSpec), await source(A, plainSource())];
+    const rows = [{ ref: "M", amount: 1n }, { ref: "U", amount: 2n }];
+    const olds = await put(sa, [...rows, ...rows.map((x) => ({ ...x, date: D1 }))]);
+    await put(sb, [{ ref: "M", amount: 1n }, { ref: "M", amount: 1n, date: D1 }]);
+    const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact(), 0));
+    await runRecon(probe, { ...r, mode: "manual", from: D, to: D1 });
+    await db.insert(reconDays).values({ spaceId: A, configId: r.configId, businessDate: D, status: "signed", signedAt: new Date() });
+    // every side-A record replaced by a new version (a mutable source)
+    const fresh = await put(sa, [...rows, ...rows.map((x) => ({ ...x, date: D1 }))]);
+    for (const [i, o] of olds.entries()) await db.update(records).set({ supersededBy: fresh[i]! }).where(eq(records.id, o));
+    const x = await runRecon(probe, { ...r, mode: "manual", from: D, to: D1 });
+    const groups = await db.select({ d: matchGroups.businessDate, by: matchGroups.reversedBy }).from(matchGroups).where(eq(matchGroups.configId, r.configId));
+    // D signed off: its match stands; D1: reversed (and paired again with the new record)
+    expect(groups.filter((g) => g.d === D).map((g) => g.by)).toEqual([null]);
+    expect(groups.some((g) => g.d === D1 && g.by === x.runId)).toBe(true);
+    // the items of the replaced records: on D as they were, on D1 closed "Source row replaced"
+    const of = async (rec: string) => (await db.select({ s: reconItems.status, why: reconItems.breakReason }).from(reconItems)
+      .where(and(eq(reconItems.configId, r.configId), eq(reconItems.recordId, rec))))[0];
+    expect(await of(olds[0]!)).toEqual({ s: "matched", why: null });
+    expect(await of(olds[1]!)).toEqual({ s: "break", why: "No counterpart" });
+    expect(await of(olds[3]!)).toEqual({ s: "closed", why: "Source row replaced" });
+    expect(x.counters.signedOffKept).toBe(2);
   });
 
   it("empty text never matches through eq_normalized or contains", async () => {

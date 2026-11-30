@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PassSpec, ReconSpec } from "@starterkit/shared/contracts/recon";
-import { amountText, connectorText, countLine, dayPasses, dayTotals, differenceText, itemsText, passOutcome, projectionText, rangeText, reasonCount, recordDates, replayEnd, replayGap, suggestedReplay, runDays, runTotals, sidesText, simView, doneChip, standingTotals, breakCounts, carryOverText, counterpartWindow, lonePairText, pairDifference, reasonOptions, breakPair, breaksOf, breaksText, runLine, runRowChips, rollbackCover, scopeCaption, readIn, runCurrency } from "./run-model";
+import { amountText, connectorText, countLine, dayPasses, dayTotals, differenceText, itemsText, passOutcome, projectionText, rangeText, reasonCount, recordDates, replayEnd, replayGap, suggestedReplay, runDays, runTotals, sidesText, simView, doneChip, standingTotals, breakCounts, carryOverText, counterpartWindow, lonePairText, pairDifference, reasonOptions, breakPair, breaksOf, breaksText, runLine, runRowChips, rollbackCover, byHandParts, scopeCaption, readIn, runCurrency } from "./run-model";
 
 // The Plan 3 gate (docs/recon/source-test-db.md "Kunci jawaban"): pass 1 exact with duplicates, passes 2 and 3 suggest.
 const pass = (no: number, accept: "auto" | "suggest", blocking: string[] = ["ext_ref"]): PassSpec =>
@@ -303,5 +303,22 @@ describe("the run's currency (§5.9: in the amount headers when every row has it
     expect(runCurrency(fixed("IDR"), fixed(undefined, true))).toBeNull();
     expect(runCurrency(fixed(), fixed())).toBeNull();
     expect(runCurrency(null, fixed("IDR"))).toBeNull();
+  });
+});
+
+describe("matches made by hand or forced a run undid, kept or found changed (owner, 30 Nov)", () => {
+  const g = (n: number) => Array.from({ length: n }, (_, i) => ({ groupId: `g${i}`, businessDate: "2026-11-02", itemId: `i${i}`, ref: `R${i}` }));
+  const none = { reversed: 0, reversedGroups: [], keptDeleted: 0, keptDeletedGroups: [], changed: 0, groups: [] };
+  it("says each part with its matches, singular or plural; nothing when the run did none of it", () => {
+    expect(byHandParts({})).toEqual({ reversed: null, kept: null, changed: null, signedOff: null });
+    expect(byHandParts({ byHand: none })).toEqual({ reversed: null, kept: null, changed: null, signedOff: null });
+    expect(byHandParts({ byHand: { ...none, reversed: 1, reversedGroups: g(1) } }).reversed).toEqual({
+      text: "1 match made by hand or forced was undone: a record it held was deleted at the source. Its other items are unmatch again; the next runs pair them again.", groups: g(1), more: 0,
+    });
+    const x = byHandParts({ byHand: { ...none, changed: 52, groups: g(50), keptDeleted: 2, keptDeletedGroups: g(2).map((k) => ({ ...k, reason: "signed_off" as const })) }, signedOffKept: 3 });
+    expect(x.changed!.text).toBe("52 matches made by hand or forced hold a record changed at the source since the last run. They stay as they are: check them, and undo a match that no longer holds.");
+    expect(x.changed!.more).toBe(2);
+    expect(x.kept!.groups.map((k) => k.why)).toEqual(["its business date is signed off", "its business date is signed off"]);
+    expect(x.signedOff).toBe("3 items of signed-off days hold a record changed or deleted at the source and stay as signed off.");
   });
 });

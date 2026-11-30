@@ -42,7 +42,7 @@ describe("running dates: each date's plan from its state, the choice on a feed's
     expect(dayBlock({ date: "2026-11-01", state: null }, "2026-11-29", null)).toBe("Before the feed's first MIS date.");
     expect(dayBlock({ date: "2026-11-20", state: "missing" }, "2026-11-29", "2026-11-20")).toContain("Release it");
     expect(dayBlock({ date: "2026-11-20", state: "imported" }, "2026-11-29", null)).toBeNull();
-    expect(dayBlock({ date: "2026-11-20", state: "imported", signedOff: true }, "2026-11-29", null)).toBe("Signed off in a recon: needs a rerun request.");
+    expect(dayBlock({ date: "2026-11-20", state: "imported", signedOff: true }, "2026-11-29", null)).toBe("Signed off in a recon: final.");
   });
   it("pickDays: a press toggles a day; Shift chooses every choosable day from the last pressed; other months stay", () => {
     const days = ["01", "02", "03", "04", "05"].map((d, i) => ({ date: `2026-11-${d}`, state: i === 0 ? null : ("missing" as const) }));

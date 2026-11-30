@@ -345,7 +345,7 @@ describe("a date signed off in a recon reading the table", () => {
     await setRerun(staging(), "KAI_TLHIST", FILE);
     const checksBefore = (await db.select().from(importChecks)).length;
     const r = await runPending(db, feed, { trigger: "schedule" }, Date.parse("2026-11-05T12:00:00+07:00"));
-    expect(r.message).toBe(`1 date: 1 not ready; ${D} signed off in a recon, left for a rerun request there.`);
+    expect(r.message).toBe(`1 date: 1 not ready; ${D} signed off in a recon, so final: left as they are.`);
     expect((await db.select().from(importChecks)).length).toBe(checksBefore + 1); // 2 Nov only
     expect(await statuses()).toEqual(["RERUN"]);
   });

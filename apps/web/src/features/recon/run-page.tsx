@@ -22,7 +22,7 @@ import { api, errorText, isNotFound } from "@/lib/client/api";
 import { useTableQuery } from "@/lib/client/use-table-query";
 import { reconRunItems, type RunItemFilters } from "@/lib/shared/queries-recon";
 import { reportFilesOfRun } from "@/lib/shared/queries";
-import { amountText, breakCounts, breakLabel, breakPair, breaksOf, breaksText, dayPasses, differenceText, isLive, pairDifference, rangeText, readIn, reasonOptions, runCurrency, runDays, scopeCaption } from "./run-model";
+import { amountText, breakCounts, type ByHandPart, byHandParts, breakLabel, breakPair, breaksOf, breaksText, dayPasses, differenceText, isLive, pairDifference, rangeText, readIn, reasonOptions, runCurrency, runDays, scopeCaption } from "./run-model";
 import { RunSummary } from "./run-summary";
 import { CARRIED, carriedDay, dayLabel, dayTilesOf, strayDatePatch, tileOption } from "./run-days";
 import { RECON_RUN_SHAPE } from "./shapes";
@@ -145,6 +145,8 @@ export function ReconRunPage({ spaceId, id, runId }: { spaceId: string; id: stri
   ] : [];
   const items = status === "open" || status === "break";
   const dayTiles = dayTilesOf(run, spec);
+  // matches made by hand the run undid (a record deleted at the source) or kept with a changed record (owner, 30 Nov)
+  const byHand = byHandParts(run.counters);
   // one business date: its tile says what All dates says, so no strip (owner, 22 Nov: nothing twice)
   const strip = dayTiles.length > 2 ? (run.days ?? []) : [];
   // the table's caption names what it holds (audit R8): the tab, its rows, of the records read on its dates
@@ -162,6 +164,10 @@ export function ReconRunPage({ spaceId, id, runId }: { spaceId: string; id: stri
         description={`${recon.name} · ${run.mode === "simulation" ? `Draft v${run.version}` : `Version ${run.version}`} · ${rangeText(run.from, run.to)}${run.mode === "simulation" ? " · not stored" : ""}`} />
       {run.rolledBackAt && <Notice>Rolled back {formatDateTime(Date.parse(run.rolledBackAt))}: what this run matched and broke was undone, and a rerun matched its dates again. Its numbers are what it did then.</Notice>}
       <RunSummary run={run} spec={spec} labels={labels} stalled={rq.stalled} />
+      {byHand.reversed && <ByHandNotice spaceId={spaceId} part={byHand.reversed} />}
+      {byHand.kept && <ByHandNotice spaceId={spaceId} part={byHand.kept} warn />}
+      {byHand.changed && <ByHandNotice spaceId={spaceId} part={byHand.changed} warn />}
+      {byHand.signedOff && <Notice>{byHand.signedOff}</Notice>}
       <RunReports spaceId={spaceId} runId={runId} />
       {t.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the items; showing the rows loaded before. {errorText(t.staleError)}</Notice>}
       <Panel flush icon={NetworkIcon} title="Results per pass"
@@ -301,5 +307,25 @@ function RunReports({ spaceId, runId }: { spaceId: string; runId: string }) {
     <p className="text-body-sm text-fg-2">
       <Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports?run=${encodeURIComponent(runId)}`}>Reports made by this run ({n})</Link>
     </p>
+  );
+}
+
+/** A part of the run log on matches made by hand or forced (byHandParts): its sentence, then each match's item to open. */
+function ByHandNotice({ spaceId, part, warn = false }: { spaceId: string; part: ByHandPart; warn?: boolean }) {
+  return (
+    <Notice tone={warn ? "warn" : undefined}>
+      <p>{part.text}</p>
+      <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+        {part.groups.map((g) => (
+          <li key={g.groupId}>
+            <Link href={`/spaces/${encodeURIComponent(spaceId)}/breaks/${encodeURIComponent(g.itemId)}`} className="font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary">
+              {g.ref ?? "Unmatch item"} · {dayLabel(g.businessDate)}
+            </Link>
+            {g.why && <span className="text-fg-3"> ({g.why})</span>}
+          </li>
+        ))}
+        {part.more > 0 && <li className="text-fg-3">and {formatNumber(part.more)} more</li>}
+      </ul>
+    </Notice>
   );
 }

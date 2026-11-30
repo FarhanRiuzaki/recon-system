@@ -54,6 +54,7 @@ type StoredConnection = { engine: string; options: unknown; secretEnc: string };
 const NOW = sql`now()`;
 const EMPTY_SNAPSHOT = "The pull returned no rows; the active snapshot was kept.";
 const QUARANTINED_SNAPSHOT = "Every row of the pull was quarantined; the active snapshot was kept.";
+const SIGNED_OFF_SNAPSHOT = (d: string) => `Business date ${d} was signed off in a recon while this snapshot loaded, so it is final: the active snapshot was kept.`;
 /** Rows a snapshot page holds (a snapshot query has no chunk setting of its own). */
 const SNAPSHOT_CHUNK = 5000;
 /** Lines of a file written per batch. */
@@ -69,6 +70,11 @@ const FILE_BATCH = 1000;
  */
 export const ingestHooks = {
   onRecordChanged: async (_tx: InTx, _recordIds: string[]): Promise<void> => {},
+  /** The business dates of a source, from `since` on (null: all), any recon reading it signed off (recon_source_closed_days, REC-FUT-16 at the source). */
+  closedDays: async (tx: InTx, source: Scope, since: string | null): Promise<Set<string>> => {
+    const rows = (await tx.execute(sql`select recon_source_closed_days(${source.spaceId}::uuid, ${source.sourceId}::uuid, ${since}::date)::text as d`)) as unknown as { d: string }[];
+    return new Set(rows.map((r) => r.d));
+  },
   dayClosed: async (tx: InTx, source: Scope, businessDate: string): Promise<boolean> => {
     const [r] = (await tx.execute(sql`select recon_source_day_closed(${source.spaceId}::uuid, ${source.sourceId}::uuid, ${businessDate}::date) as closed`)) as unknown as { closed: boolean }[];
     return r?.closed === true;
@@ -153,10 +159,16 @@ type Origin = {
    * its lookback reads rows again on purpose, and the watermark's id columns tell its rows apart.
    */
   seen?: Map<string, number>;
+  /** The source's signed-off dates as read in transaction `tx` from `since` on (holdSignedOff): a file's batches share one read. */
+  closed?: { tx: InTx; since: string | null; days: Set<string> };
 };
-/** Lines read; mapped OK (a deleted row included); records added; quarantined; rows deleted at the source that voided a record. */
-type Counts = { total: number; ok: number; added: number; quarantined: number; deleted: number };
-const newCounts = (): Counts => ({ total: 0, ok: 0, added: 0, quarantined: 0, deleted: 0 });
+/**
+ * Lines read; mapped OK (a deleted row included); records added; quarantined (lines stored in quarantine now); lines
+ * quarantined before and read again (a pull's look back: stored once, quarantine_rows_pull_key); rows deleted at the
+ * source that voided a record.
+ */
+type Counts = { total: number; ok: number; added: number; quarantined: number; again: number; deleted: number };
+const newCounts = (): Counts => ({ total: 0, ok: 0, added: 0, quarantined: 0, again: 0, deleted: 0 });
 
 type CountKind = "records" | "quarantined";
 /** Business date → how many, from a list of dates (each `sign`). */
@@ -196,6 +208,7 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
   const deletedBy = l.spec.mutable && !o.snapshotId ? l.spec.deleted_when?.field : undefined;
   // natural key → how its last line in this batch ends: deleted (with that line's raw row, its date the voided record's) or not
   const ends = new Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>();
+  const from: Extract<Line, { ok: true }>[] = []; // the line of each of `recs`
   let deletedLines = 0;
   for (const x of lines) {
     // deleted at the source: only the key is read, never the mapping or the conditions
@@ -233,6 +246,7 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
       if (n > 1) c.row_hash = sha256Hex(`${c.row_hash}#${n}`);
     }
     if (deletedBy && c.natural_key !== null) ends.set(c.natural_key, { deleted: null });
+    from.push(x);
     raw.push({ id: Bun.randomUUIDv7(), ...base, snapshotId: o.snapshotId, lineNo: x.line, payload: x.raw, rowHash: c.row_hash, businessDate: c.business_date });
     recs.push({
       id: Bun.randomUUIDv7(), spaceId: s.spaceId, sourceId: s.sourceId, sourceVersionId: l.versionId, businessDate: c.business_date, bdayIndex: c.bday_index,
@@ -240,6 +254,12 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
       eventTime: c.event_time ? new Date(c.event_time) : null, attrs: c.attrs, rowHash: c.row_hash, naturalKey: c.natural_key,
       snapshotId: o.snapshotId, originId: o.originId,
     });
+  }
+  let moot = 0;
+  if (!o.snapshotId) {
+    const h = await holdSignedOff(tx, s, l, o, { raw, recs, from, ends, quarantine, names });
+    deletedLines -= h.deletions;
+    moot = h.moot;
   }
   const written = await insertBatch(tx, raw, recs, quarantine);
   const quarantined = written.quarantined;
@@ -249,8 +269,9 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
   // a pulled line has no business date of its own: it counts on the day it arrived (as the read model always did)
   await tally(tx, s, "quarantined", byDate(quarantined.map((q) => q.businessDate ?? todayIn(q.createdAt))));
   counts.total += lines.length;
-  counts.ok += recs.length + deletedLines;
-  counts.quarantined += quarantine.length;
+  counts.ok += recs.length + deletedLines + moot;
+  counts.quarantined += quarantined.length;
+  counts.again += quarantine.length - quarantined.length;
   // a snapshot is replaced whole per date (a mutable snapshot source is refused at save): its loading rows never
   // supersede the active snapshot's, so a failed pull can't leave the date empty; they count once it is active
   if (o.snapshotId) {
@@ -276,6 +297,87 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
   }
   if (changed.length) await ingestHooks.onRecordChanged(tx, changed);
   await tally(tx, s, "records", current);
+}
+
+/** Why a row of a signed-off business date is quarantined (REC-FUT-16 at the source). */
+export const signedOffReason = (d: string) => `Business date ${d} is signed off in a recon, so it is final: this row was not stored.`;
+
+/** The source's signed-off dates from `since` on, read once per transaction (a file's batches share one read). */
+async function closedFor(tx: InTx, s: Scope, o: Origin, since: string | null): Promise<Set<string>> {
+  const c = o.closed;
+  if (c && c.tx === tx && (c.since === null || (since !== null && c.since <= since))) return c.days;
+  const days = await ingestHooks.closedDays(tx, s, since);
+  o.closed = { tx, since, days };
+  return days;
+}
+
+/**
+ * REC-FUT-16 at the source (owner, 30 Nov): a business date signed off in any recon reading the source is final, so a
+ * row of the batch that would add a record on such a date (a new key, a change), supersede or void one of such a date
+ * (a change, a deletion) is quarantined with why and its date, never written; it counts as quarantined. A pull or file
+ * only (a snapshot of a closed date is refused whole). Per natural key the batch's last line decides: held, nothing of
+ * that key applies (each of its lines is quarantined); applied, an earlier line that would have been held is moot and
+ * dropped. A row stored already (the same hash and date: a look back's re-read, a file sent again) changes nothing and
+ * is never held: dedup drops it. The source's signed-off dates are read once per transaction (closedFor; from the
+ * batch's first date for a source whose rows never change); when it has none, that read is all it costs. Only then,
+ * for a source whose rows change, the current record of each key (records_current_key) says the date a change or a
+ * deletion would touch. Takes the rows out of `raw`/`recs`/`from` (kept index by index) and `ends`; answers how many
+ * deleted lines it held and how many lines it dropped as moot (they count as read OK).
+ */
+async function holdSignedOff(tx: InTx, s: Scope, l: Loaded, o: Origin, b: {
+  raw: (typeof rawRows.$inferInsert)[]; recs: (typeof records.$inferInsert)[]; from: Extract<Line, { ok: true }>[];
+  ends: Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>; quarantine: (typeof quarantineRows.$inferInsert)[]; names: string[];
+}): Promise<{ deletions: number; moot: number }> {
+  const gone = [...b.ends].flatMap(([key, e]) => (e.deleted ? [{ key, raw: e.deleted }] : []));
+  if (!b.recs.length && !gone.length) return { deletions: 0, moot: 0 };
+  const since = l.spec.mutable || !b.recs.length ? null : b.recs.reduce((m, r) => (r.businessDate < m ? r.businessDate : m), b.recs[0]!.businessDate);
+  const closed = await closedFor(tx, s, o, since);
+  if (!closed.size) return { deletions: 0, moot: 0 };
+  const keys = [...gone.map((g) => g.key), ...b.recs.flatMap((r) => (r.naturalKey ? [r.naturalKey] : []))];
+  const was = l.spec.mutable && keys.length ? await recordsOfKeys(tx, s.spaceId, s.sourceId, keys) : new Map<string, { businessDate: string }>();
+  const shut = (d: string | undefined) => (d !== undefined && closed.has(d) ? d : null);
+  const recHold = b.recs.map((r) => shut(r.businessDate) ?? shut(r.naturalKey ? was.get(r.naturalKey)?.businessDate : undefined));
+  // a row stored already changes nothing: dedup drops it, so it is never held (records_dedup_key). Asked for every
+  // row that is held itself or shares a key with a held line
+  const heldKeys = new Set([...b.recs.flatMap((r, i) => (recHold[i] && r.naturalKey ? [r.naturalKey] : [])),
+    ...gone.filter((g) => shut(was.get(g.key)?.businessDate)).map((g) => g.key)]);
+  const cand = b.recs.flatMap((r, i) => (recHold[i] || (r.naturalKey && heldKeys.has(r.naturalKey)) ? [i] : []));
+  const same = new Set<number>();
+  if (cand.length) {
+    const stored = new Set((await tx.select({ h: records.rowHash, d: records.businessDate }).from(records).where(and(eq(records.spaceId, s.spaceId), eq(records.sourceId, s.sourceId),
+      inArray(records.rowHash, cand.map((i) => b.recs[i]!.rowHash)), isNull(records.snapshotId)))).map((r) => `${r.h}|${r.d}`));
+    for (const i of cand) if (stored.has(`${b.recs[i]!.rowHash}|${b.recs[i]!.businessDate}`)) { recHold[i] = null; same.add(i); }
+  }
+  // per key, its last line in the batch: held (the date that holds it) or not
+  const last = new Map<string, { line: number; held: string | null }>();
+  const see = (key: string, line: number, held: string | null) => { if ((last.get(key)?.line ?? -1) < line) last.set(key, { line, held }); };
+  b.recs.forEach((r, i) => { if (r.naturalKey) see(r.naturalKey, b.from[i]!.line, recHold[i]!); });
+  for (const g of gone) see(g.key, g.raw.lineNo, shut(was.get(g.key)?.businessDate));
+  const hold = (line: number, payload: Record<string, string | null>, d: string) => {
+    const text = o.text(b.names.map((n) => payload[n] ?? ""));
+    b.quarantine.push({ id: Bun.randomUUIDv7(), spaceId: s.spaceId, sourceId: s.sourceId, origin: o.origin, originId: o.originId, lineNo: line, raw: text, rawHash: rawHashOf(text),
+      reasons: { business_date: signedOffReason(d) }, businessDate: d });
+  };
+  let moot = 0;
+  for (let i = b.recs.length - 1; i >= 0; i--) {
+    if (same.has(i)) continue;
+    const key = b.recs[i]!.naturalKey;
+    const held = key ? last.get(key)!.held : recHold[i]!;
+    if (held) hold(b.from[i]!.line, b.from[i]!.raw, held);
+    else if (!recHold[i]) continue; // applies
+    else moot++;
+    // held, or moot under its key's last line that applies
+    b.recs.splice(i, 1); b.raw.splice(i, 1); b.from.splice(i, 1);
+  }
+  let deletions = 0;
+  for (const g of gone) {
+    const held = last.get(g.key)!.held;
+    if (!held) continue;
+    hold(g.raw.lineNo, g.raw.payload as Record<string, string | null>, held);
+    deletions++;
+  }
+  for (const [key, x] of last) if (x.held) b.ends.delete(key);
+  return { deletions, moot };
 }
 
 /**
@@ -477,7 +579,7 @@ async function recordPull(s: Scope, on: Tx, p: {
   await inScope(s, on, async (tx) => {
     await tx.insert(sourcePulls).values({
       id: p.id, ...s, startedAt: p.started, finishedAt: new Date(), status: p.status, rows: p.counts.total, added: p.counts.added, deleted: p.counts.deleted,
-      quarantined: p.counts.quarantined, leftOut: Math.max(0, p.counts.total - p.counts.ok - p.counts.quarantined), watermark: p.reached, error: p.error,
+      quarantined: p.counts.quarantined, leftOut: Math.max(0, p.counts.total - p.counts.ok - p.counts.quarantined - p.counts.again), watermark: p.reached, error: p.error,
       startedFrom: p.from, refused: p.refused ?? 0, targetHost: p.target?.host ?? null, targetDatabase: p.target?.database ?? null,
     });
     await tx.delete(sourcePulls).where(and(eq(sourcePulls.spaceId, s.spaceId), eq(sourcePulls.sourceId, s.sourceId),
@@ -533,7 +635,7 @@ async function rollBackPulls(s: Scope, on: Tx, mutable: boolean): Promise<string
     // a signed-off day is never changed outside a rerun: the days of their records and of those that count again; a
     // pulled line has no business date of its own
     const dates = (await tx.selectDistinct({ d: records.businessDate }).from(records).where(comeBack ? or(theirs, comeBack) : theirs)).map((r) => r.d).sort();
-    for (const d of dates) if (await ingestHooks.dayClosed(tx, s, d)) return refuse(`business date ${d} is signed off in a recon. Pulling it again needs a rerun request (later release). Nothing was removed.`);
+    for (const d of dates) if (await ingestHooks.dayClosed(tx, s, d)) return refuse(`business date ${d} is signed off in a recon, so it is final. Nothing was removed.`);
     const counted = byDate([]);
     if (comeBack) {
       // records an earlier pull wrote that one of these replaced or voided count again: their replacement or tombstone goes
@@ -594,6 +696,11 @@ export async function snapshotSource(s: Scope, businessDate: string, on: Tx): Pr
     }
     const kept = await inScope(s, on, async (tx) => {
       await sourceLock(tx, s.sourceId);
+      // signed off while it loaded (a sign-off takes this lock too): final, the active snapshot stays
+      if (await ingestHooks.dayClosed(tx, s, businessDate)) {
+        await tx.update(sourceSnapshots).set({ status: "failed", error: SIGNED_OFF_SNAPSHOT(businessDate), finishedAt: NOW }).where(eq(sourceSnapshots.id, id));
+        return "closed" as const;
+      }
       // a pull that gave no record never replaces a date that has data: no rows (an empty table, a wrong filter, a day
       // not loaded yet), or every row quarantined (a changed format, a wrong column); its quarantined lines stay
       if (counts.ok === 0) {
@@ -613,7 +720,7 @@ export async function snapshotSource(s: Scope, businessDate: string, on: Tx): Pr
       if (counts.ok > 0) await delivered(tx, s, l, [businessDate]); // an empty snapshot completes nothing
       return false;
     });
-    return kept ? "failed" : "active";
+    return kept === "closed" ? "day_closed" : kept ? "failed" : "active";
   } catch (e) {
     const reason = e instanceof ConnectorError ? e.message : "The snapshot stopped on an unexpected error.";
     await inScope(s, on, (tx) => tx.update(sourceSnapshots).set({ status: "failed", rows: counts.added, error: reason, finishedAt: NOW })
@@ -1140,7 +1247,7 @@ export function runSourceNow(ctx: Ctx, id: string, b: RunSourceBody): Promise<Ru
       if (!b.businessDate) throw new ApiError("bad_request", "Name the business date to pull again.");
       if (b.businessDate > todayIn(new Date())) throw new ApiError("bad_request", `Business date ${b.businessDate} hasn't started yet. Pull a date up to today.`);
       if (await ingestHooks.dayClosed(tx, scope, b.businessDate)) {
-        throw new ApiError("day_closed", `Day ${b.businessDate} is signed off in a recon. Pulling it again needs a rerun request (later release).`);
+        throw new ApiError("day_closed", `Business date ${b.businessDate} is signed off in a recon, so it is final. Nothing was changed.`);
       }
       job = await enqueue(QUEUES.ingestSnapshot, { ...scope, businessDate: b.businessDate }, { key: `${s.id}:${b.businessDate}` });
     } else {

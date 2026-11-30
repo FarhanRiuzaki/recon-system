@@ -16,7 +16,8 @@ import { one, pageQuery, sortSql } from "../../kernel/pagination";
 import { activity, recordActivity } from "../audit";
 import type { Ctx } from "../auth";
 import { todayIn } from "../ingest";
-import { reconConfigs } from "../recon";
+import { reconConfigs, reconSourceUses } from "../recon";
+import { tryConfigLock, trySourceLock } from "../../kernel/locks";
 import { users } from "../users";
 import { withSpace } from "../spaces";
 import { approvalRequests } from "../approvals";
@@ -131,6 +132,17 @@ export function signoffStep(ctx: Ctx, configId: string, b: SignoffBody, step: "p
     const c = await configOf(tx, spaceId, configId);
     const key = and(eq(reconDays.spaceId, spaceId), eq(reconDays.configId, configId), eq(reconDays.businessDate, b.date));
     if (b.date > todayIn(new Date())) throw new ApiError("invalid_state", `${dayText(b.date)} hasn't started yet. Sign off a day up to today.`);
+    // signing freezes the day: never while a run of the recon or an ingest step of one of its sources works (they take
+    // these locks too; the config first, then the sources by id, so two sign-offs never wait on each other crosswise).
+    // Not waited for: a run or a file can take longer than a request may.
+    if (step === "sign") {
+      if (!(await tryConfigLock(tx, configId))) throw new ApiError("invalid_state", "A run of this recon is working right now, so the day can't be signed off yet. Sign it off when the run ends.");
+      const used = await tx.selectDistinct({ id: reconSourceUses.sourceId }).from(reconSourceUses)
+        .where(and(eq(reconSourceUses.spaceId, spaceId), eq(reconSourceUses.configId, configId))).orderBy(reconSourceUses.sourceId);
+      for (const u of used) {
+        if (!(await trySourceLock(tx, u.id))) throw new ApiError("invalid_state", "A source of this recon is taking in data right now, so the day can't be signed off yet. Try again in a moment.");
+      }
+    }
     const [d] = await tx.select().from(reconDays).where(key).for("update");
     const stage = d?.signedAt ? "signed" : d?.preparedAt ? "prepared" : "open";
     if (step === "prepare" && stage !== "open") throw new ApiError("invalid_state", `${dayText(b.date)} is ${stage} already.`);

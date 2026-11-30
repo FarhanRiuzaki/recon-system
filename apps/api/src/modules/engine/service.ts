@@ -41,7 +41,7 @@ import { readableSources } from "../sources";
 import { withSpace } from "../spaces";
 import { matchGroups, matchMembers, reconDays, reconIntakeMarks, reconItems, reconRuns, reconSimChanges } from "./schema";
 import { groupBreakSql, nearMissSql, type NearMissReason, tieBreakSql } from "./sql/breaks";
-import { closeReplacedSql, intakeSql, reverseReplacedSql } from "./sql/intake";
+import { changedByHandSql, closeReplacedSql, intakeSql, keptDeletedByHandSql, type KeptReason, lockDeletedByHandSql, reverseDeletedByHandSql, reverseReplacedSql, seqMarkSql, signedOffKeptSql } from "./sql/intake";
 import { breakOpenSql } from "./sql/days";
 import { analyzeSql, analyzeTableSql, runHasRecordsSql } from "./sql/runs";
 import { rollBackRuns } from "./rollback";
@@ -67,7 +67,39 @@ export type RunCounters = {
   intake: { a: number; b: number }; replaced: { a: number; b: number }; passes: Record<string, PassCounters>; open: { a: number; b: number };
   /** The carry over this run resolved (always = from the oldest unmatch): its windows read it back, so they don't move later. */
   carry?: number;
+  /** Matches made by hand or forced the run undid, kept with a deleted record, or found changed (ByHand); absent when none. */
+  byHand?: ByHand;
+  /** Items whose record was replaced or deleted on a signed-off day, left as they are (owner, 30 Nov); absent when none. */
+  signedOffKept?: number;
+  /** Per source and business date, the highest records.seq the reads of changed matches made by hand had seen (changedByHandSql). Not answered. */
+  handSeq?: HandSeq;
 };
+type Listed = { groupId: string; businessDate: string; itemId: string; ref: string | null };
+/**
+ * A run's matches made by hand or forced (owner, 30 Nov), each list the first BY_HAND_LISTED with a member to open:
+ * `reversed` undone because a record they held was deleted at the source; `keptDeleted` still holding one, with why
+ * (KEPT_REASONS; said on every run while they stand); `changed` kept although a record they hold changed at the source
+ * since the previous live run read.
+ */
+export type ByHand = {
+  reversed: number; reversedGroups: Listed[]; keptDeleted: number; keptDeletedGroups: (Listed & { reason: KeptReason })[]; changed: number; groups: Listed[];
+};
+/** Source id → business date → records.seq (changedByHandSql's marks). */
+type HandSeq = Record<string, Record<string, number>>;
+/** How many business dates' marks a run keeps per source (the latest): a date read again after that reports its changes again. */
+const HAND_SEQ_DATES = 62;
+/** The previous marks with this run's over them, the latest HAND_SEQ_DATES dates per source. */
+function mergeSeq(had: HandSeq, now: HandSeq): HandSeq {
+  const out: HandSeq = {};
+  for (const id of new Set([...Object.keys(had), ...Object.keys(now)])) {
+    const all = { ...had[id], ...now[id] };
+    out[id] = Object.fromEntries(Object.entries(all).sort(([a], [b]) => (a < b ? 1 : -1)).slice(0, HAND_SEQ_DATES));
+  }
+  return out;
+}
+const byHandOf = (c: RunCounters): ByHand => (c.byHand ??= { reversed: 0, reversedGroups: [], keptDeleted: 0, keptDeletedGroups: [], changed: 0, groups: [] });
+/** How many changed matches made by hand a run lists (its count holds them all). */
+export const BY_HAND_LISTED = 50;
 export type RunInput = {
   spaceId: string; configId: string; versionId: string; mode: RunMode;
   /** Business dates (yyyy-mm-dd), at most RANGE_MAX_DAYS; both default to today in Asia/Jakarta. */
@@ -137,7 +169,8 @@ export async function load(tx: InTx, spaceId: string, spec: ReconSpec): Promise<
   const sides = spec.sides.map((s) => {
     const src = found.get(s.source_id);
     if (!src?.spec) throw new ApiError("bad_request", `Side ${s.key.toUpperCase()}: this space can't read a published version of its source.`);
-    return { key: s.key, sourceSpaceId: src.spaceId, sourceId: s.source_id, fields: recordFields(src.spec), negate: s.amount_sign === "negate", snapshot: src.spec.input.kind === "db_snapshot", spec: src.spec };
+    return { key: s.key, sourceSpaceId: src.spaceId, sourceId: s.source_id, fields: recordFields(src.spec), negate: s.amount_sign === "negate", snapshot: src.spec.input.kind === "db_snapshot",
+      mutable: src.spec.mutable, voids: src.spec.mutable && !!src.spec.deleted_when, spec: src.spec };
   });
   const check = checkReconSpec(spec, [{ spec: sides[0]!.spec, currencies: [] }, { spec: sides[1]!.spec, currencies: [] }]);
   if (check.errors.length) throw new ApiError("bad_request", check.errors[0]!);
@@ -334,7 +367,22 @@ export async function execRun(on: Tx, spaceId: string, runId: string, o: { finis
               const [cur] = await tx.select({ ct: sourceCursors.completeThrough }).from(sourceCursors)
                 .where(and(eq(sourceCursors.spaceId, side.sourceSpaceId), eq(sourceCursors.sourceId, side.sourceId)));
               ct = cur?.ct?.toISOString() ?? null;
-              // a group holding a replaced record is reversed first (REC-FUT-15), so its replaced member closes below
+              // a match made by hand or forced holding a record deleted at the source (owner, 30 Nov), once a step: a
+              // source that deletes rows only; locked first, then decided on a fresh snapshot (lockDeletedByHandSql)
+              if (s === 0 && !simRunId && sides.some((x) => x.voids)) {
+                const locked = await one<{ ids: string[] }>(tx, lockDeletedByHandSql(c(tx)));
+                if (locked.ids.length) {
+                  const undone = await one<{ n: number; groups: ByHand["reversedGroups"] } & Dated>(tx, reverseDeletedByHandSql(c(tx), locked.ids, BY_HAND_LISTED));
+                  touch(undone);
+                  if (undone.n) {
+                    const h = byHandOf(counters);
+                    h.reversed += undone.n;
+                    h.reversedGroups = [...h.reversedGroups, ...undone.groups].slice(0, BY_HAND_LISTED);
+                  }
+                }
+              }
+              // a group holding a replaced record is reversed first (REC-FUT-15), so its replaced member closes below;
+              // what a signed-off day holds stays as it is (owner, 30 Nov; counted at the run's end)
               touch(await one<Dated>(tx, reverseReplacedSql(c(tx), s)));
               const closed = await one<{ n: number } & Dated>(tx, closeReplacedSql(c(tx), s));
               touch(closed);
@@ -395,6 +443,40 @@ export async function execRun(on: Tx, spaceId: string, runId: string, o: { finis
       )).groupBy(reconItems.side);
       counters.open = { a: 0, b: 0 };
       for (const r of open) counters.open[r.side as "a" | "b"] = r.n;
+      // matches made by hand or forced (owner, 30 Nov), over the run's dates only: those still holding a record deleted
+      // at the source and why each is kept (a source that deletes rows only); those holding a record changed at the
+      // source since the previous live run read (a source whose rows change only), never reversed
+      if (!simRunId && sides.some((x) => x.voids)) {
+        const kept = await one<{ total: number; groups: ByHand["keptDeletedGroups"] }>(tx, keptDeletedByHandSql({ spaceId, configId, sides, from: first, to, limit: BY_HAND_LISTED }));
+        if (kept.total) Object.assign(byHandOf(counters), { keptDeleted: kept.total, keptDeletedGroups: kept.groups });
+      }
+      if (!simRunId && sides.some((x) => x.mutable)) {
+        // per source and business date, where the last live run reading that date stopped (records.seq): the previous
+        // live run's marks carry every date read lately; a date none read yet reports every change (twice rather than never)
+        const [prev] = await tx.select({ seq: sql<HandSeq | null>`${reconRuns.counters}->'handSeq'` }).from(reconRuns).where(and(eq(reconRuns.spaceId, spaceId), eq(reconRuns.configId, configId),
+          ne(reconRuns.id, runId), ne(reconRuns.mode, "simulation"), eq(reconRuns.status, "succeeded"), sql`${reconRuns.startedAt} < ${run.startedAt.toISOString()}::timestamptz`))
+          .orderBy(sql`${reconRuns.startedAt} desc`).limit(1);
+        const raw: unknown = typeof prev?.seq === "string" ? JSON.parse(prev.seq) : prev?.seq;
+        // a run before marks per date kept one number per source: none counts then (each change reported again, once)
+        const had: HandSeq = raw && typeof raw === "object" && Object.values(raw).every((v) => v && typeof v === "object") ? raw as HandSeq : {};
+        // this read's marks first: a record of a date committed after them has a higher seq, so the next run reading it sees it
+        const marks: HandSeq = {};
+        for (const x of sides) {
+          const m = await tx.execute(seqMarkSql(x, first, to)) as unknown as { d: string; seq: string }[];
+          const own = (marks[x.sourceId] ??= {});
+          for (const r of m) own[r.d] = Math.max(own[r.d] ?? 0, Number(r.seq));
+        }
+        const after = sides.map((x) => had[x.sourceId] ?? {}) as [Record<string, number>, Record<string, number>];
+        const changed = await one<{ total: number; groups: ByHand["groups"] }>(tx, changedByHandSql({ spaceId, configId, sides, from: first, to, after, limit: BY_HAND_LISTED }));
+        if (changed.total) Object.assign(byHandOf(counters), { changed: changed.total, groups: changed.groups });
+        counters.handSeq = mergeSeq(had, marks);
+      }
+      // items of signed-off days left as they are although their record changed or was deleted (owner, 30 Nov): once a
+      // run, over its dates; only a source whose records can stop counting (a mutable one, a snapshot) has any
+      if (!simRunId && sides.some((x) => x.mutable || x.snapshot)) {
+        const kept = await one<{ n: number }>(tx, signedOffKeptSql({ spaceId, configId, sides, current: currentRecord(tx)!, from: first, to }));
+        if (kept.n) counters.signedOffKept = kept.n;
+      }
       // succeeded first (only while running, under the row lock), then what comes with it
       await tx.update(reconRuns).set({ counters, status: "succeeded", finishedAt: sql`now()` }).where(and(mine, eq(reconRuns.status, "running")));
       await o.finish?.(tx);
@@ -511,7 +593,7 @@ const iso = (d: Date | null) => d?.toISOString() ?? null;
 
 /** A run's counters as answered: the projection a simulation stores beside them is its own field. */
 const withoutProjection = (c: unknown): RunCounters => {
-  const { projection: _, ...rest } = c as RunCounters & { projection?: unknown };
+  const { projection: _, handSeq: _seq, ...rest } = c as RunCounters & { projection?: unknown };
   return rest;
 };
 

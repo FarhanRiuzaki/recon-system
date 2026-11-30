@@ -63,7 +63,7 @@ export function RunDialog({ feedId, feedName, dates, onClose, onStarted }: {
   const revising = revised.length > 0 && !dryRun;
   const reason = tooMany ? `A run takes at most ${RUN_DATES_MAX} MIS dates; ${dates.length} are chosen. Choose fewer.`
     : q.data?.blocked ?? (!q.data ? "Reading what the run would do with each date."
-      : signed.length ? `${signed.map(day).join(", ")} ${signed.length === 1 ? "is" : "are"} signed off in a recon: leave ${signed.length === 1 ? "it" : "them"} out of the run. Changing a signed-off date needs a rerun request in the recon.` : null);
+      : signed.length ? `${signed.map(day).join(", ")} ${signed.length === 1 ? "is" : "are"} signed off in a recon: leave ${signed.length === 1 ? "it" : "them"} out of the run. A signed-off date is final.` : null);
 
   /** Queues the run; throws for the confirmation, which shows the failure itself. */
   async function send() {
