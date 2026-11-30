@@ -19,6 +19,12 @@ const TYPES: Record<(typeof TLHIST_COLUMNS)[number], string> = {
 export type TlhistRow = Partial<Record<(typeof TLHIST_COLUMNS)[number], string | number | null>>;
 
 let source: Awaited<ReturnType<typeof sourceDb>> | undefined;
+/**
+ * The real importsHooks.connect, kept from the first install: a file that calls fakeDwh() again in each beforeEach
+ * would else restore the stand-in it installed before, and the stand-in would leak into the files after it (a host
+ * connection test meant to be refused then connected).
+ */
+let original: typeof importsHooks.connect | undefined;
 
 /**
  * (Re)creates an empty HISTORY_TLHIST in the source test database and points importsHooks.connect at it. One raw
@@ -29,7 +35,7 @@ export async function fakeDwh(): Promise<{ insert: (rows: TlhistRow[]) => Promis
   await sql.unsafe(`DROP TABLE IF EXISTS "HISTORY_TLHIST"`);
   await sql.unsafe(`CREATE TABLE "HISTORY_TLHIST" (${TLHIST_COLUMNS.map((c) => `"${c}" ${TYPES[c]}`).join(", ")})`);
   const connect = () => connectorFor("postgres", secret, { tls: false, connectTimeoutSeconds: 5, statementTimeoutMs: 10_000 });
-  const before = importsHooks.connect;
+  original ??= importsHooks.connect;
   importsHooks.connect = () => connect();
   return {
     connect,
@@ -39,7 +45,7 @@ export async function fakeDwh(): Promise<{ insert: (rows: TlhistRow[]) => Promis
         await sql.unsafe(`INSERT INTO "HISTORY_TLHIST" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
       }
     },
-    restore: () => { importsHooks.connect = before; },
+    restore: () => { if (original) importsHooks.connect = original; },
   };
 }
 
