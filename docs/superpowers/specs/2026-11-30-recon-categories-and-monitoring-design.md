@@ -146,3 +146,8 @@ must not change a transaction's identity, or the sources reading the stg table (
   pending change needing a rerun request.
 - **Seen in Monitoring**: a date's versions and their diff; rolling a date back = applying an earlier version the same
   way.
+- **Decisions, 30 Nov (later):** the dedupe key only (no whole-row fallback): the developer or user must know and set
+  it; a run of an IMPORTED date updates only the rows that changed. A business date **signed off** in any recon reading
+  the feed's table can't be run from the feed (as recon and source rollbacks already refuse it). Recon: automatic
+  matches whose record was replaced are reversed and paired again at the recon's next run (REC-FUT-15, live since
+  22 Nov); a **manual** match whose record changed is kept and flagged **Changed after match**.
