@@ -126,3 +126,23 @@ new endpoints and a real 404 on both pages.
 Right after the migration, before anyone creates a recon: create the Recon category **Biller**, then set it on the
 recons **REKON KAI**, **REKON GARUDA** and **REKON INDOVISION** (space CTOP ECRS), through the app's own functions so
 each change is in the activity log. Kofis, Kofis New and Kofis Newest stay Uncategorized until the owner picks theirs.
+
+## 8. Revised source data (design agreed with the owner, 30 Nov; not built yet)
+
+Data at the source (DWH or a file) may change after it was loaded, for host and biller feeds alike. A date read again
+must not change a transaction's identity, or the sources reading the stg table (mutable, key `uuid`) store it twice.
+
+- **Business key per feed** = the table's dedupe key, editable after the table exists ("Change dedupe key": checks the
+  rows already there stay unique under the new key, then swaps the stg unique index in one step, in the activity
+  log). For the host feeds: **date + ref_id + ref_number** (owner, 30 Nov). `amount` is out: a corrected amount is a
+  change, not a new transaction. ref_id alone isn't unique: a failed attempt and its retry share it (stg_kai_host and
+  stg_garuda_host, 3 Nov), with different ref_numbers.
+- **A date read again** is compared row by row on that key: same → untouched; changed → updated in place (`uuid` kept,
+  `updated_at` new, the old values kept in a versions table); new → added; gone from the source → soft-deleted
+  (`deleted_at`), never removed. History records the version with its counts (changed, added, deleted).
+- **Downstream**: sources read only rows whose `updated_at` moved, so a change supersedes the old record (same `uuid`)
+  and a soft delete voids it (new support in Sources); recon reopens the matches of replaced or voided records at its
+  next run (REC-FUT-15, to verify). A business date signed off in a recon isn't changed: the revision waits as a
+  pending change needing a rerun request.
+- **Seen in Monitoring**: a date's versions and their diff; rolling a date back = applying an earlier version the same
+  way.
