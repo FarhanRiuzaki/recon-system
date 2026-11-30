@@ -32,8 +32,8 @@ export function refreshScope(path: string, tab: string | null = null): readonly 
   if (path === "/audit/activity" || path === "/audit/auth") return ["audit"];
   if (path === "/me/sessions") return ["me"];
   if (path === "/integrations/calls") return ["integrations"];
-  // the Import section's monitoring and feed list (a feed's own page is its setup form: no refetch under its input)
-  if (path === "/imports/monitoring" || path === "/imports/feeds") return ["imports"];
+  // the Import section's monitoring, a feed's page under it and the feed list (a feed's own page is its setup form: no refetch under its input)
+  if (path === "/imports/monitoring" || path === "/imports/feeds" || /^\/imports\/monitoring\/[^/]+$/.test(path)) return ["imports"];
   // a space's pages with data (owner, 22 Nov: the header's refresh on every module that has it)
   const page = /^\/spaces\/[^/]+\/(.+)$/.exec(path)?.[1];
   if (!page) return null;

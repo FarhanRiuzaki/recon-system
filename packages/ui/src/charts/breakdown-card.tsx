@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { DataRegion } from "../ds/data-region";
 import { Panel } from "../ds/panel";
 import { Truncate } from "../ds/truncate";
-import { type BreakdownPart, breakdown, rowLimit } from "../lib/breakdown";
+import { type BreakdownPart, breakdown, OTHER_ID, rowLimit } from "../lib/breakdown";
 import { cn } from "../lib/cn";
 import { formatNumber } from "../lib/format";
 import { NumberTween, Reveal, Stagger, useNewKeys } from "../motion";
@@ -51,7 +51,7 @@ function BreakdownSkeleton({ rows }: { rows: number }) {
  *   once (no width animation, §8). Reduced motion: no sweep, no count, no glide, no wash.
  * Needs a `TooltipProvider` above it (the app shell has one).
  */
-export function BreakdownCard({ title, parts, otherLabel, empty, state = "data", format = formatNumber, max = 5, unit, description, icon, actions, footnote, error, onRetry, className }: {
+export function BreakdownCard({ title, parts, otherLabel, empty, state = "data", format = formatNumber, max = 5, unit, description, icon, actions, footnote, error, onRetry, className, onSelect, selected = [], order = "size" }: {
   title: string; parts: readonly BreakdownPart[];
   /** Label of the row that sums the parts past `max`. */
   otherLabel: string;
@@ -66,37 +66,63 @@ export function BreakdownCard({ title, parts, otherLabel, empty, state = "data",
   description?: ReactNode; icon?: IconData; actions?: ReactNode; footnote?: ReactNode;
   /** The cause under the error state, or the text of the stale notice. */
   error?: string; onRetry?: () => void; className?: string;
+  /**
+   * Makes each named row a toggle button (`aria-pressed` = its id is in `selected`, the selected tint while it is): a
+   * part that filters the list below the card, as a selectable StatTile. The folded row is no part: it stays text.
+   */
+  onSelect?: (id: string) => void; selected?: readonly string[];
+  /**
+   * `given`: the rows in the parts' order, none folded (`max` and `otherLabel` unused), for a fixed set the reader acts
+   * on, such as states where the smallest is the one that matters; a selected part at 0 keeps its row. Default `size`:
+   * largest first, folded past `max`.
+   */
+  order?: "size" | "given";
 }) {
-  const { total, ids, rows } = breakdown(parts, otherLabel, max);
+  // a selected part keeps its row at 0 in the given order, so the filter it stands for stays visible and pressed
+  const { total, ids, rows } = breakdown(parts, otherLabel, max, { order, keep: order === "given" ? selected : [] });
   // Every counted part, not the rows: a part that leaves the fold was there all along, and the folded row is no part.
   const fresh = useNewKeys(ids, { enabled: true });
+  /** Whether row `id` is a toggle: with onSelect, every named row (the folded one sums several parts). */
+  const pick = (id: string) => !!onSelect && id !== OTHER_ID;
   const color = (r: { slot: number | null; color?: string }) => r.color ?? (r.slot == null ? OTHER_COLOR : colorAt(r.slot));
   // While loading, Reveal renders the skeleton instead of this region.
   const view = state === "loading" ? "data" : state !== "error" && rows.length === 0 ? "empty" : state;
   return (
     <Panel title={title} description={description} icon={icon} actions={actions} footnote={footnote} className={className}>
       <div data-slot="breakdown-card">
-        <Reveal loading={state === "loading"} skeleton={<BreakdownSkeleton rows={rowLimit(max)} />}>
+        <Reveal loading={state === "loading"} skeleton={<BreakdownSkeleton rows={order === "given" ? Math.max(1, parts.length) : rowLimit(max)} />}>
           <DataRegion state={view} empty={{ icon: PieChartIcon, ...empty }} error={error} onRetry={onRetry}>
             <p className="text-stat tabular text-fg">
               <NumberTween value={total} format={format} />
               {unit && <span className="ml-1 text-body font-normal tracking-normal text-fg-3">{unit}</span>}
             </p>
             <div aria-hidden="true" className="chart-hbar flex h-2 gap-1">
-              {rows.map((r) => (
+              {rows.filter((r) => r.value > 0).map((r) => (
                 <span key={r.id} className="chart-stripes h-full min-w-1 rounded-full" style={{ flexGrow: r.share, flexBasis: 0, backgroundColor: color(r) }} />
               ))}
             </div>
             {/* min-w-0: a grid item (DataRegion) would otherwise grow to its longest label instead of clipping it. */}
             <Stagger reorder as="ul" label={title} className="min-w-0">
-              {rows.map((r) => (
-                <li key={r.id} className={cn(ROW, "rounded-sm", fresh.has(r.id) && "motion-safe:animate-row-new")}>
+              {rows.map((r) => {
+                const cells = <>
                   <span aria-hidden="true" className="size-2 shrink-0 rounded-full" style={{ backgroundColor: color(r) }} />
-                  <span className="min-w-0 flex-1 text-body-sm text-fg-2"><Truncate title={r.label}>{r.label}</Truncate></span>
+                  {/* inside a button no tab stop may nest: a cut label keeps its full text in the title only */}
+                  <span className="min-w-0 flex-1 text-body-sm text-fg-2">{pick(r.id) ? <span className="block truncate" title={r.label}>{r.label}</span> : <Truncate title={r.label}>{r.label}</Truncate>}</span>
                   <span className="shrink-0 text-body-sm tabular text-fg">{format(r.value)}</span>
                   <span className="w-10 shrink-0 text-right text-caption tabular text-fg-3">{r.shareText}</span>
-                </li>
-              ))}
+                </>;
+                return (
+                  <li key={r.id} className={cn(!pick(r.id) && ROW, "rounded-sm", fresh.has(r.id) && "motion-safe:animate-row-new")}>
+                    {pick(r.id) ? (
+                      <button type="button" aria-pressed={selected.includes(r.id)} onClick={() => onSelect!(r.id)}
+                        className={cn(ROW, "-mx-1.5 w-[calc(100%+0.75rem)] cursor-pointer rounded-sm px-1.5 text-left outline-none hover:bg-tray focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-0 focus-visible:outline-primary",
+                          selected.includes(r.id) && "bg-row-selected hover:bg-row-selected")}>
+                        {cells}
+                      </button>
+                    ) : cells}
+                  </li>
+                );
+              })}
             </Stagger>
           </DataRegion>
         </Reveal>

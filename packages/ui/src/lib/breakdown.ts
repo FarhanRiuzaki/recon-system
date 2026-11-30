@@ -12,6 +12,13 @@ import { MAX_SERIES } from "./series";
 export type BreakdownPart = { id?: string; label: string; value: number; slot?: number; color?: string };
 export type BreakdownRow = { id: string; label: string; value: number; slot: number | null; color?: string; share: number; shareText: string };
 
+/**
+ * `order: "given"`: the parts in the caller's order, every one its own row (none folded: a set of states the reader
+ * acts on, where the smallest is often the one that matters); `keep` = ids whose row stays at 0 (a part selected as a
+ * filter that now counts none). The default orders by size and folds past `max`.
+ */
+export type BreakdownOptions = { order?: "size" | "given"; keep?: readonly string[] };
+
 /** Key of the folded row. */
 export const OTHER_ID = "__other";
 
@@ -25,7 +32,8 @@ export const rowLimit = (max: number) => (Number.isNaN(max) ? 5 : Math.min(MAX_S
  * `distribution`: whole percentages that sum to 100, "<1%" for a visible part under 0.5 %.
  * `ids` = every counted part, largest first, the folded ones included.
  */
-export function breakdown(parts: readonly BreakdownPart[], otherLabel: string, max = 5): { total: number; ids: string[]; rows: BreakdownRow[] } {
+export function breakdown(parts: readonly BreakdownPart[], otherLabel: string, max = 5, opts: BreakdownOptions = {}): { total: number; ids: string[]; rows: BreakdownRow[] } {
+  if (opts.order === "given") return inGivenOrder(parts, opts.keep ?? []);
   const limit = rowLimit(max);
   const ranked = parts.map((p, at) => ({ id: p.id ?? p.label, label: p.label, value: p.value, slot: p.slot, color: p.color, at }))
     .filter((p) => Number.isFinite(p.value) && p.value > 0)
@@ -45,4 +53,20 @@ export function breakdown(parts: readonly BreakdownPart[], otherLabel: string, m
   // The share rounding lives in distribution(); slot = position keeps this order, the empty label keeps it from folding.
   const d = distribution(kept.map((p, i) => ({ label: "", value: p.value, slot: i })), kept.length);
   return { total: d.total, ids: ranked.map((p) => p.id), rows: kept.map((p, i) => ({ ...p, share: d.parts[i]!.share, shareText: shareLabel(d.parts[i]!) })) };
+}
+
+/** breakdown() in the caller's order (BreakdownOptions): no fold; a kept part at 0 is a row with a 0 % share. */
+function inGivenOrder(parts: readonly BreakdownPart[], keep: readonly string[]): { total: number; ids: string[]; rows: BreakdownRow[] } {
+  const shown = parts.map((p, at) => ({ id: p.id ?? p.label, label: p.label, value: p.value, slot: p.slot ?? at % MAX_SERIES, color: p.color }))
+    .filter((p) => Number.isFinite(p.value) && (p.value > 0 || (p.value === 0 && keep.includes(p.id))));
+  const counted = shown.filter((p) => p.value > 0);
+  const d = distribution(counted.map((p, i) => ({ label: "", value: p.value, slot: i })), counted.length);
+  return {
+    total: d.total, ids: counted.map((p) => p.id),
+    rows: shown.map((p) => {
+      const at = counted.indexOf(p);
+      const share = at < 0 ? { share: 0, shareText: "0%" } : { share: d.parts[at]!.share, shareText: shareLabel(d.parts[at]!) };
+      return { id: p.id, label: p.label, value: p.value, slot: p.slot, ...(p.color ? { color: p.color } : {}), ...share };
+    }),
+  };
 }

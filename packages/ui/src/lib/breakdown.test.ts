@@ -77,3 +77,22 @@ describe("a part's own colour (review 24 Nov: a reason in the hue of its chip)",
     expect(rows[1]!.slot).not.toBeNull();
   });
 });
+
+describe("breakdown in the given order (order: given)", () => {
+  const parts = [{ id: "a", label: "A", value: 1 }, { id: "b", label: "B", value: 50 }, { id: "c", label: "C", value: 0 }, { id: "d", label: "D", value: 2 },
+    { id: "e", label: "E", value: 3 }, { id: "f", label: "F", value: 4 }, { id: "g", label: "G", value: 5 }];
+  it("keeps the caller's order and folds nothing, past six parts too", () => {
+    const r = breakdown(parts, "Other", 3, { order: "given" });
+    expect(r.rows.map((x) => x.id)).toEqual(["a", "b", "d", "e", "f", "g"]);
+    expect(r.total).toBe(65);
+    expect(r.rows.reduce((n, x) => n + Number(x.shareText.replace(/\D/g, "") || 0), 0)).toBe(100);
+  });
+  it("a kept part at 0 stays as a 0 % row, uncounted", () => {
+    const r = breakdown(parts, "Other", 5, { order: "given", keep: ["c"] });
+    expect(r.rows.map((x) => [x.id, x.value, x.shareText]).slice(1, 3)).toEqual([["b", 50, "77%"], ["c", 0, "0%"]]);
+    expect(r.ids).not.toContain("c");
+  });
+  it("the default order is unchanged: by size, folded past max", () => {
+    expect(breakdown(parts, "Other", 3).rows.map((x) => x.id)).toEqual(["b", "g", "__other"]);
+  });
+});

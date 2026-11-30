@@ -24,6 +24,7 @@ describe("navbar time controls", () => {
     expect(refreshScope("/imports/feeds")).toEqual(["imports"]);
     expect(refreshScope("/imports/feeds/new")).toBeNull();
     expect(refreshScope("/imports/feeds/f1")).toBeNull();
+    expect(refreshScope("/imports/monitoring/f1")).toEqual(["imports"]);
   });
   it("a space's pages with data refresh their modules; a wizard and a recon's builder never (owner, 22 Nov)", () => {
     const sp = "/spaces/s1";

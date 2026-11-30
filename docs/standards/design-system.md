@@ -730,6 +730,12 @@ implementation approval waits for review of the delivered revision.
 | Footer | 48 px: "1–25 of 312" fg-3 left · rows-per-page dropdown · pagination right (28 px square buttons radius 10, current = `--tray` fill without a line; `markup.test.ts` "Pagination: the current page is a tray fill without a line") |
 | Density | `data-density="compact"` → rows 36/44 |
 
+Group rows (DEC-067): a list the API sorts in groups (Monitoring's recons by Recon category) passes `group(row)` →
+`{ key, label }`, and the table draws a full-width header row (`tbody` `th`, role `rowheader`, `scope="rowgroup"`, tray
+fill, `label` fg-2) before the first row and before each row whose key differs from the row above; on a phone it is a
+line between the cards (a long name wraps there). Paging stays the list's: a group that runs past the page starts the next page with its header
+again. (`data-table-dom.test.ts` "DataTable group header rows")
+
 Header help (owner, 21 Nov): a column whose meaning isn't plain from its name gets an ⓘ after its header (`InfoTip`;
 `Column.help` in `DataTable`, an `InfoTip` inside `TableHead` in a plain `Table`). One or two sentences, written as
 copy-guide §4 "Help text" says. (`data-table.test.ts` "header help")
@@ -1100,6 +1106,10 @@ Max 3 visible; more collapse into a "+2" chip.
 stacked bar and the parts as ranked rows (colour dot, label, value, share). Written for the starterkit on existing
 parts (`Panel`, `DataRegion`, `Truncate`, `NumberTween`, `Stagger`, the chart slots); it uses no Recharts, so it is
 exported statically like `DistributionBar`. It has no Figma node yet (DEC-031).
+- **Selectable parts** (DEC-067): with `onSelect(id)` each named row is a toggle button (`aria-pressed` while its id
+  is in `selected`, the `--row-selected` tint), a part that filters the list below the card, as a selectable
+  `StatTile`; the folded row sums several parts and stays text. A part may wear a status mark (`color`) when the parts
+  are states (Monitoring's MIS date summary). (`breakdown-card.test.ts` "selectable parts")
 - **Use it** for one total split into 2–6 parts where the reader needs each part's value and share as text.
   `DistributionBar` with legend cards (§6.5) is for 2–4 parts beside a chart; a ranking of unrelated values is
   `HBarChart` (§6.3).

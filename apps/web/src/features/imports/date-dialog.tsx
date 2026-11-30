@@ -26,9 +26,9 @@ const LIST = "grid divide-y divide-line";
 const ROW = "grid gap-1 py-2.5 first:pt-0 last:pb-0";
 
 /**
- * One cell of Monitoring's grid opened: the date's state, every batch of it in the staging history and every check of
+ * One MIS date of a feed opened (a day of its calendar under Monitoring): the date's state, every batch of it in the staging history and every check of
  * it. A manager may retry a failed date at once; a rerun (it replaces the date's rows) and a lock release confirm first.
- * Mounted on the cell's click, so focus goes back to that cell when it closes (Radix has no trigger to return to).
+ * Mounted on the day's click, so focus goes back to that day when it closes (Radix has no trigger to return to).
  */
 export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string; feedName: string; date: string; onClose: () => void }) {
   const q = useFeedDate(feedId, date);

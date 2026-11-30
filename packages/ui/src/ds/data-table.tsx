@@ -1,6 +1,6 @@
 "use client";
 
-import { type FocusEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type FocusEvent, Fragment, type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { Icon, type IconData } from "../ui/icon";
 import { ArrowDownIcon, ArrowUpIcon, ChevronsUpDownIcon } from "../ui/icons";
 import { cn } from "../lib/cn";
@@ -149,6 +149,13 @@ type Props<T> = {
   /** The viewer's column choice (ColumnsMenu, `ColumnChoice`); a column that can't be hidden (`canHide`) stays.
    *  `undefined` = no choice saved: the `defaultHidden` columns are hidden. */
   hidden?: ColumnChoice;
+  /**
+   * Group header rows, for a list the API sorts in groups (recons by their category): a full-width header row before
+   * the first row and before each row whose group `key` differs from the row above; `null` = no header for that row.
+   * The header names the group (`label`); on a phone it is a line between the cards. Paging stays the list's own: a
+   * group that goes on past the page starts the next page with its header again.
+   */
+  group?: (r: T) => { key: string; label: ReactNode } | null;
 };
 
 /**
@@ -167,7 +174,7 @@ type Props<T> = {
  * difference. The table semantics stay (explicit ARIA roles, which survive the phone's display change), so a screen
  * reader meets the same rows and cells on every width; on the card each meta value is preceded by its header.
  */
-export function DataTable<T>({ columns: all, rows, rowKey, label, loading, error, empty, sort, onSortChange, rowActions, paging, isSelected, rowHeight = "default", highlightNew = false, highlightScope, skeletonRows, hidden }: Props<T>) {
+export function DataTable<T>({ columns: all, rows, rowKey, label, loading, error, empty, sort, onSortChange, rowActions, paging, isSelected, rowHeight = "default", highlightNew = false, highlightScope, skeletonRows, hidden, group }: Props<T>) {
   const fresh = useNewKeys(rows.map(rowKey), { enabled: highlightNew, scope: highlightScope });
   const allRoles = mobileRoles(all);
   const hide = hiddenColumns(hidden, all);
@@ -251,7 +258,8 @@ export function DataTable<T>({ columns: all, rows, rowKey, label, loading, error
   }, [keys]);
   const onRowFocus = (e: FocusEvent) => {
     const tr = (e.target as HTMLElement).closest<HTMLTableRowElement>("tr[data-key]");
-    if (tr) lastRow.current = { key: tr.dataset.key!, index: [...tr.parentElement!.children].indexOf(tr) };
+    // among the record rows only: a group header row is no row of the list
+    if (tr) lastRow.current = { key: tr.dataset.key!, index: [...tr.parentElement!.querySelectorAll(":scope > tr[data-key]")].indexOf(tr) };
   };
 
   if (error) return <div className="p-4"><ErrorState title={error.title} cause={error.cause} onRetry={error.onRetry} /></div>;
@@ -314,10 +322,22 @@ export function DataTable<T>({ columns: all, rows, rowKey, label, loading, error
         <TableBody ref={bodyRef} role="rowgroup" onFocus={onRowFocus} className={cn("max-md:block", loadedLate && "animate-reveal-in", server && "transition-opacity duration-(--dur-fast)", showBusy && "opacity-60")}>
           {skeleton
             ? <SkeletonRows count={skeletonRows ?? server?.pageSize ?? 8} columns={columns} roles={roles} actions={!!rowActions} identity={rowHeight === "identity"} hidden={!showSkeleton} />
-            : data.map((r) => {
+            : data.map((r, i) => {
                 const isNew = fresh.has(rowKey(r));
+                const g = group?.(r) ?? null;
+                const heads = g && (i === 0 || group?.(data[i - 1]!)?.key !== g.key);
                 return (
-                <TableRow key={rowKey(r)} data-key={rowKey(r)} role="row" data-state={isSelected?.(r) ? "selected" : undefined}
+                <Fragment key={rowKey(r)}>
+                {heads && (
+                  <TableRow role="row" data-group={g.key} className="hover:bg-transparent max-md:block max-md:border-b max-md:border-line">
+                    <TableHead role="rowheader" scope="rowgroup" colSpan={columns.length + (rowActions ? 1 : 0)}
+                      className="h-9 bg-tray font-sans text-label font-medium text-fg-2 max-md:block max-md:h-auto max-md:border-b-0 max-md:px-3 max-md:py-2 max-md:whitespace-normal max-md:wrap-anywhere">
+                      {/* the name stays in view while the table scrolls sideways */}
+                      <span className="md:sticky md:left-3">{g.label}</span>
+                    </TableHead>
+                  </TableRow>
+                )}
+                <TableRow data-key={rowKey(r)} role="row" data-state={isSelected?.(r) ? "selected" : undefined}
                   data-new={isNew ? "true" : undefined}
                   className={cn(CARD_ROW, isNew && "motion-safe:animate-row-new")}>
                   {columns.map((c, i) => (
@@ -332,6 +352,7 @@ export function DataTable<T>({ columns: all, rows, rowKey, label, loading, error
                     </TableCell>
                   )}
                 </TableRow>
+                </Fragment>
                 );
               })}
         </TableBody>

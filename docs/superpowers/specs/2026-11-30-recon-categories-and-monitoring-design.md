@@ -100,6 +100,12 @@ Management by exception: the first screen answers "is there anything to do?".
 
 The old date grid leaves the main page. Every region keeps the five states; lists are server-side.
 
+E2E coverage (web, 30 Nov): the E2E stack has no staging database, so every Monitoring read answers 409 "staging isn't
+set up". `responsive.spec.ts` and `a11y.spec.ts` cover /imports/monitoring and /imports/monitoring/[feedId] in that
+state; `no-flicker.spec.ts` leaves them out (a non-200 read isn't prefetched, so the browser reads it after hydration)
+until the E2E stack gets a staging database with demo history. `permissions.spec.ts` checks a Viewer gets 403 on the
+new endpoints and a real 404 on both pages.
+
 ## 7. First deploy (owner, 30 Nov)
 
 Right after the migration, before anyone creates a recon: create the Recon category **Biller**, then set it on the

@@ -208,21 +208,6 @@ export type ImportCheckListQuery = z.infer<typeof ImportCheckListQuery>;
 export const ImportHistoryListQuery = ListQuery.extend({ sort: sortParam(IMPORT_HISTORY_SORTS), date: isoDate.optional(), status: ImportHistoryStatus.optional() });
 export type ImportHistoryListQuery = z.infer<typeof ImportHistoryListQuery>;
 
-/** GET /api/imports/monitor: the MONITOR_DAYS dates ending at `to` (default yesterday, Asia/Jakarta). */
-export const ImportMonitorQuery = z.object({ to: isoDate.optional() });
-export type ImportMonitorQuery = z.infer<typeof ImportMonitorQuery>;
-
-export const ImportCellDto = z.object({
-  date: z.string(),
-  state: ImportDateState,
-  /** Rows of the IMPORTED version; null when none. */
-  rows: z.number().int().nullable(),
-  /** When it was imported, or the last check. */
-  at: z.string().nullable(),
-  message: z.string().nullable(),
-});
-export type ImportCellDto = z.infer<typeof ImportCellDto>;
-
 export const ImportSchedulerDto = z.object({
   state: ImportSchedulerState,
   /** For `lock_left`: the MIS date whose batch is held (Release frees it). */
@@ -239,23 +224,6 @@ export const ImportSchedulerDto = z.object({
   runId: z.string().nullable(),
 });
 export type ImportSchedulerDto = z.infer<typeof ImportSchedulerDto>;
-
-export const ImportMonitorDto = z.object({
-  now: z.string(),
-  workerAlive: z.boolean(),
-  dates: z.array(z.string()),
-  /** Today's cells (the newest date) by state, over every feed. */
-  today: z.record(ImportDateState, z.number().int()),
-  feeds: z.array(z.object({
-    id: z.string(),
-    name: z.string(),
-    historySource: z.string(),
-    schedulerOn: z.boolean(),
-    scheduler: ImportSchedulerDto,
-    cells: z.array(ImportCellDto),
-  })),
-});
-export type ImportMonitorDto = z.infer<typeof ImportMonitorDto>;
 
 /** GET /api/imports/issues: the Monitoring badge. */
 export const ImportIssuesDto = z.object({ count: z.number().int() });

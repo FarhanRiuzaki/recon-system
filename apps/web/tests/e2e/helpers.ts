@@ -178,6 +178,8 @@ export type DemoIds = {
   admin: string; superadmin: string; superadminRole: string; adminRole: string; viewerRole: string; project: string; treasury: string; ctop: string; fico: string;
   /** Treasury's demo sources (apps/api/src/db/seed/demo-sources.ts): file inbox shared to CTOP, snapshot (failed re-pull), snapshot (no active), paused, watermark. */
   biSettlement: string; coreRtgs: string; coreSknbi: string; glNostro: string; bifastIn: string;
+  /** The demo seed's first import feed ("Demo KAI host"): its page under Monitoring. */
+  importFeed: string;
   /** BI settlement file's published version 1 (its version page). */
   biSettlementV1: string;
 };
@@ -206,8 +208,9 @@ export function demoIds(baseURL: string | undefined): Promise<DemoIds> {
     const sources = (await get<{ items: { id: string; code: string }[] }>(`/api/spaces/${out.treasury}/sources?pageSize=25`)).items;
     const source = (code: string) => sources.find((s) => s.code === code)!.id;
     const v1 = (await get<{ items: { id: string; version: number }[] }>(`/api/spaces/${out.treasury}/sources/${source("bi-settlement")}/versions?sort=version`)).items[0]!.id;
+    const importFeed = (await get<{ items: { id: string; name: string }[] }>("/api/imports/feeds?q=Demo%20KAI")).items.find((f) => f.name === "Demo KAI host")!.id;
     await api.dispose();
-    return { ...out, biSettlementV1: v1, biSettlement: source("bi-settlement"), coreRtgs: source("core-rtgs"), coreSknbi: source("core-sknbi"), glNostro: source("gl-nostro-usd"), bifastIn: source("bifast-in") };
+    return { ...out, importFeed, biSettlementV1: v1, biSettlement: source("bi-settlement"), coreRtgs: source("core-rtgs"), coreSknbi: source("core-sknbi"), glNostro: source("gl-nostro-usd"), bifastIn: source("bifast-in") };
   })());
 }
 

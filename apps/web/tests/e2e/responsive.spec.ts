@@ -17,7 +17,9 @@ const SIGNED_IN = [...new Set(NAV.flatMap((n) => [n.href, ...(n.children ?? []).
   "/spaces/{treasury}/sources", "/spaces/{treasury}/sources/{biSettlement}", "/spaces/{treasury}/sources/{biSettlement}?tab=quarantine", "/spaces/{treasury}/sources/{coreRtgs}",
   "/spaces/{treasury}/sources/{glNostro}", "/spaces/{treasury}/sources/{bifastIn}",
   "/spaces/{treasury}/sources/new", "/spaces/{treasury}/sources/{biSettlement}?tab=versions", "/spaces/{treasury}/sources/{biSettlement}?tab=activity",
-  "/spaces/{treasury}/sources/{biSettlement}/versions/{biSettlementV1}", "/spaces/{treasury}/sources/{biSettlement}/versions/new"];
+  "/spaces/{treasury}/sources/{biSettlement}/versions/{biSettlementV1}", "/spaces/{treasury}/sources/{biSettlement}/versions/new",
+  // Monitoring (from NAV above) and a feed's page under it; the E2E stack has no staging database, so both show "Staging isn't set up"
+  "/imports/monitoring/{importFeed}"];
 const SIGNED_OUT = ["/login", "/forgot-password", "/reset-password"];
 /** The blocked "Deactivate user" button of /ds/components (features/ds/pages/components-body.tsx). */
 const BLOCKED_REASON = "This is the last active Superadmin. Make another user Superadmin first.";

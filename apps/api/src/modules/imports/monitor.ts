@@ -1,15 +1,15 @@
 // Monitoring (spec §8, redesigned by DEC-067): per feed and MIS date what arrived, what is late or failed (from
 // import_file_history in staging, whoever wrote it: this engine or import-host), and each scheduler's health (from
 // import_runs, the history's PROCESSING rows and the latest checks). `snapshot` reads it all once for every feed (feeds
-// are few, every read is bounded by them and by the window of MIS dates); the old grid (GET /v1/imports/monitor) and the
-// new Monitoring endpoints (monitoring.ts) both build on it, so a state reads the same everywhere.
+// are few, every read is bounded by them and by the window of MIS dates); the Monitoring endpoints (monitoring.ts) build
+// on it, so a state reads the same everywhere.
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 import type { Page } from "@starterkit/shared/contracts/common";
 import type {
-  ImportCellDto, ImportCheckDto, ImportCheckListQuery, ImportDateDto, ImportFeedSpec, ImportHistoryDto, ImportHistoryListQuery, ImportMonitorDto,
-  ImportMonitorQuery, ImportRunDto, ImportRunListQuery, ImportSchedulerDto,
+  ImportCheckDto, ImportCheckListQuery, ImportDateDto, ImportFeedSpec, ImportHistoryDto, ImportHistoryListQuery, ImportRunDto, ImportRunListQuery,
+  ImportSchedulerDto,
 } from "@starterkit/shared/contracts/imports";
-import { DATE_STATES, type DateState, type HistoryStatus, MONITOR_DAYS, PUNCTUALITY_DAYS } from "@starterkit/shared/imports";
+import { type HistoryStatus, MONITOR_DAYS, PUNCTUALITY_DAYS } from "@starterkit/shared/imports";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import { db } from "../../kernel/db";
 import { notFound } from "../../kernel/errors";
@@ -51,7 +51,6 @@ export const version = (r: Pick<HistoryRow, "status" | "totalRows" | "errorMessa
 });
 export const seen = (c: { at: Date; result: string; message: string | null } | undefined): CheckSeen | null =>
   c ? { at: c.at, result: c.result as CheckSeen["result"], message: c.message } : null;
-const cellDto = (date: string, c: Cell): ImportCellDto => ({ date, state: c.state, rows: c.rows, at: c.at?.toISOString() ?? null, message: c.message });
 
 const runsWithNames = () => db.select({ run: importRuns, byName: users.name }).from(importRuns).leftJoin(users, eq(users.id, importRuns.userId));
 const checksWithNames = () => db.select({ check: importChecks, byName: users.name }).from(importChecks).leftJoin(users, eq(users.id, importChecks.userId));
@@ -146,17 +145,6 @@ export async function snapshot(now: Date, o: { to?: string; days?: number; only?
     };
   });
   return { now, to, window, workerAlive: alive, feeds: out };
-}
-
-/** GET /v1/imports/monitor (the grid Monitoring showed before DEC-067, kept until the web switches): every feed's scheduler and its last MONITOR_DAYS MIS dates up to `to` (default yesterday, WIB). */
-export async function monitor(q: ImportMonitorQuery, now = new Date()): Promise<ImportMonitorDto> {
-  const snap = await snapshot(now, { to: q.to, days: MONITOR_DAYS });
-  const today = Object.fromEntries(DATE_STATES.map((s) => [s, 0])) as Record<DateState, number>;
-  const feeds = snap.feeds.map((f) => {
-    for (const d of f.dates) if (d.date === snap.to) today[d.state]++;
-    return { id: f.id, name: f.name, historySource: f.spec.historySource, schedulerOn: f.schedulerOn, cells: f.dates.map((d) => cellDto(d.date, d)), scheduler: f.scheduler };
-  });
-  return { now: now.toISOString(), workerAlive: snap.workerAlive, dates: snap.window, today, feeds };
 }
 
 async function feedSpec(id: string): Promise<{ spec: ImportFeedSpec }> {

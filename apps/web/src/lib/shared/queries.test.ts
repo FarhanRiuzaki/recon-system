@@ -141,3 +141,12 @@ describe("Recon categories in the lists (DEC-067)", () => {
     expect(q.reconCategoryOptions).toEqual({ key: ["recon", "categories", "options"], url: "/api/recon-categories?pageSize=100&sort=position" });
   });
 });
+
+it("an older Monitoring link of a feed's logs opens that feed's page, on the same log", () => {
+  const id = "0199f0a0-0000-7000-8000-0000000000f1";
+  expect(qi.legacyFeedLogHref(`feed=${id}&log=checks&sort=at`)).toBe(`/imports/monitoring/${id}?log=checks`);
+  expect(qi.legacyFeedLogHref(`feed=${id}`)).toBe(`/imports/monitoring/${id}`);
+  expect(qi.legacyFeedLogHref(`feed=${id}&log=bogus`)).toBe(`/imports/monitoring/${id}`);
+  // not a feed id (nothing to redirect to, nothing to inject): the overview stays
+  expect([qi.legacyFeedLogHref(""), qi.legacyFeedLogHref("feed=..%2F..%2Fx"), qi.legacyFeedLogHref("state=missing")]).toEqual([null, null, null]);
+});

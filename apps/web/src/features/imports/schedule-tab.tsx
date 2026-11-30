@@ -1,6 +1,7 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
+import { useSearchParams } from "next/navigation";
 import { type FormEvent, useState } from "react";
 import { BlockedButton, Facts, Field, FormFooter, FormSection, InputAffix, Panel, SettingsRow, StatusChip, SwitchRow } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL, formatDateTime } from "@starterkit/ui/lib/format";
@@ -226,10 +227,15 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
   );
 }
 
+/** A MIS date of the URL ("YYYY-MM-DD", as Monitoring's Run now links fill them), else null. */
+const urlDate = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
+
 function RunNow({ feed }: { feed: ImportFeedDto }) {
   const qc = useQueryClient();
-  const [from, setFrom] = useState(misDate());
-  const [to, setTo] = useState(misDate());
+  // Monitoring's Run now for missing dates opens this form with them (?from=…&to=…); else yesterday
+  const sp = useSearchParams();
+  const [from, setFrom] = useState(() => urlDate(sp.get("from")) ?? misDate());
+  const [to, setTo] = useState(() => urlDate(sp.get("to")) ?? misDate());
   const [dryRun, setDryRun] = useState(true);
   const [force, setForce] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -248,7 +254,7 @@ function RunNow({ feed }: { feed: ImportFeedDto }) {
     setError(null);
     try {
       const r = await api<ImportRunStartedDto>(feedUrl(feed.id, "run"), { method: "POST", body: JSON.stringify({ from, to, dryRun, force }) });
-      toast(`Queued a ${dryRun ? "dry run" : "run"} of ${r.dates.length === 1 ? r.dates[0] : `${r.dates.length} MIS dates`}. Its result shows in Monitoring, under this feed's runs.`);
+      toast(`Queued a ${dryRun ? "dry run" : "run"} of ${r.dates.length === 1 ? r.dates[0] : `${r.dates.length} MIS dates`}. Its result shows in Monitoring, on this feed's page under Runs.`);
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
     } catch (x) {
       setError(errorText(x));

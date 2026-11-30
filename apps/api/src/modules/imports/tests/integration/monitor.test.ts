@@ -1,14 +1,15 @@
-// Monitoring over staging history written as import-host writes it: cells, scheduler states, the badge, a date opened,
+// Monitoring's snapshot over staging history written as import-host writes it: date states, scheduler states, the badge, a date opened,
 // the history, run and check pages.
 import { beforeEach, describe, expect, it } from "bun:test";
 import type { Page } from "@starterkit/shared/contracts/common";
-import type { ImportCheckDto, ImportDateDto, ImportHistoryDto, ImportMonitorDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
+import type { ImportCheckDto, ImportDateDto, ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
+import { MONITOR_DAYS } from "@starterkit/shared/imports";
 import { eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { historyRow, resetStaging } from "../../../../../test/helpers/staging";
 import { db } from "../../../../kernel/db";
 import { users } from "../../../users";
-import { monitor } from "../../monitor";
+import { type Snapshot, snapshot } from "../../monitor";
 import { issues } from "../../monitoring";
 import { jakartaAt } from "../../rules";
 import { importChecks, importFeeds, importHeartbeat, importRuns } from "../../schema";
@@ -36,7 +37,9 @@ beforeEach(async () => {
   ]);
 });
 
-const cells = (m: ImportMonitorDto, id: string) => Object.fromEntries(m.feeds.find((f) => f.id === id)!.cells.map((c) => [c.date, c.state]));
+/** Every feed over the last MONITOR_DAYS MIS dates (the Monitoring endpoints all read this snapshot). */
+const monitor = () => snapshot(NOW, { days: MONITOR_DAYS });
+const cells = (m: Snapshot, id: string) => Object.fromEntries(m.feeds.find((f) => f.id === id)!.dates.map((c) => [c.date, c.state]));
 
 describe("monitor", () => {
   it("cells from history as import-host wrote it: on time, late, failed, rerun, missing, not before the start date", async () => {
@@ -44,30 +47,30 @@ describe("monitor", () => {
     await historyRow({ source: "KAI_TLHIST", date: "2026-11-02", status: "IMPORTED", rows: 2, createdAt: "2026-11-03T01:30:02Z" }); // 08:30 WIB: late
     await historyRow({ source: "KAI_TLHIST", date: "2026-11-03", status: "FAILED", error: "UNMAPPED 1 rows: TLBTCD 4625 mapping is not verified yet", createdAt: "2026-11-03T23:30:02Z" });
     await historyRow({ source: "GARUDA_TLHIST", date: "2026-11-03", status: "RERUN", createdAt: "2026-11-03T23:30:02Z" });
-    const m = await monitor({}, NOW);
-    expect(m.dates).toHaveLength(14);
-    expect(m.dates.at(-1)).toBe("2026-11-04");
+    const m = await monitor();
+    expect(m.window).toHaveLength(14);
+    expect(m.window.at(-1)).toBe("2026-11-04");
     expect(m.feeds.map((f) => f.name)).toEqual(["Garuda host", "KAI host"]);
     const k = cells(m, kai);
     expect(k).toMatchObject({ "2026-10-31": "missing", "2026-11-01": "imported", "2026-11-02": "late", "2026-11-03": "failed", "2026-11-04": "missing" });
     expect(k["2026-10-30"]).toBeUndefined(); // before the start date
     expect(cells(m, garuda)).toEqual({ "2026-11-03": "rerun", "2026-11-04": "missing" });
-    expect(m.feeds.find((f) => f.id === kai)!.cells.find((c) => c.date === "2026-11-03")!.message).toContain("4625");
-    expect(m.today).toMatchObject({ missing: 2, imported: 0 });
+    expect(m.feeds.find((f) => f.id === kai)!.dates.find((c) => c.date === "2026-11-03")!.message).toContain("4625");
+    expect(m.feeds.map((f) => f.dates.find((d) => d.date === m.to)!.state)).toEqual(["missing", "missing"]);
   });
 
   it("schedulers: off, missed, stuck, lock left (also import-host's), and the run that ran with nothing to do", async () => {
     const run = (scheduledFor: Date, more: object = {}) => ({ id: Bun.randomUUIDv7(), feedId: kai, trigger: "schedule", status: "done", scheduledFor, startedAt: scheduledFor, heartbeatAt: scheduledFor, finishedAt: scheduledFor, ...more });
-    const sched = (m: ImportMonitorDto, id: string) => m.feeds.find((f) => f.id === id)!.scheduler;
-    expect(sched(await monitor({}, NOW), garuda)).toMatchObject({ state: "off", nextRun: null });
-    expect(sched(await monitor({}, NOW), kai)).toMatchObject({ state: "missed", message: "The 06:30 run didn't start." });
+    const sched = (m: Snapshot, id: string) => m.feeds.find((f) => f.id === id)!.scheduler;
+    expect(sched(await monitor(), garuda)).toMatchObject({ state: "off", nextRun: null });
+    expect(sched(await monitor(), kai)).toMatchObject({ state: "missed", message: "The 06:30 run didn't start." });
     await db.insert(importRuns).values([run(jakartaAt("2026-11-04", "08:30")), run(jakartaAt("2026-11-05", "06:30"))]);
-    expect(sched(await monitor({}, NOW), kai)).toMatchObject({ state: "ok", nextRun: jakartaAt("2026-11-05", "08:30").toISOString() });
-    expect(sched(await monitor({}, NOW), kai).lastRun).toMatchObject({ status: "done", scheduledFor: jakartaAt("2026-11-05", "06:30").toISOString(), by: null });
+    expect(sched(await monitor(), kai)).toMatchObject({ state: "ok", nextRun: jakartaAt("2026-11-05", "08:30").toISOString() });
+    expect(sched(await monitor(), kai).lastRun).toMatchObject({ status: "done", scheduledFor: jakartaAt("2026-11-05", "06:30").toISOString(), by: null });
     await db.insert(importRuns).values(run(jakartaAt("2026-11-05", "06:30"), { status: "running", finishedAt: null, startedAt: new Date("2026-11-04T23:55:00Z"), heartbeatAt: new Date("2026-11-04T23:55:00Z") }));
-    expect(sched(await monitor({}, NOW), kai).state).toBe("stuck");
+    expect(sched(await monitor(), kai).state).toBe("stuck");
     await historyRow({ source: "GARUDA_TLHIST", date: "2026-11-04", status: "PROCESSING", createdAt: "2026-11-04T22:00:00Z" });
-    expect(sched(await monitor({}, NOW), garuda)).toMatchObject({ state: "lock_left", message: "The batch of 2026-11-04 is still held by a run that stopped." });
+    expect(sched(await monitor(), garuda)).toMatchObject({ state: "lock_left", message: "The batch of 2026-11-04 is still held by a run that stopped." });
   });
 
   it("the worker's minute (imports.beat) writes one row, moved forward each time", async () => {
@@ -83,11 +86,11 @@ describe("monitor", () => {
   });
 
   it("the worker is alive while its minute is fresh", async () => {
-    expect((await monitor({}, NOW)).workerAlive).toBe(false);
+    expect((await monitor()).workerAlive).toBe(false);
     await db.insert(importHeartbeat).values({ key: "worker", at: new Date(NOW.getTime() - 60_000) });
-    expect((await monitor({}, NOW)).workerAlive).toBe(true);
+    expect((await monitor()).workerAlive).toBe(true);
     await db.update(importHeartbeat).set({ at: new Date(NOW.getTime() - 4 * 60_000) });
-    expect((await monitor({}, NOW)).workerAlive).toBe(false);
+    expect((await monitor()).workerAlive).toBe(false);
   });
 
   it("the badge counts Needs attention's items: one per feed and kind (its dates together), bad schedulers, a down worker while a scheduler is on", async () => {
@@ -98,12 +101,8 @@ describe("monitor", () => {
     expect(await issues(NOW)).toEqual({ count: 2 });
   });
 
-  it("the route: import.view, staging dates, a feed's date opened, and a bad date is 404", async () => {
-    expect((await call("GET", "/v1/imports/monitor")).status).toBe(401);
-    expect((await call("GET", "/v1/imports/monitor", { token: await signIn("viewer") })).status).toBe(403);
-    expect((await call("GET", "/v1/imports/monitor?to=2026-13-01", { token: sa })).status).toBe(400);
-    const r = await call("GET", "/v1/imports/monitor?to=2026-11-04", { token: sa });
-    expect(((await r.json()) as ImportMonitorDto).dates.at(-1)).toBe("2026-11-04");
+  it("the routes: the old grid (GET /v1/imports/monitor) is gone, the badge is import.view, a feed's date opened, and a bad date is 404", async () => {
+    expect((await call("GET", "/v1/imports/monitor", { token: sa })).status).toBe(404);
     expect((await call("GET", "/v1/imports/issues", { token: await signIn("admin") })).status).toBe(200);
 
     await historyRow({ source: "KAI_TLHIST", date: "2026-11-03", status: "SUPERSEDED", error: "boom", createdAt: "2026-11-03T23:30:00Z" });

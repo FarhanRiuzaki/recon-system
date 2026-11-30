@@ -16,13 +16,14 @@ import { useTableQuery } from "@/lib/client/use-table-query";
 import { IMPORT_FEEDS, type ImportFeedFilters, type ImportLog } from "@/lib/shared/queries-imports";
 import { feedHref, NEW_FEED_REASON, SCHEDULER_SWITCH_LEGEND, schedulerSwitch, schedulerSwitchChip, SETUP_NOTE, setupLabel } from "./import-model";
 import { IssuesNotice } from "./issues-notice";
+import { monitorFeedHref } from "./monitoring-model";
 
 const LINK = "font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 const FILTER_DEFAULTS: ImportFeedFilters = { q: "" };
 const FILTER_FIELDS = [{ key: "q", label: "Search" }] as const;
 const NOT_SET = <span className="text-fg-3">Not set</span>;
-/** A feed's log on Monitoring (the logs card under the date grid). */
-const logHref = (id: string, log: ImportLog) => `/imports/monitoring?${new URLSearchParams({ feed: id, log })}`;
+/** A feed's log on its page under Monitoring, scrolled to the logs (runs are the page's default log). */
+const logHref = (id: string, log: ImportLog) => `${monitorFeedHref(id)}${log === "runs" ? "" : `?${new URLSearchParams({ log })}`}#logs`;
 
 /** A feed's run times in words, its crons together as one sentence; crons that don't read (an older spec) show as they are. */
 function Schedule({ crons }: { crons: readonly string[] }) {

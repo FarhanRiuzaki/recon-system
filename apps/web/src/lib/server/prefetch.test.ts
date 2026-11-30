@@ -17,9 +17,9 @@ import type { QueryKey } from "@tanstack/react-query";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
 import { readTable, tableRequest, text } from "@/lib/shared/table-state";
 import { ACTIVITY, AUTH_LOG, DASHBOARD_KEY, ME_KEY, MY_SESSIONS, PERMISSIONS_TABLE, roleKey, roleOptions, ROLES, SPACE_MEMBERS, spaceDetail, spaceOptions, SUPERADMINS, type TableDef, userDetail, USERS, userSessions, userSpaces } from "@/lib/shared/queries";
-import { importChecks, importHistory, importMonitor, importRuns } from "@/lib/shared/queries-imports";
+import { IMPORT_MONITOR_RECONS, importChecks, importFeedMonitor, importHistory, importMonitoring, importMonitorSections, importRuns, importTimeline } from "@/lib/shared/queries-imports";
 import { fakeApi, pathOf, sealCookie, TEST_TOKEN } from "@/test/session";
-import { importMonitorReads, Prefetch, prefetchState, reads, type Read, table, toSearch } from "./prefetch";
+import { importFeedMonitorReads, importMonitoringReads, Prefetch, prefetchState, reads, type Read, table, toSearch } from "./prefetch";
 
 const sp = (qs: string) => toSearch(Object.fromEntries(new URLSearchParams(qs)));
 /** The key useTableQuery builds for `table` at URL state `qs`, and the request it would send. */
@@ -119,17 +119,34 @@ describe("server prefetch = the API's answer to the browser hook's own URL, unde
     expect(await dataAt(rs, members.key)).toEqual(v1(members.url));
   });
 
-  it("monitoring: the monitor and the log the URL names, of its feed or the monitor's first feed, at the URL's sort and page", async () => {
+  it("monitoring: the overview, the recons table and its counts at the URL's filters, the sections under the same filters, the timeline and the category names", () => {
+    const url = toSearch({ state: ["missing", "failed"], q: "nostro", category: "none", page: "2" });
+    const recons = tableKey(IMPORT_MONITOR_RECONS, "state=missing&state=failed&q=nostro&category=none&page=2");
+    const list = importMonitoringReads(url);
+    expect(list.map((r) => r.key)).toEqual([importMonitoring.key, recons.key, importMonitorSections(url).key, importTimeline.key, reads.reconCategoryOptions().key]);
+    expect(list[1]).toEqual(expect.objectContaining({ path: recons.url, also: [expect.objectContaining({ path: expect.stringMatching(/^\/api\/imports\/monitoring\/recons\/facets\?/) })] }));
+    // the sections take the table's search, state and scheduler, never its page or category
+    expect(list[2]!.path).toBe("/api/imports/monitoring/feeds?q=nostro&state=failed&state=missing");
+    // the browser builds the same key from the same URL
+    expect(importMonitorSections(new URLSearchParams(url.toString())).key).toEqual(list[2]!.key);
+    expect(importMonitoringReads(sp(""))[2]!.path).toBe("/api/imports/monitoring/feeds");
+  });
+
+  it("a feed's page under monitoring: the feed at the URL's month and the log the URL names, at its sort and page", () => {
     const feed = "0199f0a0-0000-7000-8000-0000000000f1";
-    const seen = fakeApi((r) => Response.json(pathOf(r) === "/v1/imports/monitor" ? { feeds: [{ id: feed }] } : { at: pathOf(r) }));
-    await sealCookie(jar);
-    const checks = tableKey(importChecks("f2"), "feed=f2&log=checks&sort=at");
-    expect(await importMonitorReads(sp("feed=f2&log=checks&sort=at"))).toEqual([reads.importMonitor(), expect.objectContaining({ key: checks.key, path: checks.url })]);
-    expect(seen).toEqual([]); // the feed is in the URL: nothing read to learn it
-    const runs = tableKey(importRuns(feed), "");
-    expect(await importMonitorReads(sp("log=bogus"))).toEqual([{ key: importMonitor.key, path: importMonitor.url }, expect.objectContaining({ key: runs.key, path: runs.url })]);
+    expect(importFeedMonitorReads(feed, sp(""))).toEqual([
+      { key: importFeedMonitor(feed).key, path: `/api/imports/monitoring/feeds/${feed}` },
+      expect.objectContaining({ key: tableKey(importRuns(feed), "").key }),
+    ]);
+    const checks = tableKey(importChecks(feed), "log=checks&sort=at&month=2026-10");
+    expect(importFeedMonitorReads(feed, sp("log=checks&sort=at&month=2026-10"))).toEqual([
+      { key: importFeedMonitor(feed, "2026-10").key, path: `/api/imports/monitoring/feeds/${feed}?month=2026-10` },
+      expect.objectContaining({ key: checks.key, path: checks.url }),
+    ]);
+    // a month that isn't one reads the default month; a log that isn't one reads the runs
+    expect(importFeedMonitorReads(feed, sp("month=2026-13&log=bogus"))[0]!.path).toBe(`/api/imports/monitoring/feeds/${feed}`);
     const history = tableKey(importHistory(feed), "log=history&page=2");
-    expect((await importMonitorReads(sp("log=history&page=2")))[1]).toEqual(expect.objectContaining({ key: history.key, path: history.url }));
+    expect(importFeedMonitorReads(feed, sp("log=history&page=2"))[1]).toEqual(expect.objectContaining({ key: history.key, path: history.url }));
   });
 
   it("all reads are sent at once, not one after another", async () => {

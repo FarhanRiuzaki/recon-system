@@ -24,7 +24,13 @@ const CLS_MAX = 0.01;
 const OUT = SCRATCH;
 const STATE = AUTH_STATE;
 
-/** Each page and a string only its loaded data renders into the server HTML (`{name}` = a demo id, helpers.ts demoIds). */
+/**
+ * Each page and a string only its loaded data renders into the server HTML (`{name}` = a demo id, helpers.ts demoIds).
+ * Not here: /imports/monitoring and /imports/monitoring/[feedId]. The E2E stack runs without a staging database
+ * (STAGING_DATABASE_URL), so every Monitoring read answers 409 "staging isn't set up"; the server prefetch leaves a non-200
+ * read out, the browser reads it after hydration and the page shows that state. They join once the E2E stack has a
+ * staging database with demo history; until then responsive.spec.ts and a11y.spec.ts cover their "not set up" state.
+ */
 const PAGES = [
   { path: "/", filled: 'data-slot="stat-tile"' },
   { path: "/users", filled: 'href="/users/{admin}"' },

@@ -29,7 +29,8 @@ test("viewer: menu, direct API call and direct page", async ({ page, baseURL }) 
   expect((await page.request.get("/api/projects")).status()).toBe(403);
   // the Import section (DEC-066) needs import.view; the Viewer role has none of it
   expect((await page.request.get("/api/imports/feeds")).status()).toBe(403);
-  expect((await page.request.get("/api/imports/monitor")).status()).toBe(403);
+  expect((await page.request.get("/api/imports/monitoring")).status()).toBe(403);
+  expect((await page.request.get("/api/imports/monitoring/recons")).status()).toBe(403);
   const project = await page.request.post("/api/projects", { headers: { "x-csrf-token": await csrfOf(page) }, data: { name: "Not created" } });
   expect(project.status()).toBe(403);
 
@@ -38,7 +39,7 @@ test("viewer: menu, direct API call and direct page", async ({ page, baseURL }) 
 
   // A document load of a page the role can't open is a real 404 (the (main) layout checks before streaming), with
   // nothing about the page or its data in the answer.
-  for (const path of ["/roles", "/roles/{adminRole}", "/permissions", "/users/new", "/users/{superadmin}/edit", "/projects", "/projects/{project}", "/projects/new", "/projects/{project}/edit", "/imports/monitoring", "/imports/feeds", "/imports/feeds/new", "/recon-categories"]) {
+  for (const path of ["/roles", "/roles/{adminRole}", "/permissions", "/users/new", "/users/{superadmin}/edit", "/projects", "/projects/{project}", "/projects/new", "/projects/{project}/edit", "/imports/monitoring", "/imports/monitoring/0199f0a0-0000-7000-8000-0000000000f1", "/imports/feeds", "/imports/feeds/new", "/recon-categories"]) {
     const direct = await page.goto(await withIds(path, baseURL));
     expect(direct?.status(), path).toBe(404);
     const html = await direct!.text();

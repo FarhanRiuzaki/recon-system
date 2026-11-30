@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { CHECK_RESULTS, DATE_STATES, HISTORY_STATUSES, RUN_STATUSES, SCHEDULER_STATES } from "@starterkit/shared/imports";
+import { ATTENTION_KINDS, CHECK_RESULTS, DATE_STATES, HISTORY_STATUSES, RUN_STATUSES, SCHEDULER_STATES } from "@starterkit/shared/imports";
 import {
+  STRIP_TICK, ATTENTION_LEGEND, ATTENTION_SINCE, attentionChip, CONNECTION_LEGEND, connectionChip, connectionHealth, CONNECTIONS_FLOOR, CONNECTIONS_NOTE, refusedText,
   checkChip, DATE_LEGEND, dateChip, historyChip, historyRowsText, rowsText, runChip, SCHEDULER_LEGEND, SCHEDULER_SWITCH_LEGEND, schedulerChip,
   schedulerSwitch, schedulerSwitchChip, triggerLabel,
 } from "./import-model";
@@ -44,5 +45,35 @@ describe("import status words", () => {
     expect(rowsText(5, 5, 0)).toBe("5 read, 5 inserted");
     expect(rowsText(null, null, null)).toBe("–");
     expect(historyRowsText({ totalRows: null, insertedRows: null, replacedRows: null, fileSize: 42 })).toBe("42 read");
+  });
+});
+
+describe("monitoring words (DEC-067)", () => {
+  it("each date state has a strip tick of its own: no two share a height and a fill", () => {
+    const shapes = DATE_STATES.map((s) => `${STRIP_TICK[s].height}/${STRIP_TICK[s].fill}`);
+    expect(new Set(shapes).size).toBe(DATE_STATES.length);
+    // the pairs that share a colour differ by shape too
+    expect(STRIP_TICK.missing).not.toEqual(STRIP_TICK.failed);
+    expect(STRIP_TICK.not_ready).not.toEqual(STRIP_TICK.rerun);
+  });
+  it("every attention kind has a chip, a legend line and a since word, in the list's order", () => {
+    expect(ATTENTION_LEGEND.map((l) => l.label)).toEqual(ATTENTION_KINDS.map((k) => attentionChip(k).label));
+    for (const l of [...ATTENTION_LEGEND, ...CONNECTION_LEGEND]) expect(l.description.endsWith(".")).toBe(true);
+    expect(Object.keys(ATTENTION_SINCE)).toEqual([...ATTENTION_KINDS]);
+  });
+  it("a database's connections: often beats some refused, which beats none; no attempt in a week is unknown", () => {
+    const c = (often: boolean, refused: number, attempts: number) => connectionHealth({ often, day: { refused }, week: { attempts } });
+    expect([c(true, 9, 99), c(false, 1, 99), c(false, 0, 99), c(false, 0, 0)]).toEqual(["often", "some", "none", "idle"]);
+    expect([connectionChip("often").health, connectionChip("some").health, connectionChip("none").health, connectionChip("idle").health]).toEqual(["down", "degraded", "healthy", "unknown"]);
+  });
+  it("refused attempts in a run's log: after a connection that went on, or the bare count; none = nothing", () => {
+    expect(refusedText({ staging: 2, dwh: 0 }, true)).toBe("Connected after 2 refused attempts at the staging database.");
+    expect(refusedText({ staging: 1, dwh: 3 }, true)).toBe("Connected after 1 refused attempt at the staging database and 3 refused attempts at the DWH.");
+    expect(refusedText({ staging: 0, dwh: 2 }, false)).toBe("2 refused attempts at the DWH.");
+    expect(refusedText({ staging: 0, dwh: 0 }, true)).toBeNull();
+  });
+  it("visible copy names no internal table or database", () => {
+    const words = [...ATTENTION_LEGEND, ...CONNECTION_LEGEND].map((l) => l.description).join(" ") + CONNECTIONS_NOTE + CONNECTIONS_FLOOR;
+    expect(words).not.toMatch(/stg|recon_engine_import|import_file_history|e\.g\./);
   });
 });

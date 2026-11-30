@@ -22,6 +22,7 @@ import { feedUrl } from "./feed-api";
 import { FeedForm } from "./feed-form";
 import { schedulerSwitch, schedulerSwitchChip } from "./import-model";
 import { IssuesNotice } from "./issues-notice";
+import { monitorFeedHref } from "./monitoring-model";
 import { ScheduleTab } from "./schedule-tab";
 import { FEED_FORM_SHAPE } from "./shapes";
 import { SourceTab, useHostConnection } from "./source-tab";
@@ -93,10 +94,10 @@ export function FeedPage({ id }: { id: string }) {
         trail={[{ label: "Feeds", href: "/imports/feeds" }]}
         // Run now is the page's action, as a source's Pull now; it opens the Schedule tab's form, where the dates are chosen
         actions={manage ? <Button asChild variant="secondary"><Link href={`${tabHref("schedule")}#run-now`} replace>Run now</Link></Button> : undefined}
-        more={manage ? [{
+        more={[{ label: "Open in Monitoring", href: monitorFeedHref(feed.id) }, ...(manage ? [{
           label: "Delete feed", destructive: true as const, reason: feed.schedulerOn ? "Turn the scheduler off first." : null,
           confirm: { title: `Delete ${feed.name}`, description: "Monitoring stops watching it.", impact: ["Its settings and its run and check logs are removed.", "Its staging table and history stay as they are.", "This can't be undone."], onConfirm: remove },
-        }] : undefined} />
+        }] : [])]} />
       {/* one page-level notice at a time (ui-standard §1): this feed's refresh failing comes before the section's issues */}
       {q.error ? <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing the last loaded settings.</Notice> : <IssuesNotice />}
       <RouteTabs aria-label="Feed sections">

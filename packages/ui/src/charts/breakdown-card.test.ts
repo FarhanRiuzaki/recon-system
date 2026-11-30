@@ -118,3 +118,39 @@ describe("BreakdownCard: the other four states", () => {
     expect(render({ parts: [], state: "error" })).toMatch(/role="alert"/);
   });
 });
+
+describe("BreakdownCard: selectable parts (onSelect)", () => {
+  const buttons = (html: string) => [...html.matchAll(/<button type="button" aria-pressed="(true|false)"[^>]*>(.*?)<\/button>/g)].map((m) => [m[1], m[2]!.replace(/<[^>]+>/g, "|").split("|").filter(Boolean)[0]]);
+  it("every named row is a toggle button, pressed while its id is selected", () => {
+    const out = render({ onSelect: () => {}, selected: ["viewer"] });
+    expect(buttons(out)).toEqual([["false", "Admin"], ["true", "Viewer"], ["false", "Owner"]]);
+  });
+  it("the folded row sums several parts: it stays text", () => {
+    const many = Array.from({ length: 4 }, (_, i) => ({ id: `t${i}`, label: `Team ${i + 1}`, value: 40 - i * 10 }));
+    const out = render({ parts: many, max: 3, onSelect: () => {} });
+    expect(buttons(out).map((b) => b[1])).toEqual(["Team 1", "Team 2"]);
+    expect(rows(out).at(-1)).toEqual(["Other roles", "30", "30%"]);
+  });
+  it("a cut label inside a button keeps no tab stop of its own", () => {
+    expect(render({ onSelect: () => {} })).not.toContain('tabindex="0"');
+  });
+  it("without onSelect the rows stay text", () => {
+    expect(buttons(render())).toEqual([]);
+  });
+});
+
+describe("BreakdownCard: order given", () => {
+  const states = [{ id: "ok", label: "Imported", value: 40 }, { id: "late", label: "Late", value: 3 }, { id: "wait", label: "Waiting", value: 2 },
+    { id: "nr", label: "Not ready", value: 2 }, { id: "miss", label: "Missing", value: 1 }, { id: "fail", label: "Failed", value: 1 }, { id: "rerun", label: "Rerun", value: 1 }];
+  it("shows every part in the caller's order, the smallest selectable too", () => {
+    const out = render({ parts: states, order: "given", onSelect: () => {} });
+    expect(rows(out).map((r) => r[0])).toEqual(["Imported", "Late", "Waiting", "Not ready", "Missing", "Failed", "Rerun"]);
+    expect(out).not.toContain("Other roles");
+  });
+  it("a selected part that counts 0 keeps a pressed row, with no bar segment", () => {
+    const out = render({ parts: states.map((p) => (p.id === "fail" ? { ...p, value: 0 } : p)), order: "given", onSelect: () => {}, selected: ["fail"] });
+    expect(out).toMatch(/<button type="button" aria-pressed="true"[^>]*>.*?Failed.*?<\/button>/);
+    expect(rows(out).find((r) => r[0] === "Failed")).toEqual(["Failed", "0", "0%"]);
+    expect([...bar(out).matchAll(/<span /g)]).toHaveLength(6);
+  });
+});

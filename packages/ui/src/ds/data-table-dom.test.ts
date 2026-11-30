@@ -165,3 +165,26 @@ describe("DataTable align center", () => {
     expect(document.querySelectorAll("tbody td")[1]!.className.split(" ")).toContain("text-center");
   });
 });
+
+describe("DataTable group header rows", () => {
+  type R = { id: string; group: string | null };
+  const rows: R[] = [{ id: "a", group: "One" }, { id: "b", group: "One" }, { id: "c", group: "Two" }, { id: "d", group: null }, { id: "e", group: "Two" }];
+  const group = (r: R) => (r.group ? { key: r.group, label: `Group ${r.group}` } : null);
+  const shown = () => [...document.querySelectorAll("tbody > tr")].map((tr) => (tr.hasAttribute("data-group") ? `[${tr.textContent}]` : tr.getAttribute("data-key")));
+
+  it("draws a header before the first row and wherever the group changes from the row above; null draws none", async () => {
+    await mount({ rows, group, columns: [{ key: "name", header: "Name", mobile: "title", cell: (r: R) => r.id }] });
+    expect(shown()).toEqual(["[Group One]", "a", "b", "[Group Two]", "c", "d", "[Group Two]", "e"]);
+  });
+  it("the header spans every column and the actions, as a row header of its group", async () => {
+    await mount({ rows: rows.slice(0, 1), group, rowActions: () => null, columns: [{ key: "name", header: "Name", cell: (r: R) => r.id }, { key: "x", header: "X", cell: () => "x" }] });
+    const th = document.querySelector("tbody > tr[data-group] > th")!;
+    expect([th.getAttribute("colspan"), th.getAttribute("role"), th.getAttribute("scope")]).toEqual(["3", "rowheader", "rowgroup"]);
+    // on a phone a long name wraps, and the row's own line is the only one
+    expect(th.className.split(" ")).toEqual(expect.arrayContaining(["max-md:whitespace-normal", "max-md:border-b-0"]));
+  });
+  it("without group, no header row", async () => {
+    await mount({ rows });
+    expect(document.querySelectorAll("tbody > tr[data-group]")).toHaveLength(0);
+  });
+});

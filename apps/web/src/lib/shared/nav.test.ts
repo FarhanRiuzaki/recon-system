@@ -34,6 +34,10 @@ describe("navFor", () => {
     expect([g.label, g.items.map((n) => [n.label, n.href, n.shortcut, n.space])]).toEqual(["Import", [["Monitoring", "/imports/monitoring", "G G", undefined], ["Feeds", "/imports/feeds", "G F", undefined]]]);
     expect(navFor(new Set()).some((x) => x.id === "import")).toBe(false);
     expect([pagePerm("/imports/monitoring"), pagePerm("/imports/feeds"), pagePerm("/imports/feeds/x"), pagePerm("/imports/feeds/new")]).toEqual(["import.view", "import.view", "import.view", "import.manage"]);
+    // a feed's page under Monitoring: its nav page's permission, the Monitoring crumb links back
+    expect(pagePerm("/imports/monitoring/x")).toBe("import.view");
+    expect(crumbs("/imports/monitoring/x", new Set(["import.view"]))).toEqual([{ label: "Monitoring", href: "/imports/monitoring", icon: "monitoring" }]);
+    expect(isSubPage("/imports/monitoring/x")).toBe(true);
     expect(crumbs("/imports/feeds/x", new Set(["import.view"]))).toEqual([{ label: "Feeds", href: "/imports/feeds", icon: "feeds" }]);
     // two sibling pages: opening a feed doesn't light Monitoring too (owner 27 Nov)
     const [monitoring, feeds] = g.items;

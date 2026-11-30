@@ -13,6 +13,8 @@ const SIGNED_IN = ["/", "/users", "/users/{admin}", "/roles", "/roles/{superadmi
   "/spaces/{treasury}/sources/{coreSknbi}", "/spaces/{treasury}/sources/{glNostro}", "/spaces/{treasury}/sources/{bifastIn}",
   "/spaces/{treasury}/sources/new", "/spaces/{treasury}/sources/{biSettlement}?tab=versions", "/spaces/{treasury}/sources/{biSettlement}?tab=activity",
   "/spaces/{treasury}/sources/{biSettlement}/versions/{biSettlementV1}", "/spaces/{treasury}/sources/{biSettlement}/versions/new",
+  // Import monitoring and a feed's page: the E2E stack has no staging database, so their "Staging isn't set up" state
+  "/imports/monitoring", "/imports/monitoring/{importFeed}",
   // The design system pages (each body mounts after hydration). /ds/visuals is left out: all of its content is vendored affectUI, which axeSerious skips.
   "/ds", "/ds/foundations", "/ds/components", "/ds/forms", "/ds/feedback", "/ds/data", "/ds/motion"];
 
