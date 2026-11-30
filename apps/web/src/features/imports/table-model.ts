@@ -35,6 +35,19 @@ const ALLOWED_LENGTH_MAX = 100;
 /** The columns every table gets on its own, in words. */
 export const SYSTEM_COLUMNS_TEXT = `${SYSTEM_COLUMNS.slice(0, -1).join(", ")} and ${SYSTEM_COLUMNS.at(-1)}`;
 
+/** A dedupe key read back: "date, ref_id (trimmed, any case), ref_number". */
+export const dedupeText = (dedupe: ImportTable["dedupe"]): string =>
+  dedupe.map((d) => (d.normalize ? `${d.column} (trimmed, any case)` : d.column)).join(", ");
+
+/**
+ * The key's columns a source may correct (spec 2026-11-30 §8): a number (an amount) or a time. In the key, a corrected
+ * value reads as a new transaction and the old one as gone, instead of one row changed.
+ */
+export function correctableKeyColumns(t: Pick<ImportTable, "columns">, dedupe: ImportTable["dedupe"]): string[] {
+  const kinds = new Set<ColumnType>(["numeric", "integer", "bigint", "time", "timestamptz"]);
+  return dedupe.filter((d) => kinds.has(t.columns.find((c) => c.name === d.column)?.type ?? "varchar")).map((d) => d.column);
+}
+
 export const EMPTY_DRAFT: TableDraft = { name: "", rows: [], dedupe: [], rules: [] };
 
 /** A feed without query cards yet maps as its one card to come. */

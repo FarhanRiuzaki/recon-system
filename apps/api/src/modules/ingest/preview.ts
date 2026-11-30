@@ -4,7 +4,7 @@
 // sample; the lists show the first PREVIEW_LIST of each.
 import type { SourcePreviewDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 import type { Row } from "./connectors";
-import { type CalendarData, makeCalendar, toRecord } from "./map";
+import { type CalendarData, deletedRow, makeCalendar, toRecord } from "./map";
 import { readRows, readText } from "./read";
 import { profile } from "./profile";
 
@@ -16,13 +16,17 @@ function preview(spec: SourceSpec, lines: Line[], calendar: CalendarData, fileNa
   const cal = makeCalendar(calendar);
   const names = spec.fields.map((f) => f.name);
   const cells = (raw: Record<string, string | null>) => names.map((n) => raw[n] ?? "");
-  const out: SourcePreviewDto = { lines: lines.length, ok: 0, skipped: 0, quarantined: 0, columns: [], records: [], quarantine: [] };
+  const out: SourcePreviewDto = { lines: lines.length, ok: 0, skipped: 0, quarantined: 0, deleted: 0, columns: [], records: [], quarantine: [] };
   const quarantine = (line: number, cells: string[], reasons: Record<string, string>) => {
     out.quarantined++;
     if (out.quarantine.length < PREVIEW_LIST) out.quarantine.push({ line, cells, reasons });
   };
   for (const l of lines) {
     if (!l.ok) { quarantine(l.line, l.cells, l.reasons); continue; }
+    // a row deleted at the source (deleted_when) becomes no record: counted, its key read as ingest reads it
+    const del = deletedRow(l.raw, spec, { calendar: cal, fileName, arrivedDate });
+    if (del?.ok) { out.deleted++; continue; }
+    if (del) { quarantine(l.line, cells(l.raw), del.reasons); continue; }
     const r = toRecord(l.raw, spec, { calendar: cal, fileName, arrivedDate });
     if (!r.ok && r.left) { out.skipped++; continue; }
     if (!r.ok) { quarantine(l.line, cells(l.raw), r.reasons); continue; }

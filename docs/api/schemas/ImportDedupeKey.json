@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportDedupeKey",
+  "minItems": 1,
+  "maxItems": 8,
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "column": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      },
+      "normalize": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "column",
+      "normalize"
+    ],
+    "additionalProperties": false
+  }
+}

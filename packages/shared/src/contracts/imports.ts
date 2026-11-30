@@ -43,11 +43,19 @@ export const ImportColumn = z.strictObject({
 });
 export type ImportColumn = z.infer<typeof ImportColumn>;
 
+/**
+ * The dedupe key, also the table's unique index ux_<name>_dedupe; `normalize` = compared as upper(btrim(column)). It is
+ * the transaction's identity (spec 2026-11-30 §8): a date read again is compared row by row on it, so a column a source
+ * may correct (an amount) doesn't belong in it.
+ */
+export const ImportDedupeKey = z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), normalize: z.boolean() })).min(1).max(8)
+  .refine((k) => new Set(k.map((d) => d.column)).size === k.length, "Each column once in the dedupe key.");
+export type ImportDedupeKey = z.infer<typeof ImportDedupeKey>;
+
 export const ImportTable = z.strictObject({
   name: z.string().regex(STG_TABLE_NAME),
   columns: z.array(ImportColumn).min(1).max(200),
-  /** The dedupe key, also the table's unique index ux_<name>_dedupe; `normalize` = compared as upper(btrim(column)). */
-  dedupe: z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), normalize: z.boolean() })).min(1).max(8),
+  dedupe: ImportDedupeKey,
 });
 export type ImportTable = z.infer<typeof ImportTable>;
 
@@ -175,7 +183,15 @@ export const ImportCheckDto = z.object({
   result: ImportCheckResult,
   rows: z.number().int().nullable(),
   inserted: z.number().int().nullable(),
+  /** Rows of the earlier versions deleted and loaded again (the replacing engine, before spec 2026-11-30 §8); null since. */
   replaced: z.number().int().nullable(),
+  /**
+   * A revision's counts (spec 2026-11-30 §8; null for a first load and before it): rows whose values changed (updated
+   * in place, a deleted one brought back included), rows the source no longer has (marked deleted), rows the same.
+   */
+  updated: z.number().int().nullable(),
+  deleted: z.number().int().nullable(),
+  unchanged: z.number().int().nullable(),
   historyId: z.string().nullable(),
   message: z.string().nullable(),
   by: z.object({ id: z.string(), name: z.string() }).nullable(),
@@ -422,6 +438,8 @@ export const ImportCalendarDayDto = z.object({
   rows: z.number().int().nullable(),
   at: z.string().nullable(),
   message: z.string().nullable(),
+  /** A recon reading the feed's table signed off a business date the day's rows carry: it can't run (SIGNED_OFF_REASON). */
+  signedOff: z.boolean(),
 });
 export type ImportCalendarDayDto = z.infer<typeof ImportCalendarDayDto>;
 
@@ -540,6 +558,26 @@ export type ImportTableDdlDto = z.infer<typeof ImportTableDdlDto>;
 /** POST …/table/adopt: whether the existing table matches the feed's definition, and how it differs. */
 export const ImportAdoptDto = z.object({ matches: z.boolean(), differences: z.array(z.string()), feed: ImportFeedDto });
 export type ImportAdoptDto = z.infer<typeof ImportAdoptDto>;
+/**
+ * GET …/table/status: whether the table exists in staging and is prepared for revisions (it has `deleted_at`, so a date
+ * read again can mark the rows the source no longer has as deleted); `revisions` null while it doesn't exist.
+ */
+export const ImportTableStatusDto = z.object({ table: z.string().nullable(), exists: z.boolean(), revisions: z.boolean().nullable() });
+export type ImportTableStatusDto = z.infer<typeof ImportTableStatusDto>;
+/** PUT …/table/dedupe: the new dedupe key of a created or adopted table (its columns, each once). */
+export const ImportDedupeBody = z.strictObject({ dedupe: ImportDedupeKey });
+export type ImportDedupeBody = z.infer<typeof ImportDedupeBody>;
+/**
+ * PUT …/table/dedupe: `changed` = the rows already there (deleted ones too) stay unique under the new key and its index
+ * replaced the old one; else `clashes` (at most KEY_CLASHES_MAX: a key the new index would see twice, its rows and their
+ * MIS dates) and nothing changed.
+ */
+export const ImportDedupeDto = z.object({
+  changed: z.boolean(),
+  clashes: z.array(z.object({ key: z.array(z.string().nullable()), rows: z.number().int(), dates: z.array(z.string()) })),
+  feed: ImportFeedDto,
+});
+export type ImportDedupeDto = z.infer<typeof ImportDedupeDto>;
 /** POST …/table/columns: one column added to the table and the feed (nullable: the table may have rows). */
 export const ImportAddColumnBody = z.strictObject({ column: ImportColumn.refine((c) => !c.required, "A column added later is optional (the table may have rows).") });
 export type ImportAddColumnBody = z.infer<typeof ImportAddColumnBody>;
@@ -551,9 +589,10 @@ export const ImportSchedulerBody = z.strictObject({ on: z.boolean() });
 export type ImportSchedulerBody = z.infer<typeof ImportSchedulerBody>;
 /**
  * POST …/run: one run, now, of exactly these MIS dates (any of them, in any order; at most RUN_DATES_MAX; each from the
- * feed's first MIS date to yesterday, WIB). Whatever each date's state: not loaded = loaded, FAILED = released (its
- * import.retry entry) and read again, IMPORTED or RERUN = read again and its rows replaced. `dryRun`: each date read and
- * checked, nothing written (no release either).
+ * feed's first MIS date to yesterday, WIB). Whatever each date's state: not loaded = loaded, FAILED = read again,
+ * IMPORTED or RERUN = revised (read again and compared on the dedupe key: changed rows updated, new ones added, missing
+ * ones marked deleted). A date signed off in a recon is refused. `dryRun`: each date read, checked and compared, nothing
+ * written.
  */
 export const ImportRunBody = z.strictObject({
   dates: z.array(isoDate).min(1).max(RUN_DATES_MAX).refine((d) => new Set(d).size === d.length, "Each MIS date once."),

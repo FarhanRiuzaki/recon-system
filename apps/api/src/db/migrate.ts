@@ -106,7 +106,7 @@ export async function resetSchema(db: SQL): Promise<string[]> {
  * Installs or upgrades pg-boss's schema (`pgboss`) as the schema owner, then grants APP_DB_ROLE, when set, DML on its
  * tables, now and on the ones later pg-boss upgrades create: the app role never runs DDL, so workers start pg-boss with
  * `migrate: false` (kernel/jobs.ts). It also grants APP_DB_ROLE EXECUTE on recon_ensure_month_partitions (0009 revokes
- * it from PUBLIC), recon_analyze_month_partitions (0026), recon_analyze_table (0033), recon_source_day_closed (0042), recon_connector_used_by (0058), recon_source_due (0068), recon_category_used_by (0086), recon_tables_read and recon_pull_refusals (0088).
+ * it from PUBLIC), recon_analyze_month_partitions (0026), recon_analyze_table (0033), recon_source_day_closed (0042), recon_connector_used_by (0058), recon_source_due (0068), recon_category_used_by (0086), recon_tables_read and recon_pull_refusals (0088), recon_table_days_signed (0094).
  * Opens and closes its own
  * MIGRATION_DATABASE_URL connection.
  */
@@ -134,7 +134,8 @@ grant execute on function recon_connector_used_by(uuid[]) to ${r};
 grant execute on function recon_source_due(uuid[], uuid[]) to ${r};
 grant execute on function recon_category_used_by(uuid[]) to ${r};
 grant execute on function recon_tables_read(text[]) to ${r};
-grant execute on function recon_pull_refusals(text, text, timestamptz) to ${r};`);
+grant execute on function recon_pull_refusals(text, text, timestamptz) to ${r};
+grant execute on function recon_table_days_signed(text, text[], date[]) to ${r};`);
   } finally {
     await conn.close();
   }

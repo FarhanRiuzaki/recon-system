@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
 import {
-  amountProblems, buildSpec, closeConnection, codeOf, saveAndClose, mappingProblem, mappingProblems, connBody, connChanged, connectionProblems, connKey, type Draft, EMPTY_CONN, emptySpec, fitLookback, lookbackNote, pullProblems, repeatedRows, snapshotOf, tiedNotice, watermarkKind, watermarkProblems, withEngine, withName,
+  amountProblems, buildSpec, closeConnection, codeOf, saveAndClose, mappingProblem, mappingProblems, connBody, connChanged, connectionProblems, connKey, deletedColumns, deletedRefusal, type Draft, EMPTY_CONN, emptySpec, fitLookback, lookbackNote, pullProblems, repeatedRows, snapshotOf, tiedNotice, watermarkKind, watermarkProblems, withEngine, withName,
 } from "./model";
 
 const db = (over: Partial<Draft> = {}): Draft => ({ name: "Core", code: "core", kind: "db_watermark", conn: EMPTY_CONN, from: "table", spec: emptySpec("db_watermark"), ...over });
@@ -36,6 +36,19 @@ describe("the connection on screen against the stored one (fix round 1, I2)", ()
     expect(pullProblems(d, { replace: false }).map((p) => p.id)).not.toContain("src-database");
     const withFields = { ...d, spec: { ...d.spec, fields: [{ name: "a", type: "string" as const, nullable: true, trim: true }, { name: "gone", type: "string" as const, nullable: true, trim: true }] } };
     expect(buildSpec(withFields, ["gone"]).fields.map((f) => f.name)).toEqual(["a"]);
+  });
+  it("the deleted-row column is sent only for rows that can change and while it is a column read; a match key's column is not offered", () => {
+    const cols = [{ name: "id", type: "string" as const, nullable: false, trim: true }, { name: "deleted_at", type: "datetime" as const, nullable: true, trim: true }];
+    const d = db({ spec: { ...emptySpec("db_watermark"), fields: cols, key_fields: ["id"], mutable: true, deleted_when: { field: "deleted_at" } } });
+    expect(buildSpec(d).deleted_when).toEqual({ field: "deleted_at" });
+    expect("deleted_when" in buildSpec({ ...d, spec: { ...d.spec, mutable: false } })).toBe(false);
+    expect("deleted_when" in buildSpec(d, ["deleted_at"])).toBe(false);
+    expect(deletedColumns(d.spec).map((f) => f.name)).toEqual(["deleted_at"]);
+    // a flag (0/N/false) would read as deleted on every row: only a date or time column, with the reason otherwise
+    const flag = { name: "is_deleted", type: "string" as const, nullable: true, trim: true }, day = { name: "deleted_on", type: "date" as const, nullable: true, trim: true };
+    const more = { ...d.spec, fields: [...cols, flag, day] };
+    expect(deletedColumns(more).map((f) => f.name)).toEqual(["deleted_at", "deleted_on"]);
+    expect([cols[0]!, flag, day].map((f) => deletedRefusal(more, f))).toEqual(["In the match key", "Not a date or time", null]);
   });
   it("a test counts for the values it ran with: the folder and pattern of a file source, the whole connection of a database one", () => {
     const f = { ...db(), kind: "file_inbox" as const, spec: emptySpec("file_inbox") };

@@ -3,7 +3,9 @@
 //
 // One row per (source, file_name, content version). Statuses: PROCESSING (at most one per batch: a partial unique index,
 // the cross-process lock), IMPORTED (at most one), FAILED, SUPERSEDED, RERUN (set by hand or by Rerun: the next run
-// re-reads that date and replaces its rows). A PROCESSING row older than LOCK_STALE_MINUTES is a crashed run, reclaimed.
+// re-reads that date and revises its rows). A PROCESSING row older than LOCK_STALE_MINUTES is a crashed run, reclaimed.
+// Since spec 2026-11-30 §8 a version's rows aren't deleted when a newer one loads: the newer one revises them, and they
+// all point to it; a run that changed nothing (or was refused) closes its own claim as SUPERSEDED with why, no rows.
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { LOCK_STALE_MINUTES, type RunPlan } from "@starterkit/shared/imports";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
@@ -19,7 +21,7 @@ export type Decision = {
   action: typeof NEW | typeof REVISION | typeof SKIP_IMPORTED | typeof SKIP_FAILED | typeof IN_PROGRESS;
   /** The matching row for SKIP_* and IN_PROGRESS. */
   historyId: string | null;
-  /** Every earlier version of the batch (any status but PROCESSING, newest first): their rows are deleted before the new version is inserted. */
+  /** Every earlier version of the batch (any status but PROCESSING, newest first): the rows the new version revises are theirs. */
   replaceIds: string[];
   reclaimedIds: string[];
   /** The RERUN rows that forced this run. */
@@ -93,15 +95,24 @@ export async function claim(on: Tx, b: { source: string; fileName: string; fileD
 }
 
 /**
- * The batch's earlier versions a load replaces, newest first (decide()'s `replaceIds`), read again once this run holds
- * the batch (`claimed`): another run may have finished a version between decide() and the claim.
+ * The batch's earlier versions a load revises, newest first, with their statuses (decide()'s `replaceIds`), read again
+ * once this run holds the batch (`claimed`): another run may have finished a version between decide() and the claim.
  */
-export async function replaceIdsAfterClaim(on: Tx, source: string, fileName: string, claimed: string): Promise<string[]> {
+export async function versionsAfterClaim(on: Tx, source: string, fileName: string, claimed: string): Promise<{ id: string; status: string }[]> {
   const h = history();
-  return (await on.select({ id: h.id }).from(h).where(and(eq(h.source, source), eq(h.fileName, fileName), ne(h.status, "PROCESSING"), ne(h.id, claimed)))
-    .orderBy(desc(h.createdAt), desc(h.id))).map((r) => r.id);
+  return on.select({ id: h.id, status: h.status }).from(h).where(and(eq(h.source, source), eq(h.fileName, fileName), ne(h.status, "PROCESSING"), ne(h.id, claimed)))
+    .orderBy(desc(h.createdAt), desc(h.id));
 }
 
+/** The earlier versions' ids, newest first (versionsAfterClaim). */
+export const replaceIdsAfterClaim = async (on: Tx, source: string, fileName: string, claimed: string): Promise<string[]> =>
+  (await versionsAfterClaim(on, source, fileName, claimed)).map((r) => r.id);
+
+/**
+ * What a version recorded in import_file_history (import-host's columns): rows read, inserted, duplicates in the batch,
+ * keys already in the table, and `replacedRows` = rows of the earlier versions it changed (a revision: updated + marked
+ * deleted; the revision's full split is in our import_checks row).
+ */
 export type Counts = { totalRows: number; insertedRows: number; duplicateInFile: number; alreadyInDb: number; replacedRows: number };
 
 /** In the data transaction: older versions (IMPORTED, FAILED, RERUN) become SUPERSEDED, this one IMPORTED with its counts. */
@@ -109,7 +120,19 @@ export async function markImported(on: Tx, id: string, source: string, fileName:
   const h = history();
   await on.update(h).set({ status: "SUPERSEDED", updatedAt: sql`now()` })
     .where(and(eq(h.source, source), eq(h.fileName, fileName), ne(h.id, id), inArray(h.status, ["IMPORTED", "FAILED", "RERUN"])));
-  await on.update(h).set({ status: "IMPORTED", ...c, finishedAt: sql`now()`, updatedAt: sql`now()` }).where(eq(h.id, id));
+  await on.update(h).set({
+    status: "IMPORTED", totalRows: c.totalRows, insertedRows: c.insertedRows, duplicateInFile: c.duplicateInFile, alreadyInDb: c.alreadyInDb, replacedRows: c.replacedRows,
+    finishedAt: sql`now()`, updatedAt: sql`now()`,
+  }).where(eq(h.id, id));
+}
+
+/**
+ * Closes this run's own claim without a version (a revision that changed nothing, a date a recon signed off): SUPERSEDED
+ * with why, no counts, so the date's state stays what its current versions say.
+ */
+export async function closeClaim(on: Tx, id: string, why: string): Promise<void> {
+  const h = history();
+  await on.update(h).set({ status: "SUPERSEDED", errorMessage: why.slice(0, 4000), finishedAt: sql`now()`, updatedAt: sql`now()` }).where(and(eq(h.id, id), eq(h.status, "PROCESSING")));
 }
 
 export async function markFailed(on: Tx, id: string, message: string): Promise<void> {
@@ -125,17 +148,20 @@ export async function releaseFailed(on: Tx, source: string, fileName: string): P
 }
 
 /**
- * What a run of `dates` does with each, from history (RUN_PLANS): a live or stale PROCESSING row = `held`, a FAILED
- * one = `retry` (released, then read again; also over an older IMPORTED), IMPORTED or RERUN = `reread`, nothing current =
- * `load`. One read of the batches' current rows (SUPERSEDED ones aren't current).
+ * What a run of `dates` does with each, from history (RUN_PLANS; `signed_off` is the recons' to say): a live or stale
+ * PROCESSING row = `held`, a FAILED one = `retry` (read again; also over an older IMPORTED), IMPORTED or RERUN =
+ * `revise`, nothing current = `load`. `loaded` = an IMPORTED or RERUN version is current (its rows are revised, so the
+ * table must be prepared for revisions). One read of the batches' current rows (SUPERSEDED ones aren't current).
  */
-export async function runPlans(on: Tx, source: string, prefix: string, dates: readonly string[]): Promise<Map<string, RunPlan>> {
+export async function runPlans(on: Tx, source: string, prefix: string, dates: readonly string[]): Promise<Map<string, { plan: Exclude<RunPlan, "signed_off">; loaded: boolean; ids: string[] }>> {
   const h = history();
-  const rows = dates.length ? await on.select({ fileName: h.fileName, status: h.status }).from(h)
+  const rows = dates.length ? await on.select({ id: h.id, fileName: h.fileName, status: h.status }).from(h)
     .where(and(eq(h.source, source), inArray(h.fileName, dates.map((d) => `${prefix}:${d}`)), ne(h.status, "SUPERSEDED"))) : [];
   return new Map(dates.map((d) => {
-    const s = new Set(rows.filter((r) => r.fileName === `${prefix}:${d}`).map((r) => r.status));
-    return [d, s.has("PROCESSING") ? "held" : s.has("FAILED") ? "retry" : s.has("IMPORTED") || s.has("RERUN") ? "reread" : "load"];
+    const mine = rows.filter((r) => r.fileName === `${prefix}:${d}`);
+    const s = new Set(mine.map((r) => r.status));
+    const loaded = s.has("IMPORTED") || s.has("RERUN");
+    return [d, { plan: s.has("PROCESSING") ? "held" : s.has("FAILED") ? "retry" : loaded ? "revise" : "load", loaded, ids: mine.filter((r) => r.status !== "PROCESSING").map((r) => r.id) }];
   }));
 }
 

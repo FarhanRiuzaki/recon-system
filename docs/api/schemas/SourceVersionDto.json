@@ -430,6 +430,20 @@
             "mutable": {
               "type": "boolean"
             },
+            "deleted_when": {
+              "type": "object",
+              "properties": {
+                "field": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 128
+                }
+              },
+              "required": [
+                "field"
+              ],
+              "additionalProperties": false
+            },
             "keep": {
               "maxItems": 20,
               "type": "array",

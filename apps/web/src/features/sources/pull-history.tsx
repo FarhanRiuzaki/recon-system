@@ -21,10 +21,12 @@ function PullChip({ status }: { status: SourcePullDto["status"] }) {
   return <StatusChip health={c.health} label={c.label} description={c.description} />;
 }
 
-/** "+12 records · 3 quarantined · 2 left out · 15 rows read", the parts that aren't zero. */
-function countsOf(p: SourcePullDto): string {
+/** "+12 records · 1 deleted · 3 quarantined · 2 left out · 15 rows read", the parts that aren't zero. */
+export function countsOf(p: SourcePullDto): string {
   return [
     p.added ? `+${formatNumber(p.added)} ${p.added === 1 ? "record" : "records"}` : null,
+    // rows read deleted at the source (the version's Deleted rows): each voided the record of its match key
+    p.deleted ? `${formatNumber(p.deleted)} deleted` : null,
     p.quarantined ? `${formatNumber(p.quarantined)} quarantined` : null,
     p.leftOut ? `${formatNumber(p.leftOut)} left out` : null,
     p.rows ? `${formatNumber(p.rows)} ${p.rows === 1 ? "row" : "rows"} read` : null,
@@ -36,11 +38,13 @@ const UNKNOWN_START = "This pull ran before rollback was available, so where it 
 
 /**
  * What rolling back `p` removes (owner, 25 Nov): it and every later pull not rolled back yet (`pulls`, newest first,
- * so the later ones are all loaded), the ones that stored rows (a new record or a quarantined line) counted with them.
+ * so the later ones are all loaded), the ones that stored rows (a new record or a quarantined line) or deleted some
+ * counted with them: a rollback removes what they stored and makes the records their deleted rows voided count again.
  */
-export function rollbackImpact(p: SourcePullDto, pulls: SourcePullDto[]): { pulls: number; records: number; quarantined: number } {
-  const covered = pulls.slice(0, pulls.findIndex((x) => x.id === p.id) + 1).filter((x) => !x.rolledBackAt && (x.added > 0 || x.quarantined > 0));
-  return { pulls: covered.length, records: covered.reduce((n, x) => n + x.added, 0), quarantined: covered.reduce((n, x) => n + x.quarantined, 0) };
+export function rollbackImpact(p: SourcePullDto, pulls: SourcePullDto[]): { pulls: number; records: number; quarantined: number; deleted: number } {
+  const covered = pulls.slice(0, pulls.findIndex((x) => x.id === p.id) + 1).filter((x) => !x.rolledBackAt && (x.added > 0 || x.quarantined > 0 || x.deleted > 0));
+  const sum = (k: "added" | "quarantined" | "deleted") => covered.reduce((n, x) => n + x[k], 0);
+  return { pulls: covered.length, records: sum("added"), quarantined: sum("quarantined"), deleted: sum("deleted") };
 }
 
 /**
@@ -123,6 +127,7 @@ export function PullHistory({ spaceId, id, rollback, onQueued }: { spaceId: stri
           impact={[
             `${plural(impact.pulls, "pull", "pulls")} rolled back`,
             `${plural(impact.records, "record", "records")} and ${plural(impact.quarantined, "quarantined line", "quarantined lines")} removed`,
+            ...(impact.deleted ? [`${plural(impact.deleted, "record", "records")} deleted at the source ${impact.deleted === 1 ? "counts" : "count"} again`] : []),
             "A business date a recon has closed refuses the rollback; nothing is removed then",
           ]}
           actionLabel="Roll back pulls"

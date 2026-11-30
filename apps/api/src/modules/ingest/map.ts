@@ -321,6 +321,54 @@ export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, c
 }
 
 /**
+ * A row deleted at the source (the spec's `deleted_when`, a date or time column of a mutable source): null when it
+ * isn't (no such column, or the column is empty). A deleted row only voids its key's record, so only the marker and the
+ * key are read (its key fields typed, computed ones run): never the mapping or the conditions, so a soft delete that
+ * blanks the amount or the date still voids. `reasons` = the marker or a key field can't be read (quarantined, as a
+ * record would be). `row_hash` as toRecord's.
+ */
+export function deletedRow(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext):
+  null | { ok: true; natural_key: string; row_hash: string } | { ok: false; reasons: Record<string, string> } {
+  const marker = spec.mutable ? spec.deleted_when?.field : undefined;
+  const mf = marker ? spec.fields.find((f) => f.name === marker) : undefined;
+  if (!mf || !spec.key_fields.length) return null;
+  const text = raw[mf.name] ?? "";
+  if (!text.trim()) return null;
+  const m = coerce(text, mf);
+  if (!m.ok) return { ok: false, reasons: { [mf.name]: m.reason } };
+  if (m.value === null) return null;
+  const p = prepare(spec);
+  const byName = new Map<string, FieldSpec>(p.fields.map((f) => [f.name, f]));
+  const keys = new Set(spec.key_fields);
+  const reasons: Record<string, string> = {};
+  const typed: Record<string, Value> = {};
+  const row: Record<string, string> = {};
+  for (const f of p.fields) {
+    const t = raw[f.name] ?? "";
+    const r = coerce(t, f);
+    if (r.ok) { typed[f.name] = r.value; row[f.name] = cleanText(t, f); } else if (keys.has(f.name)) reasons[f.name] = r.reason;
+  }
+  if (spec.key_fields.some((k) => Object.hasOwn(spec.derive, k))) {
+    const fileDate = ctx.fileName ? fileDateOf(ctx.fileName) : null;
+    const arrived = ctx.arrivedDate ?? localDate(new Date().toISOString(), DEFAULT_TIMEZONE);
+    for (const [name, c] of p.derive) {
+      const r = runDerive(c, { row, file_name: ctx.fileName ?? "", file_date: fileDate ?? "", arrived_date: arrived });
+      if (!r.ok) { if (keys.has(name)) reasons[name] = `${name}: ${r.reason}`; continue; }
+      const v = typeof r.value === "string" ? r.value : String(r.value);
+      typed[name] = v;
+      row[name] = v;
+    }
+  }
+  for (const k of spec.key_fields) if (!reasons[k] && (typed[k] === null || typed[k] === "" || typed[k] === undefined)) reasons[k] = `${k} is required (a key field)`;
+  if (Object.keys(reasons).length) return { ok: false, reasons };
+  const sorted = Object.fromEntries(Object.entries(raw).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return {
+    ok: true, row_hash: sha256(JSON.stringify(sorted)),
+    natural_key: spec.key_fields.map((k) => String(render(typed[k]!, byName.get(k)))).join("\u001f"),
+  };
+}
+
+/**
  * The amount with its sign (Plan 3: the engine's one rule): negated for a debit, else as stored; null without an
  * amount. The direction is read through directionOf, so a raw code stored before directions were normalised counts too.
  */

@@ -18,7 +18,7 @@ import { FormatCell } from "./format-cell";
 import { focusControl } from "./reveal";
 import { type SuggestedCore, UNIT_HINT, unitExamples, withUnit } from "./core-suggest";
 import { goneRowNote, idNote, type Suggestion, watermarkNote } from "./catalog";
-import { amountProblems, type Column, ctl, type Draft, fitLookback, mappingProblem, mappingProblems, NULLABLE_REASON, type Preview, repeatedRows, snapshotOf, tiedNotice, type WatermarkInput, watermarkKind } from "./model";
+import { amountProblems, type Column, ctl, deletedRefusal, type Draft, fitLookback, mappingProblem, mappingProblems, NULLABLE_REASON, type Preview, repeatedRows, snapshotOf, tiedNotice, type WatermarkInput, watermarkKind } from "./model";
 import { toast } from "@starterkit/ui/ui/toast";
 import { addComputed as newComputed, problemTarget, summaryLine } from "../mapper-model";
 
@@ -398,6 +398,15 @@ export function FieldsStep(p: FieldsStepProps) {
                 value={s.key_fields.map((k) => ({ value: k, label: k }))} onChange={(v) => setSpec((x) => ({ ...x, key_fields: v.map((o) => o.value) }))} />
             </Field>
           )}
+          {s.mutable && (
+            <Field id={ctl("deleted_when")} label="Deleted rows" optional error={err(ctl("deleted_when"))}
+              note="The date or time column that has a value once the row is deleted at the source, such as deleted_at. Leave empty when rows are never deleted."
+              help={DELETED_HELP}>
+              <Combobox id={ctl("deleted_when")} className="w-full min-w-0 md:max-w-80" label="Deleted rows" placeholder="Rows are never deleted"
+                options={deletedOptions(s)} value={deletedOptions(s).find((o) => o.value === s.deleted_when?.field) ?? null}
+                onChange={(o) => setSpec((x) => ({ ...x, deleted_when: o?.value ? { field: o.value } : undefined }))} />
+            </Field>
+          )}
           {s.mutable && keyRepeats > 0 && (
             <Notice tone="warn">
               {formatNumber(keyRepeats)} rows in the preview share a match key, so a newer row would replace an earlier one that may be another transaction.
@@ -411,6 +420,18 @@ export function FieldsStep(p: FieldsStepProps) {
     </div>
   );
 }
+/** What "Deleted rows" does, behind its ⓘ (spec 2026-11-30 §8: a soft delete at the source voids the row's record). */
+const DELETED_HELP = "When a row is read with a value in this column, its record stops counting and no new record is stored. "
+  + "Recons close its open and unmatch items and undo automatic matches that hold it at their next run; a match a person made stays and is flagged Changed after match. "
+  + "Read again without a value, the row counts again as a new version.";
+/** Every column for "Deleted rows", each with its type; one that can't be picked says why (deletedRefusal). */
+function deletedOptions(s: SourceSpec): ComboOption[] {
+  return s.fields.map((f) => {
+    const why = deletedRefusal(s, f);
+    return { value: f.name, label: f.name, disabled: why !== null, description: why ?? TYPE_LABEL[f.type] };
+  });
+}
+
 /**
  * The Columns table's headers with what each means, behind an ⓘ (owner, 21 Nov: every column header says in one or two
  * plain sentences what it is and what changing it does; design-system §5.7).

@@ -13,7 +13,7 @@ import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl } from "./feed-api";
-import { checkChip, DATE_DESCRIPTION, dateChip, historyChip, historyRowsText, rowsText, triggerLabel } from "./import-model";
+import { checkChip, checkRowsText, DATE_DESCRIPTION, dateChip, historyChip, historyRowsText, triggerLabel } from "./import-model";
 import { MANAGE_REASON } from "./monitoring-model";
 import { IMPORTS_KEY, useFeedDate } from "./use-imports";
 
@@ -89,7 +89,7 @@ export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string
                           <span className="text-body-sm text-fg-2">{at(c.at)}</span>
                           <span className="text-caption text-fg-3">{triggerLabel(c)}</span>
                         </span>
-                        {c.rows !== null && <span className="text-caption text-fg-3">Rows: {rowsText(c.rows, c.inserted, c.replaced)}</span>}
+                        {c.rows !== null && <span className="text-caption text-fg-3">Rows: {checkRowsText(c)}</span>}
                         {c.message && <span className="text-caption break-words text-fg-3">{c.message}</span>}
                       </li>
                     ))}

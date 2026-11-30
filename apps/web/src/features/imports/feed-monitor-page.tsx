@@ -143,7 +143,7 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
   const nav = monthNav(d.month, d.date, d.days);
   const showBusy = useDelayedFlag(busy);
   const lockDate = d.feed.scheduler.state === "lock_left" ? d.feed.scheduler.lockDate : null;
-  const blockOf = (x: { date: string; state: DateState | null }) => dayBlock(x, d.date, lockDate);
+  const blockOf = (x: { date: string; state: DateState | null; signedOff?: boolean }) => dayBlock(x, d.date, lockDate);
   const go = (month: string) => {
     const q = new URLSearchParams(sp.toString());
     if (month === d.date.slice(0, 7)) q.delete("month"); else q.set("month", month);
@@ -236,7 +236,7 @@ function Day({ x, newest, block, manage, chosen, onPress, onOpen }: {
       <span className="grid min-w-0 gap-0.5 text-caption text-fg-3">
         {note && <span>{note}</span>}
         {why && <span className="line-clamp-2 wrap-anywhere">{why}</span>}
-        {manage && block && <span className="text-degraded-ink">Held: release it first</span>}
+        {manage && block && <span className="text-degraded-ink">{x.signedOff ? "Signed off in a recon" : "Held: release it first"}</span>}
       </span>
     )}
   </>;

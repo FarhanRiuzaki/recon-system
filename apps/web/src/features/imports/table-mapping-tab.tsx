@@ -21,6 +21,7 @@ import { feedUrl } from "./feed-api";
 import { LeaveGuard } from "./leave-guard";
 import { QueryTest } from "./query-test";
 import { CodeRulesEditor, rulesChip } from "./table-code-rules";
+import { TableRevisions } from "./table-revisions";
 import { CardPick, TableMappingEditor } from "./table-columns-editor";
 import {
   cardRefs, cardToFix, columnNameProblem, columnOf, draftOf, draftValue, editRule, errorLabels, hasTable, sameSize, savedValue, SIZE_LABEL, sizeKind, sizeProblem, specWith,
@@ -122,7 +123,7 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
           description="The new table in the staging database: one line per column, and where its value comes from.">
           <div className="grid gap-4">
             {checked && <ErrorSummary errors={shown} idPrefix="tm" labels={errorLabels(draft)} />}
-            {fixed && <Notice>The table is {feed.tableState}, so its name and columns stay as they are. A column&apos;s source can still change, and you can add an optional column under Staging table.</Notice>}
+            {fixed && <Notice>The table is {feed.tableState}, so its name and columns stay as they are. A column&apos;s source can still change; under Staging table you can add an optional column and change the dedupe key.</Notice>}
             {manage && noCards && <Notice tone="warn">{NO_CARDS}</Notice>}
             <TableMappingEditor value={draft} onChange={setDraft} queryColumns={queryColumns} cards={cards} card={card} onCard={setCard}
               errors={shown} reveal={reveal} fixed={fixed} readOnly={!manage} idPrefix="tm" />
@@ -174,7 +175,8 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
 /**
  * The table in the staging database: its state; Show create statements; while it doesn't exist, Create table (asked
  * first, with what it makes) or Adopt existing table (compared first, nothing changes when it differs); once it
- * exists, Add a column. Each works on the saved definition, so it waits while edits aren't saved.
+ * exists, its revisions (Prepare for revisions, Change dedupe key: table-revisions.tsx) and Add a column. Each works on
+ * the saved definition, so it waits while edits aren't saved.
  */
 function StagingTable({ feed, manage, dirty }: { feed: ImportFeedDto; manage: boolean; dirty: boolean }) {
   const qc = useQueryClient();
@@ -238,6 +240,7 @@ function StagingTable({ feed, manage, dirty }: { feed: ImportFeedDto; manage: bo
             </BlockedButton>
           )}
         </div>
+        {fixed && t && <TableRevisions feed={feed} manage={manage} dirty={dirty} />}
         {manage && fixed && t && <AddColumn feed={feed} dirty={dirty} />}
       </div>
 

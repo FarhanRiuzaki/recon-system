@@ -54,7 +54,10 @@ beforeEach(async () => {
 
 const manual = { trigger: "manual" as const };
 const stg = async () => (await stagingSql().unsafe(`select ref_id, ref_number, amount::text as amount, status, file_history_id::text as h from "${STAGING_SCHEMA}".stg_kai_host order by ref_number`)) as { ref_id: string; ref_number: string; amount: string; status: string; h: string | null }[];
-const checks = async () => (await db.select({ result: importChecks.result, rows: importChecks.rows, inserted: importChecks.inserted, replaced: importChecks.replaced, message: importChecks.message })
+const checks = async () => (await db.select({
+  result: importChecks.result, rows: importChecks.rows, inserted: importChecks.inserted, replaced: importChecks.replaced,
+  updated: importChecks.updated, deleted: importChecks.deleted, unchanged: importChecks.unchanged, message: importChecks.message,
+})
   .from(importChecks).orderBy(asc(importChecks.at), asc(importChecks.id)));
 const statuses = async () => (await batchRows(staging(), "KAI_TLHIST", FILE)).map((r) => r.status);
 
@@ -67,7 +70,7 @@ describe("processDate", () => {
     const [h] = await batchRows(staging(), "KAI_TLHIST", FILE);
     expect([h!.status, h!.fileSize, h!.totalRows, h!.insertedRows, h!.fileHash.length]).toEqual(["IMPORTED", 2, 2, 2, 64]);
     expect(rows.every((r) => r.h === h!.id)).toBe(true);
-    expect(await checks()).toMatchObject([{ result: "imported", rows: 2, inserted: 2, replaced: 0 }]);
+    expect(await checks()).toMatchObject([{ result: "imported", rows: 2, inserted: 2, replaced: null, updated: null, deleted: null, unchanged: null }]);
   });
 
   it("the DWH loaded with no row of the feed: IMPORTED with 0 rows; not loaded at all: NOT READY, nothing in history", async () => {
@@ -79,7 +82,7 @@ describe("processDate", () => {
     expect((await checks()).map((c) => c.result)).toEqual(["not_ready", "imported"]);
   });
 
-  it("identical content imported again is skipped; a rerun reads the date again and replaces its rows", async () => {
+  it("identical content imported again is skipped; a rerun reads the date again and revises its rows (the one there kept, the new one added)", async () => {
     await dwh.insert([kaiRow(J)]);
     await processDate(db, feed, D, manual);
     expect(await processDate(db, feed, D, manual)).toBe("SKIPPED");
@@ -88,7 +91,7 @@ describe("processDate", () => {
     expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
     expect((await stg()).map((r) => r.ref_number)).toEqual(["000000000007", "000000098765"]);
     expect(await statuses()).toEqual(["SUPERSEDED", "IMPORTED"]);
-    expect((await checks()).at(-1)).toMatchObject({ result: "imported", inserted: 2, replaced: 1 });
+    expect((await checks()).at(-1)).toMatchObject({ result: "imported", inserted: 1, updated: 0, deleted: 0, unchanged: 1, replaced: null });
   });
 
   it("dedupe: a reversal's two rows are one; a key already in the table (another batch) isn't inserted again", async () => {
@@ -252,7 +255,7 @@ describe("query cards (owner 27 Nov): every card of a feed loads as one batch", 
     ]);
     const hs = await batchRows(staging(), "KAI_TLHIST", FILE);
     expect(hs.map((h) => [h.status, h.fileSize, h.totalRows, h.insertedRows])).toEqual([["IMPORTED", 3, 3, 3]]);
-    expect(await checks()).toMatchObject([{ result: "imported", rows: 3, inserted: 3, replaced: 0 }]);
+    expect(await checks()).toMatchObject([{ result: "imported", rows: 3, inserted: 3, replaced: null }]);
     // the batch's hash covers both cards, each line under its card's id
     const read = await readDate(dwh.connect(), READY_QUERY, s.queries!, D);
     if (!read.ready) throw new Error("not ready");
@@ -355,19 +358,19 @@ describe("one run of chosen dates (POST …/run, DEC-067): whatever each date's 
     await dwh.insert([kaiRow(J - 1, { TLBF16: 11 }), kaiRow(J, { TLBF16: 12 }), kaiRow(J + 1, { TLBF16: 7 })]);
   });
 
-  it("a missing date is loaded, a failed one released and loaded, an imported one read again and its rows replaced: one run", async () => {
+  it("a missing date is loaded, a failed one released and loaded, an imported one revised: one run", async () => {
     const { started, result } = await runAsked([C, A, D]);
-    expect(started.plan).toEqual([{ date: A, plan: "load" }, { date: D, plan: "retry" }, { date: C, plan: "reread" }]);
+    expect(started.plan).toEqual([{ date: A, plan: "load" }, { date: D, plan: "retry" }, { date: C, plan: "revise" }]);
     expect(result).toEqual({ status: "done", message: "3 dates: 3 imported." });
     expect([await rows(A), await rows(D), await rows(C)]).toEqual([["IMPORTED"], ["SUPERSEDED", "IMPORTED"], ["SUPERSEDED", "IMPORTED"]]);
-    expect((await checks()).at(-1)).toMatchObject({ result: "imported", inserted: 2, replaced: 1 });
+    expect((await checks()).at(-1)).toMatchObject({ result: "imported", inserted: 1, updated: 0, deleted: 0, unchanged: 1 });
     expect((await stg()).map((r) => r.ref_number)).toContain("000000000007");
   });
 
   it("a dry run reads and checks each date and writes nothing: no release, no batch, no row", async () => {
     const before = await stg();
     const { started, result } = await runAsked([A, D, C], true);
-    expect(started).toMatchObject({ dryRun: true, plan: [{ date: A, plan: "load" }, { date: D, plan: "retry" }, { date: C, plan: "reread" }] });
+    expect(started).toMatchObject({ dryRun: true, plan: [{ date: A, plan: "load" }, { date: D, plan: "retry" }, { date: C, plan: "revise" }] });
     expect(result).toEqual({ status: "done", message: "3 dates: 3 dry run." });
     expect([await rows(A), await rows(D), await rows(C)]).toEqual([[], ["FAILED"], ["IMPORTED"]]);
     expect(await stg()).toEqual(before);

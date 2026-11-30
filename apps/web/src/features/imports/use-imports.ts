@@ -1,8 +1,8 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import type { ImportDateDto, ImportFeedDto, ImportFeedMonitorDto, ImportMonitoringDto, ImportMonitorSectionsDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
+import type { ImportDateDto, ImportFeedDto, ImportFeedMonitorDto, ImportMonitoringDto, ImportMonitorSectionsDto, ImportTableStatusDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
 import { api, ApiError, retryUnlessNotFound } from "@/lib/client/api";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
-import { importDate, importFeed, importFeedMonitor, importMonitoring, importMonitorSections, importTimeline } from "@/lib/shared/queries-imports";
+import { importDate, importFeed, importFeedMonitor, importMonitoring, importMonitorSections, importTableStatus, importTimeline } from "@/lib/shared/queries-imports";
 
 export { IMPORTS_KEY };
 
@@ -45,6 +45,12 @@ export function useFeedMonitor(id: string, month: string) {
 export function useFeed(id: string, enabled = true) {
   const { key, url } = importFeed(id);
   return useQuery({ queryKey: key, queryFn: () => api<ImportFeedDto>(url), enabled, retry: retryUnlessNotFound });
+}
+
+/** Whether the feed's staging table exists and is prepared for revisions (read from staging when the table panel opens). */
+export function useTableStatus(id: string, enabled = true) {
+  const { key, url } = importTableStatus(id);
+  return useQuery({ queryKey: key, queryFn: () => api<ImportTableStatusDto>(url), enabled });
 }
 
 /** One MIS date of a feed opened (its calendar day): its checks and history versions. */

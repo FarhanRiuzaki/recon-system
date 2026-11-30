@@ -86,6 +86,10 @@ export function FilesTable({ spaceId, id }: { spaceId: string; id: string }) {
         // the records this file added (Figma 95:8429: a version 2 adds 2; the rest were stored already)
         { key: "rowsNew", header: "Records", mobile: "meta", align: "right", cell: (f) => (f.status === "ingested" ? formatNumber(f.rowsNew) : none) },
         { key: "rowsQuarantined", header: "Quarantined", mobile: "meta", align: "right", cell: (f) => (f.status === "ingested" ? formatNumber(f.rowsQuarantined) : none) },
+        // rows read deleted at the source (the version's Deleted rows): each voided its match key's record
+        ...(rows.some((f) => f.rowsDeleted > 0) ? [{ key: "rowsDeleted", header: "Deleted", mobile: "meta" as const, align: "right" as const,
+          help: "Rows the file marks as deleted at the source: the record of each one's match key stopped counting.",
+          cell: (f: SourceFileDto) => (f.status === "ingested" ? formatNumber(f.rowsDeleted) : none) }] : []),
         // rows the source's conditions left out (Rows to load): neither records nor quarantined, only in the total
         ...(rows.some((f) => leftOut(f) > 0) ? [{ key: "leftOut", header: "Left out", mobile: "meta" as const, align: "right" as const,
           help: "Rows the source's conditions (Rows to load) don't load: not stored and not quarantined.",

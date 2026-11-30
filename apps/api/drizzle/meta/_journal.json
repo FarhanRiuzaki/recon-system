@@ -645,6 +645,34 @@
       "when": 1796037901167,
       "tag": "0091_import_run_job",
       "breakpoints": true
+    },
+    {
+      "idx": 92,
+      "version": "7",
+      "when": 1796045662522,
+      "tag": "0092_source_deleted_rows",
+      "breakpoints": true
+    },
+    {
+      "idx": 93,
+      "version": "7",
+      "when": 1796046147065,
+      "tag": "0093_import_revision_counts",
+      "breakpoints": true
+    },
+    {
+      "idx": 94,
+      "version": "7",
+      "when": 1796046148716,
+      "tag": "0094_import_signed_dates",
+      "breakpoints": true
+    },
+    {
+      "idx": 95,
+      "version": "7",
+      "when": 1796048604122,
+      "tag": "0095_import_feed_table_key",
+      "breakpoints": true
     }
   ]
 }

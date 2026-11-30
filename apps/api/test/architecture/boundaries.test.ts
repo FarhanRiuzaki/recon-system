@@ -26,6 +26,7 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/ingest/connectors/": "SQL sent to a source database (PostgreSQL, MySQL, SQL Server, Oracle), not ours: Drizzle builds PostgreSQL only; values bound, identifiers from the source's catalog (DEC-036)",
   "src/modules/imports/staging/": "SQL sent to the staging database (recon_engine_import, DEC-066), not ours and never migrated by us: its stg_* tables are named by the screen, so their DDL and loads are built from validated, quoted identifiers; values bound",
   "src/modules/imports/tests/integration/engine.test.ts": "reads the staging table the engine wrote, and drops it to show a run without its table fails",
+  "src/modules/imports/tests/integration/revisions.test.ts": "reads and arranges the staging table a revision wrote (deleted_at, the dedupe index) and corrects rows in the HISTORY_TLHIST stand-in, as a source correction would",
   "src/modules/imports/tests/integration/table.test.ts": "import-host's own stg_kai_host DDL, to check Adopt against the real thing",
   "src/modules/imports/tests/integration/preview.test.ts": "a host feed's queries sent to the HISTORY_TLHIST stand-in (a source database, not ours) and the refused ones the SELECT check must stop",
   "src/modules/imports/tests/unit/monitor.test.ts": "source specs' SELECTs (text a source database runs, stored in a spec, never sent to ours) that Import Monitoring's readsTable matches against a feed's table",
@@ -261,6 +262,7 @@ const SECURITY_DEFINER: Record<string, string> = {
   recon_category_used_by: "how many recons of any space use a global Recon category: (category_id, count) only, no recon or space data (drizzle/0086)",
   recon_tables_read: "which of the given staging table names a published source of any space reads: the names only, no source, space or spec (drizzle/0088)",
   recon_pull_refusals: "source pulls of every space to one host and database over the last hour, day and week: counts and the latest refused pull's start only (drizzle/0088)",
+  recon_table_days_signed: "which of the given (column, business date) pairs of a staging table a recon of any space reading it signed off: the pairs asked only, no recon, source, space or spec (drizzle/0094)",
   recon_source_due: "when a source's dates are due by the recons reading it in every space: (source_id, min grace, min deadline, min last scheduled run) only, no recon or space data (drizzle/0068, 0078)",
 };
 

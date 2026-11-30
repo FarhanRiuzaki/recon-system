@@ -14,7 +14,7 @@ vi.mock("@/lib/client/api", () => {
     api: vi.fn(async (url: string, init: RequestInit) => {
       calls.push({ url, body: JSON.parse(String(init.body)) });
       if (refuse) throw new ApiError(400, "bad_request", refuse);
-      return { lines: 0, ok: 0, skipped: 0, quarantined: 0, columns: [], records: [], quarantine: [] };
+      return { lines: 0, ok: 0, skipped: 0, quarantined: 0, deleted: 0, columns: [], records: [], quarantine: [] };
     }),
     errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
   };

@@ -20,8 +20,12 @@ export const RUN_TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 /** Column types a target table may have. */
 export const COLUMN_TYPES = ["varchar", "char", "numeric", "integer", "bigint", "date", "time", "timestamptz"] as const;
 export type ColumnType = (typeof COLUMN_TYPES)[number];
-/** Columns every target table gets on its own; a feed doesn't list them. */
-export const SYSTEM_COLUMNS = ["file_history_id", "uuid", "created_at", "updated_at"] as const;
+/**
+ * Columns every target table gets on its own; a feed doesn't list them. `deleted_at` (spec 2026-11-30 §8): a row the
+ * source no longer has when its date is read again is marked deleted, never removed; a table made before it gets it
+ * through "Prepare for revisions" (POST …/table/revisions).
+ */
+export const SYSTEM_COLUMNS = ["file_history_id", "uuid", "created_at", "updated_at", "deleted_at"] as const;
 
 /** Rows a preview shows. */
 export const PREVIEW_ROWS = 50;
@@ -73,12 +77,19 @@ export type AttentionAction = (typeof ATTENTION_ACTIONS)[number];
 export const RUN_DATES_MAX = 62;
 /**
  * What a run does with one MIS date, from its history (POST …/run answers each date's): `load` = nothing loaded yet
- * (missing, not ready, waiting); `retry` = its FAILED batch is released, then the date is read again; `reread` = IMPORTED
- * or set to RERUN, read again and its rows replaced; `held` = a batch of it is still loading (the run skips it while
- * that batch is live, and takes it over once it is stale).
+ * (missing, not ready, waiting); `retry` = its FAILED batch is released, then the date is read again (a revision when an
+ * older version is imported); `revise` = IMPORTED or set to RERUN: read again and compared on the dedupe key, only the
+ * changed rows updated, new ones added, the ones the source no longer has marked deleted (spec 2026-11-30 §8); `held` =
+ * a batch of it is still loading (the run skips it while that batch is live, and takes it over once it is stale);
+ * `signed_off` = a recon reading the feed's table signed off a business date its rows carry: it can't run (POST …/run
+ * refuses it) until a rerun request reopens that date in the recon.
  */
-export const RUN_PLANS = ["load", "retry", "reread", "held"] as const;
+export const RUN_PLANS = ["load", "retry", "revise", "held", "signed_off"] as const;
 export type RunPlan = (typeof RUN_PLANS)[number];
+/** Why a MIS date can't run: a recon signed off a business date of its rows (the calendar, the Run dialog, POST …/run). */
+export const SIGNED_OFF_REASON = "Signed off in a recon: needs a rerun request.";
+/** Dedupe key collisions a refused key change or a failed date names at most. */
+export const KEY_CLASHES_MAX = 10;
 /** The databases an import touches: the staging database (stg_* tables, history) and the DWH (the host connection). */
 export const DB_TARGETS = ["staging", "dwh"] as const;
 export type DbTarget = (typeof DB_TARGETS)[number];

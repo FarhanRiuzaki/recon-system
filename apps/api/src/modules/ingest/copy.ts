@@ -6,10 +6,10 @@
 // table once the pinned Bun has it, measured against this.
 //
 // The only file of ingest with SQL written by hand (boundaries.test.ts allowlists it): the supersede UPDATE of mutable
-// sources and the partition lookup. Values are bound; identifiers come from the declared tables. A batch never makes a
+// sources (a deletion's void included) and the partition lookup. Values are bound; identifiers come from the declared tables. A batch never makes a
 // partition: it throws MissingPartition, and the caller makes the month (makePartitions) outside its transaction and
 // runs the step again.
-import { getTableName, sql } from "drizzle-orm";
+import { and, desc, eq, getTableName, inArray, isNull, sql } from "drizzle-orm";
 import type { InTx, Tx } from "../../kernel/db";
 import { log } from "../../kernel/log";
 import { ensureMonthPartitions } from "../../kernel/partitions";
@@ -80,8 +80,33 @@ export async function insertBatch(
 }
 
 /**
+ * Rows deleted at the source (the spec's `deleted_when`): their raw rows, each the tombstone that voids the current
+ * record of its key (supersede with the tombstone's id; no record is added). Answers the ones inserted (a row stored
+ * already is dropped, as insertBatch does).
+ */
+export async function insertTombstones(tx: InTx, raw: (typeof rawRows.$inferInsert)[]): Promise<{ id: string }[]> {
+  await checkMonths(tx, raw.map((r) => r.businessDate));
+  const out: { id: string }[] = [];
+  for (const c of chunks(raw)) out.push(...await tx.insert(rawRows).values(c).onConflictDoNothing().returning({ id: rawRows.id }));
+  return out;
+}
+
+/** Natural key → its newest current record (records_current_key); keys with none are left out. */
+export async function recordsOfKeys(tx: InTx, spaceId: string, sourceId: string, keys: string[]): Promise<Map<string, { id: string; businessDate: string }>> {
+  const out = new Map<string, { id: string; businessDate: string }>();
+  for (const c of chunks([...new Set(keys)])) {
+    const rows = await tx.selectDistinctOn([records.naturalKey], { key: records.naturalKey, id: records.id, businessDate: records.businessDate }).from(records)
+      .where(and(eq(records.spaceId, spaceId), eq(records.sourceId, sourceId), inArray(records.naturalKey, c), isNull(records.supersededBy)))
+      .orderBy(records.naturalKey, desc(records.id));
+    for (const r of rows) if (r.key !== null) out.set(r.key, { id: r.id, businessDate: r.businessDate });
+  }
+  return out;
+}
+
+/**
  * Mutable sources: each `latest` record replaces the current records of its natural key (superseded_by = it). Answers
- * the records replaced, with their business dates.
+ * the records replaced, with their business dates. A deletion passes its tombstone's raw row id instead (`superseded_by`
+ * then names a raw row, not a record: the record was deleted at the source).
  */
 export async function supersede(tx: InTx, spaceId: string, sourceId: string, latest: { key: string; id: string }[]): Promise<{ id: string; businessDate: string }[]> {
   if (!latest.length) return [];

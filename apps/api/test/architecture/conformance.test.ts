@@ -269,6 +269,7 @@ const NON_LIST_GETS: Record<string, string> = {
   "GET /v1/imports/monitoring/by-feed": "every import feed (few) with its recons derived across modules and the staging database (no one table to page in SQL), paged in memory with the standard page, pageSize, q, sort and filters",
   "GET /v1/imports/monitoring/timeline": "every import feed (few), one MIS date",
   "GET /v1/imports/feeds/:id/table/ddl": "one feed's create statements as text",
+  "GET /v1/imports/feeds/:id/table/status": "one feed's staging table: whether it exists and has deleted_at",
   "GET /v1/imports/connections/host": "the one host connection (at most one row, a partial unique index)",
 };
 const ONE_RECORD = /\/:\w+$/;

@@ -36,7 +36,7 @@ export const runDto = (r: RunRow): ImportRunDto => ({
 type CheckRow = typeof importChecks.$inferSelect & { byName: string | null };
 const checkDto = (r: CheckRow): ImportCheckDto => ({
   id: r.id, date: r.fileDate, at: r.at.toISOString(), trigger: r.trigger as ImportCheckDto["trigger"], result: r.result as ImportCheckDto["result"],
-  rows: r.rows, inserted: r.inserted, replaced: r.replaced, historyId: r.historyId, message: r.message,
+  rows: r.rows, inserted: r.inserted, replaced: r.replaced, updated: r.updated, deleted: r.deleted, unchanged: r.unchanged, historyId: r.historyId, message: r.message,
   by: r.userId ? { id: r.userId, name: r.byName ?? "Deleted user" } : null,
 });
 type HistoryRow = ReturnType<typeof history>["$inferSelect"];

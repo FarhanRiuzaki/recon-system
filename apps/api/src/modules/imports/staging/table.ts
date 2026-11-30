@@ -1,9 +1,10 @@
 // A feed's target table in the staging database (spec §4.4): the DDL from its definition (Create), a check of an existing
-// table against it (Adopt: no DDL), and one nullable column added. SQL for another database than ours, written here
-// from validated, quoted identifiers and quoted literals (boundaries.test.ts RAW_SQL_OK); never a value from a row.
+// table against it (Adopt: no DDL), one nullable column added, `deleted_at` added to a table made before it (Prepare for
+// revisions) and its dedupe key changed (spec 2026-11-30 §8). SQL for another database than ours, written here from
+// validated, quoted identifiers and quoted literals (boundaries.test.ts RAW_SQL_OK); never a value from a row.
 import { sql } from "drizzle-orm";
-import type { ImportColumn, ImportTable } from "@starterkit/shared/contracts/imports";
-import { COLUMN_NAME, STG_TABLE_NAME } from "@starterkit/shared/imports";
+import type { ImportColumn, ImportDedupeKey, ImportTable } from "@starterkit/shared/contracts/imports";
+import { COLUMN_NAME, KEY_CLASHES_MAX, STG_TABLE_NAME } from "@starterkit/shared/imports";
 import type { Tx } from "../../../kernel/db";
 import { stagingNames } from "./pool";
 
@@ -26,7 +27,10 @@ export function columnType(c: ImportColumn): string {
 }
 
 /** The dedupe key as index expressions: `col`, or `upper(btrim(col))` when normalised (the engine's lookup uses the same). */
-export const dedupeExprs = (t: Pick<ImportTable, "dedupe">): string[] => t.dedupe.map((d) => (d.normalize ? `upper(btrim(${q(d.column)}))` : q(d.column)));
+export const dedupeExprs = (t: Pick<ImportTable, "dedupe">, alias = ""): string[] =>
+  t.dedupe.map((d) => (d.normalize ? `upper(btrim(${alias}${q(d.column)}))` : `${alias}${q(d.column)}`));
+/** The unique index Create makes on the dedupe key (a table adopted may name its own otherwise). */
+const dedupeIndexName = (table: string) => `ux_${table}_dedupe`.slice(0, 63);
 
 /** The statements that create `t` in STAGING_SCHEMA, in order (one transaction). */
 export function ddlOf(t: ImportTable): string[] {
@@ -39,11 +43,12 @@ export function ddlOf(t: ImportTable): string[] {
     `    "uuid" uuid NOT NULL DEFAULT gen_random_uuid() PRIMARY KEY`,
     `    "created_at" timestamptz NOT NULL DEFAULT now()`,
     `    "updated_at" timestamptz NOT NULL DEFAULT now()`,
+    `    "deleted_at" timestamptz`,
   ];
   return [
     `CREATE TABLE ${table} (\n${[...cols, ...system].join(",\n")}\n)`,
     `CREATE INDEX ${q(`ix_${t.name}_file_history_id`.slice(0, 63))} ON ${table} ("file_history_id")`,
-    `CREATE UNIQUE INDEX ${q(`ux_${t.name}_dedupe`.slice(0, 63))} ON ${table} (${dedupeExprs(t).join(", ")})`,
+    `CREATE UNIQUE INDEX ${q(dedupeIndexName(t.name))} ON ${table} (${dedupeExprs(t).join(", ")})`,
     ...(readonlyRole ? [`GRANT SELECT ON ${table} TO ${q(readonlyRole)}`] : []),
   ];
 }
@@ -61,6 +66,10 @@ export async function createTable(on: Tx, t: ImportTable): Promise<void> {
   });
 }
 
+/** The system columns a table can't load without; `deleted_at` is added by Prepare for revisions when missing. */
+const REQUIRED_SYSTEM = ["file_history_id", "uuid", "created_at", "updated_at"] as const;
+const DELETED_AT = "deleted_at";
+
 type CatalogColumn = { name: string; type: string; length: number | null; precision: number | null; scale: number | null; nullable: string };
 const TYPE_OF: Record<string, ImportColumn["type"]> = {
   "character varying": "varchar", character: "char", numeric: "numeric", integer: "integer", bigint: "bigint", date: "date",
@@ -69,9 +78,18 @@ const TYPE_OF: Record<string, ImportColumn["type"]> = {
 /** An index's key list, compared without quotes, casts, parentheses and spaces. */
 const canonical = (s: string) => s.replace(/"/g, "").replace(/::[a-z ]+/g, "").replace(/[()\s]/g, "").toLowerCase();
 
+/** The unique index on exactly `t`'s dedupe key (as the engine queries it, no WHERE), by name; null when there is none. */
+async function dedupeIndex(on: Tx, t: Pick<ImportTable, "name" | "dedupe">): Promise<string | null> {
+  const indexes = (await on.execute(sql`select indexname as name, indexdef from pg_indexes where schemaname = ${stagingNames().schema} and tablename = ${t.name}`)) as unknown as { name: string; indexdef: string }[];
+  const key = canonical(dedupeExprs(t).join(","));
+  return indexes.find((i) => /^CREATE UNIQUE INDEX/i.test(i.indexdef) && !/\bWHERE\b/i.test(i.indexdef) && canonical(/\((.*)\)\s*$/.exec(i.indexdef)?.[1] ?? "") === key)?.name ?? null;
+}
+
 /**
  * How the existing table `t.name` differs from `t` (empty = it matches): every column with its type, size and NOT NULL,
  * the system columns, and a unique index on the dedupe key (as the engine queries it). Extra columns are listed too.
+ * `deleted_at` may be missing (a table made before revisions: Prepare for revisions adds it); when there, it is the
+ * nullable timestamptz the engine writes.
  */
 export async function tableDifferences(on: Tx, t: ImportTable): Promise<string[]> {
   const schema = stagingNames().schema;
@@ -91,13 +109,16 @@ export async function tableDifferences(on: Tx, t: ImportTable): Promise<string[]
     if (got !== want && !(type === "char" && want === `char(${have.length})`)) out.push(`${c.name} is ${got} in the table, ${want} in the feed.`);
     if ((have.nullable === "NO") !== c.required) out.push(`${c.name} is ${have.nullable === "NO" ? "NOT NULL" : "nullable"} in the table, ${c.required ? "required" : "optional"} in the feed.`);
   }
-  for (const s of ["file_history_id", "uuid", "created_at", "updated_at"]) if (!byName.has(s)) out.push(`The table has no ${s} column (every staging table needs it).`);
-  const known = new Set([...t.columns.map((c) => c.name), "file_history_id", "uuid", "created_at", "updated_at"]);
+  for (const s of REQUIRED_SYSTEM) if (!byName.has(s)) out.push(`The table has no ${s} column (every staging table needs it).`);
+  const deleted = byName.get(DELETED_AT);
+  if (deleted && (deleted.type !== "timestamp with time zone" || deleted.nullable !== "YES")) out.push(`${DELETED_AT} is ${deleted.type}${deleted.nullable === "NO" ? " NOT NULL" : ""} in the table: it must be a nullable timestamptz.`);
+  const known = new Set([...t.columns.map((c) => c.name), ...REQUIRED_SYSTEM, DELETED_AT]);
   for (const c of cols) if (!known.has(c.name)) out.push(`The table has a column ${c.name} the feed doesn't define.`);
-  const indexes = (await on.execute(sql`select indexdef from pg_indexes where schemaname = ${schema} and tablename = ${t.name}`)) as unknown as { indexdef: string }[];
-  const key = canonical(dedupeExprs(t).join(","));
-  const unique = indexes.some((i) => /^CREATE UNIQUE INDEX/i.test(i.indexdef) && !/\bWHERE\b/i.test(i.indexdef) && canonical(/\((.*)\)\s*$/.exec(i.indexdef)?.[1] ?? "") === key);
-  if (!unique) out.push(`The table has no unique index on the dedupe key (${t.dedupe.map((d) => (d.normalize ? `upper(btrim(${d.column}))` : d.column)).join(", ")}).`);
+  // a trigger (an updated_at one, say) would change rows a revision leaves untouched, and their stamps with them
+  const triggers = (await on.execute(sql`select t.tgname as name from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+    where n.nspname = ${schema} and c.relname = ${t.name} and not t.tgisinternal order by t.tgname`)) as unknown as { name: string }[];
+  for (const tr of triggers) out.push(`The table has a trigger ${tr.name}: a revision leaves unchanged rows untouched, and a trigger may change them or their updated_at. Remove it before adopting the table.`);
+  if (!(await dedupeIndex(on, t))) out.push(`The table has no unique index on the dedupe key (${t.dedupe.map((d) => (d.normalize ? `upper(btrim(${d.column}))` : d.column)).join(", ")}).`);
   return out;
 }
 
@@ -105,4 +126,87 @@ export async function tableDifferences(on: Tx, t: ImportTable): Promise<string[]
 export async function addColumn(on: Tx, table: string, c: ImportColumn): Promise<void> {
   if (c.required) throw new Error("a column added later is nullable");
   await on.execute(sql.raw(`ALTER TABLE ${q(stagingNames().schema)}.${q(table)} ADD COLUMN ${q(c.name)} ${columnType(c)}${c.allowed ? ` CHECK (${q(c.name)} IN (${c.allowed.map(lit).join(", ")}))` : ""}`));
+}
+
+/** Whether `table` has `deleted_at`, so a date read again can mark rows deleted (spec 2026-11-30 §8). */
+export async function revisionsReady(on: Tx, table: string): Promise<boolean> {
+  const [r] = (await on.execute(sql`select exists (select 1 from information_schema.columns where table_schema = ${stagingNames().schema} and table_name = ${table} and column_name = ${DELETED_AT}) as ok`)) as unknown as { ok: boolean }[];
+  return r?.ok === true;
+}
+
+/**
+ * The one writer of a staging table at a time (spec 2026-11-30 §8): every write path of this engine (a load, a revision,
+ * Prepare for revisions, a dedupe key change) takes this transaction lock on the table's name first, so updated_at
+ * stamps taken after it (clock_timestamp) never go back in time for a source reading the table by its watermark.
+ */
+export async function writerLock(on: Tx, table: string): Promise<void> {
+  await on.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`recon-imports:${stagingNames().schema}.${table}`}, 0))`);
+}
+
+/** The writer's stamp, taken once it holds writerLock and just before it writes: every row it touches gets this updated_at. */
+export async function writeStamp(on: Tx): Promise<string> {
+  const [r] = (await on.execute(sql`select clock_timestamp()::text as at`)) as unknown as { at: string }[];
+  return r!.at;
+}
+
+/**
+ * Prepare for revisions: adds `deleted_at timestamptz` (nullable, no default: a catalog change, no table rewrite) when
+ * missing, in one staging transaction under the writer lock, waiting at most 10 s for the table (a load holding it);
+ * whether this call added it (false = it was there already, nothing ran). Run again after a failure, it finds the
+ * column there and does nothing.
+ */
+export async function prepareRevisions(on: Tx, table: string): Promise<boolean> {
+  return on.transaction(async (tx) => {
+    await tx.execute(sql.raw("SET LOCAL lock_timeout = '10s'"));
+    await writerLock(tx, table);
+    if (await revisionsReady(tx, table)) return false;
+    await tx.execute(sql.raw(`ALTER TABLE ${q(stagingNames().schema)}.${q(table)} ADD COLUMN IF NOT EXISTS ${q(DELETED_AT)} timestamptz`));
+    return true;
+  });
+}
+
+/** A key the new unique index would see twice: its parts as text, how many rows, their MIS dates. */
+export type KeyClash = { key: (string | null)[]; rows: number; dates: string[] };
+
+/**
+ * Changes the dedupe key of the existing table `t` to `next` (spec 2026-11-30 §8), in one staging transaction under the
+ * writer lock: writes to the table wait (SHARE lock, at most 10 s behind a run that is loading). Indexes are found by
+ * their columns, not their names. A unique index on `next` there already (an earlier call whose answer was lost) = the
+ * check is done: only an index left on the old key goes. Else every row already there, deleted ones too, is checked to
+ * stay unique under `next` (a key with a NULL part never clashes, as in the unique index), then the old key's index and
+ * anything else named ux_<table>_dedupe are dropped and the new one made. Clashes found = nothing changed, the first
+ * KEY_CLASHES_MAX answered. Safe to run again after any failure.
+ */
+export async function changeDedupe(on: Tx, t: ImportTable, next: ImportDedupeKey): Promise<KeyClash[]> {
+  const { schema, history } = stagingNames();
+  const table = `${q(schema)}.${q(t.name)}`;
+  const exprs = dedupeExprs({ dedupe: next }, "t.");
+  let clashes: KeyClash[] = [];
+  await on.transaction(async (tx) => {
+    await tx.execute(sql.raw("SET LOCAL lock_timeout = '10s'"));
+    // the unique index is built over every row: more than the API's usual 5 s on a large table
+    await tx.execute(sql.raw("SET LOCAL statement_timeout = '300s'"));
+    await writerLock(tx, t.name);
+    await tx.execute(sql.raw(`LOCK TABLE ${table} IN SHARE MODE`));
+    const done = await dedupeIndex(tx, { name: t.name, dedupe: next });
+    const old = await dedupeIndex(tx, t);
+    if (done) {
+      if (old && old !== done) await tx.execute(sql.raw(`DROP INDEX ${q(schema)}.${q(old)}`));
+      return;
+    }
+    const rows = (await tx.execute(sql.raw(
+      `SELECT ${exprs.map((e, i) => `(${e})::text AS k${i}`).join(", ")}, count(*)::int AS n, `
+      + `array_agg(DISTINCT coalesce(h.file_date::text, h.file_name, '')) AS dates `
+      + `FROM ${table} t LEFT JOIN ${q(schema)}.${q(history)} h ON h.id = t.file_history_id `
+      + `WHERE ${exprs.map((e) => `(${e}) IS NOT NULL`).join(" AND ")} `
+      + `GROUP BY ${exprs.join(", ")} HAVING count(*) > 1 ORDER BY count(*) DESC, 1 LIMIT ${KEY_CLASHES_MAX}`,
+    ))) as unknown as Record<string, unknown>[];
+    clashes = rows.map((r) => ({ key: next.map((_, i) => (r[`k${i}`] as string | null) ?? null), rows: Number(r.n), dates: ((r.dates as string[] | null) ?? []).filter(Boolean).sort() }));
+    if (clashes.length) return;
+    if (old) await tx.execute(sql.raw(`DROP INDEX ${q(schema)}.${q(old)}`));
+    // the name the new index takes, held by an index on another key (made by hand): it goes too
+    if (old !== dedupeIndexName(t.name)) await tx.execute(sql.raw(`DROP INDEX IF EXISTS ${q(schema)}.${q(dedupeIndexName(t.name))}`));
+    await tx.execute(sql.raw(`CREATE UNIQUE INDEX ${q(dedupeIndexName(t.name))} ON ${table} (${dedupeExprs({ dedupe: next }).join(", ")})`));
+  });
+  return clashes;
 }

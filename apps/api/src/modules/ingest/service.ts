@@ -36,9 +36,9 @@ import { calendars, pauseSource, sourceConnections, sources, sourceShares, sourc
 import { isSpaceArchived, withSpace } from "../spaces";
 import { type Column, type Connector, ConnectorError, connectorFor, type From, lookbackOf, type Row, type Secret } from "./connectors";
 import { familyOf, isTimeType } from "./connectors/dialect";
-import { insertBatch, makePartitions, MissingPartition, rawHashOf, supersede } from "./copy";
+import { type Added, insertBatch, insertTombstones, makePartitions, MissingPartition, rawHashOf, recordsOfKeys, supersede } from "./copy";
 import { completeFiles, InboxError, inboxFile, sha256Of } from "./inbox";
-import { type Calendar, fileDateOf, makeCalendar, toRecord } from "./map";
+import { type Calendar, deletedRow, fileDateOf, makeCalendar, toRecord } from "./map";
 import { readRows } from "./read";
 import { DEFAULT_TIMEZONE } from "./coerce";
 import { sourceHealth } from "./health";
@@ -154,8 +154,9 @@ type Origin = {
    */
   seen?: Map<string, number>;
 };
-type Counts = { total: number; ok: number; added: number; quarantined: number };
-const newCounts = (): Counts => ({ total: 0, ok: 0, added: 0, quarantined: 0 });
+/** Lines read; mapped OK (a deleted row included); records added; quarantined; rows deleted at the source that voided a record. */
+type Counts = { total: number; ok: number; added: number; quarantined: number; deleted: number };
+const newCounts = (): Counts => ({ total: 0, ok: 0, added: 0, quarantined: 0, deleted: 0 });
 
 type CountKind = "records" | "quarantined";
 /** Business date → how many, from a list of dates (each `sign`). */
@@ -171,14 +172,44 @@ async function tally(tx: InTx, s: Scope, kind: CountKind, by: Map<string, number
   await tx.insert(c).values(rows).onConflictDoUpdate({ target: [c.spaceId, c.sourceId, c.businessDate, c.kind], set: { n: set ? sql`excluded.n` : sql`${c.n} + excluded.n` } });
 }
 
-/** Maps `lines` and writes them (rows, records, quarantine) in `tx`; mutable sources supersede what changed. */
+const sha256Hex = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
+
+/**
+ * Maps `lines` and writes them (rows, records, quarantine) in `tx`; mutable sources supersede what changed.
+ *
+ * Rows deleted at the source (a mutable source's `deleted_when` date or time column has a value, map.ts deletedRow):
+ * no record, and only their key is read. The last line of a key in the batch says how the key ends: deleted, its
+ * current record is voided by the row's raw row (the tombstone, `superseded_by` = its id, dated as the record it
+ * voids), so the record stops counting and the engine closes or reverses what holds it (REC-FUT-15); a key with no
+ * current record stores nothing (a row deleted before it was ever read, or read again by the look back). Batches are
+ * written in line order, so across the batches of a file or a pull the last line of a key decides too. The tombstone's
+ * hash carries the record it voids, so the same deleted row voids again after the key came back. Read again without
+ * the value, a row whose record was stored before (same hash: a file sent again, a source without an updated_at) is
+ * stored once more under a hash that carries what voided it (restoreVoided), so the engine reads it as new.
+ */
 async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[], counts: Counts): Promise<void> {
   const raw: (typeof rawRows.$inferInsert)[] = [], recs: (typeof records.$inferInsert)[] = [], quarantine: (typeof quarantineRows.$inferInsert)[] = [];
   const names = l.spec.fields.map((f) => f.name);
   const qDate = o.businessDate ?? (o.fileName ? fileDateOf(o.fileName) : null);
   const base = { spaceId: s.spaceId, sourceId: s.sourceId, origin: o.origin, originId: o.originId };
   const nth = new Map<string, number>(); // this batch's counts, kept in o.seen once its rows are written
+  const deletedBy = l.spec.mutable && !o.snapshotId ? l.spec.deleted_when?.field : undefined;
+  // natural key → how its last line in this batch ends: deleted (with that line's raw row, its date the voided record's) or not
+  const ends = new Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>();
+  let deletedLines = 0;
   for (const x of lines) {
+    // deleted at the source: only the key is read, never the mapping or the conditions
+    const del = x.ok && deletedBy ? deletedRow(x.raw, l.spec, { calendar: l.calendar, fileName: o.fileName, arrivedDate: o.businessDate }) : null;
+    if (del?.ok) {
+      ends.set(del.natural_key, { deleted: { id: Bun.randomUUIDv7(), ...base, snapshotId: null, lineNo: x.line, payload: x.ok ? x.raw : {}, rowHash: del.row_hash } });
+      deletedLines++;
+      continue;
+    }
+    if (del && !del.ok && x.ok) {
+      const text = o.text(names.map((n) => x.raw[n] ?? ""));
+      quarantine.push({ id: Bun.randomUUIDv7(), ...base, lineNo: x.line, raw: text, rawHash: rawHashOf(text), reasons: del.reasons, businessDate: qDate });
+      continue;
+    }
     let reasons = x.ok ? null : x.reasons;
     const r = x.ok ? toRecord(x.raw, l.spec, { calendar: l.calendar, fileName: o.fileName, arrivedDate: o.businessDate }) : null;
     // left out by the source's conditions: counted in the total only (total − ok − quarantined), never stored
@@ -199,8 +230,9 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
       const k = c.row_hash.slice(0, 32);
       const n = (nth.get(k) ?? o.seen.get(k) ?? 0) + 1;
       nth.set(k, n);
-      if (n > 1) c.row_hash = new Bun.CryptoHasher("sha256").update(`${c.row_hash}#${n}`).digest("hex");
+      if (n > 1) c.row_hash = sha256Hex(`${c.row_hash}#${n}`);
     }
+    if (deletedBy && c.natural_key !== null) ends.set(c.natural_key, { deleted: null });
     raw.push({ id: Bun.randomUUIDv7(), ...base, snapshotId: o.snapshotId, lineNo: x.line, payload: x.raw, rowHash: c.row_hash, businessDate: c.business_date });
     recs.push({
       id: Bun.randomUUIDv7(), spaceId: s.spaceId, sourceId: s.sourceId, sourceVersionId: l.versionId, businessDate: c.business_date, bdayIndex: c.bday_index,
@@ -209,27 +241,97 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
       snapshotId: o.snapshotId, originId: o.originId,
     });
   }
-  const { added, quarantined } = await insertBatch(tx, raw, recs, quarantine);
+  const written = await insertBatch(tx, raw, recs, quarantine);
+  const quarantined = written.quarantined;
+  let added = written.added;
   // after the write: a batch that rolls back (a month without partition) runs again with the same numbers
   if (o.seen) for (const [k, n] of nth) o.seen.set(k, n);
   // a pulled line has no business date of its own: it counts on the day it arrived (as the read model always did)
   await tally(tx, s, "quarantined", byDate(quarantined.map((q) => q.businessDate ?? todayIn(q.createdAt))));
   counts.total += lines.length;
-  counts.ok += recs.length;
+  counts.ok += recs.length + deletedLines;
   counts.quarantined += quarantine.length;
-  counts.added += added.length;
   // a snapshot is replaced whole per date (a mutable snapshot source is refused at save): its loading rows never
   // supersede the active snapshot's, so a failed pull can't leave the date empty; they count once it is active
-  if (o.snapshotId) return;
+  if (o.snapshotId) {
+    counts.added += added.length;
+    return;
+  }
+  if (deletedBy) added = [...added, ...await restoreVoided(tx, s, raw, recs, added, ends)];
+  counts.added += added.length;
   const current = byDate(added.map((a) => a.businessDate));
+  const changed: string[] = [];
   if (l.spec.mutable && added.length) {
     const latest = new Map<string, string>(); // the newest record per key (UUIDv7 ids sort by creation)
     for (const a of added) if (a.naturalKey !== null && (latest.get(a.naturalKey) ?? "") < a.id) latest.set(a.naturalKey, a.id);
     const replaced = await supersede(tx, s.spaceId, s.sourceId, [...latest].map(([key, id]) => ({ key, id })));
     byDate(replaced.map((r) => r.businessDate), -1, current);
-    if (replaced.length) await ingestHooks.onRecordChanged(tx, replaced.map((r) => r.id));
+    changed.push(...replaced.map((r) => r.id));
   }
+  if (deletedBy) {
+    const voided = await voidDeleted(tx, s, ends);
+    counts.deleted += voided.rows;
+    byDate(voided.records.map((r) => r.businessDate), -1, current);
+    changed.push(...voided.records.map((r) => r.id));
+  }
+  if (changed.length) await ingestHooks.onRecordChanged(tx, changed);
   await tally(tx, s, "records", current);
+}
+
+/**
+ * Rows of the batch that end not deleted, whose record was stored before (insertBatch dropped it) while their key has
+ * no current record (a deletion voided it): stored again under a hash that carries what voided the stored one (its
+ * `superseded_by`), followed through earlier restores of the same row (each found by the dedup key, records_dedup_key),
+ * so the key counts again with a record the engine reads as new. Answers the records added.
+ */
+async function restoreVoided(
+  tx: InTx, s: Scope, raw: (typeof rawRows.$inferInsert)[], recs: (typeof records.$inferInsert)[], added: Added[], ends: Map<string, { deleted: unknown }>,
+): Promise<Added[]> {
+  const stored = new Set(added.map((a) => a.id));
+  const last = new Map<string, number>(); // key → index of its last record dropped as stored already
+  recs.forEach((r, i) => { if (!stored.has(r.id!) && r.naturalKey != null && ends.get(r.naturalKey)?.deleted === null) last.set(r.naturalKey, i); });
+  if (!last.size) return [];
+  const live = await recordsOfKeys(tx, s.spaceId, s.sourceId, [...last.keys()]);
+  const r2: (typeof rawRows.$inferInsert)[] = [], c2: (typeof records.$inferInsert)[] = [];
+  for (const [key, i] of last) {
+    if (live.has(key)) continue;
+    let rowHash = recs[i]!.rowHash;
+    // ponytail: one indexed lookup per earlier delete-and-restore of the same row (a handful at most)
+    for (let hop = 0; hop < 50; hop++) {
+      const [was] = await tx.select({ by: records.supersededBy }).from(records).where(and(eq(records.spaceId, s.spaceId), eq(records.sourceId, s.sourceId),
+        eq(records.rowHash, rowHash), eq(records.businessDate, recs[i]!.businessDate), isNull(records.snapshotId)));
+      if (!was) break; // free: stored under this hash
+      if (!was.by) { rowHash = ""; break; } // the row counts under another key: nothing to restore
+      rowHash = sha256Hex(`${rowHash}#${was.by}`);
+    }
+    if (!rowHash) continue;
+    r2.push({ ...raw[i]!, id: Bun.randomUUIDv7(), rowHash });
+    c2.push({ ...recs[i]!, id: Bun.randomUUIDv7(), rowHash });
+  }
+  return c2.length ? (await insertBatch(tx, r2, c2, [])).added : [];
+}
+
+/**
+ * The keys of the batch that end deleted and have a current record: the deleted row's raw row is stored as their
+ * tombstone (its hash carries the record it voids) and voids every current record of the key. Answers how many rows
+ * voided a record and the records voided.
+ */
+async function voidDeleted(tx: InTx, s: Scope, ends: Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>): Promise<{ rows: number; records: { id: string; businessDate: string }[] }> {
+  const gone = [...ends].flatMap(([key, e]) => (e.deleted ? [{ key, raw: e.deleted }] : []));
+  if (!gone.length) return { rows: 0, records: [] };
+  const live = await recordsOfKeys(tx, s.spaceId, s.sourceId, gone.map((g) => g.key));
+  const keyOf = new Map<string, string>(), tombs: (typeof rawRows.$inferInsert)[] = [];
+  for (const g of gone) {
+    const rec = live.get(g.key);
+    if (!rec) continue; // nothing counts under this key: a deletion stores nothing
+    const t = { ...g.raw, businessDate: rec.businessDate, rowHash: sha256Hex(`${g.raw.rowHash}#deleted#${rec.id}`) };
+    tombs.push(t);
+    keyOf.set(t.id!, g.key);
+  }
+  if (!tombs.length) return { rows: 0, records: [] };
+  const stored = await insertTombstones(tx, tombs);
+  const voided = await supersede(tx, s.spaceId, s.sourceId, stored.map((t) => ({ key: keyOf.get(t.id)!, id: t.id })));
+  return { rows: stored.length, records: voided };
 }
 
 /**
@@ -342,7 +444,7 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
         reached = mark.watermark;
       }
       if (!n) await inScope(s, on, (tx) => setCursor(tx, s, { lastSuccessAt: new Date(), lastError: null }));
-      outcome = { status: counts.added ? "new" : "nothing_new", error: null };
+      outcome = { status: counts.added || counts.deleted ? "new" : "nothing_new", error: null };
       return "pulled" as const;
     });
   } catch (e) {
@@ -374,7 +476,7 @@ async function recordPull(s: Scope, on: Tx, p: {
 }): Promise<void> {
   await inScope(s, on, async (tx) => {
     await tx.insert(sourcePulls).values({
-      id: p.id, ...s, startedAt: p.started, finishedAt: new Date(), status: p.status, rows: p.counts.total, added: p.counts.added,
+      id: p.id, ...s, startedAt: p.started, finishedAt: new Date(), status: p.status, rows: p.counts.total, added: p.counts.added, deleted: p.counts.deleted,
       quarantined: p.counts.quarantined, leftOut: Math.max(0, p.counts.total - p.counts.ok - p.counts.quarantined), watermark: p.reached, error: p.error,
       startedFrom: p.from, refused: p.refused ?? 0, targetHost: p.target?.host ?? null, targetDatabase: p.target?.database ?? null,
     });
@@ -390,7 +492,7 @@ const fromPull = (s: Scope, p: { id: string; startedAt: Date }) => and(eq(source
 /**
  * Does the rollback asked for on `s` (source_cursors.rollback_from), at the start of its next pull (one job per source
  * at a time, so never beside a pull): the pull named and every later one lose what they wrote (records, raw rows,
- * quarantined lines; on a `mutable` source the records they replaced count again), are marked rolled back, and the
+ * quarantined lines; on a `mutable` source the records they replaced or voided count again), are marked rolled back, and the
  * cursor goes back to where that pull started, so the pull that follows reads those rows again under the published
  * version. One transaction under the source's lock, the day counters kept with it. Answers why it was refused (nothing
  * removed, the request dropped): a business date it touches is signed off (a rerun, Plan 5), or where the pull started isn't
@@ -419,14 +521,23 @@ async function rollBackPulls(s: Scope, on: Tx, mutable: boolean): Promise<string
     const wrote = tx.select({ id: sourcePulls.id }).from(sourcePulls).where(and(fromPull(s, p), gt(sourcePulls.rows, 0)));
     const theirs = and(eq(records.spaceId, s.spaceId), eq(records.sourceId, s.sourceId), inArray(records.originId, wrote));
     const lines = and(eq(quarantineRows.spaceId, s.spaceId), eq(quarantineRows.sourceId, s.sourceId), eq(quarantineRows.origin, "pull"), inArray(quarantineRows.originId, wrote));
-    // a signed-off day is never changed outside a rerun; a pulled line has no business date of its own
-    const dates = (await tx.selectDistinct({ d: records.businessDate }).from(records).where(theirs)).map((r) => r.d).sort();
+    // the records that count again: on a mutable source the ones these pulls replaced; whatever the version says now,
+    // the ones their rows deleted at the source voided (their tombstones, raw rows of these pulls), only when they deleted some
+    const [{ n: deletions }] = (await tx.select({ n: count() }).from(sourcePulls).where(and(fromPull(s, p), gt(sourcePulls.deleted, 0)))) as [{ n: number }];
+    const tombstones = tx.select({ id: rawRows.id }).from(rawRows).where(and(eq(rawRows.spaceId, s.spaceId), eq(rawRows.sourceId, s.sourceId), eq(rawRows.origin, "pull"), inArray(rawRows.originId, wrote)));
+    const replacedBy = [
+      ...(mutable ? [inArray(records.supersededBy, tx.select({ id: records.id }).from(records).where(theirs))] : []),
+      ...(deletions > 0 ? [inArray(records.supersededBy, tombstones)] : []),
+    ];
+    const comeBack = replacedBy.length ? and(eq(records.spaceId, s.spaceId), eq(records.sourceId, s.sourceId), or(...replacedBy)) : undefined;
+    // a signed-off day is never changed outside a rerun: the days of their records and of those that count again; a
+    // pulled line has no business date of its own
+    const dates = (await tx.selectDistinct({ d: records.businessDate }).from(records).where(comeBack ? or(theirs, comeBack) : theirs)).map((r) => r.d).sort();
     for (const d of dates) if (await ingestHooks.dayClosed(tx, s, d)) return refuse(`business date ${d} is signed off in a recon. Pulling it again needs a rerun request (later release). Nothing was removed.`);
     const counted = byDate([]);
-    if (mutable) {
-      // records an earlier pull wrote that one of these replaced count again: their replacement goes
-      const back = await tx.update(records).set({ supersededBy: null }).where(and(eq(records.spaceId, s.spaceId), eq(records.sourceId, s.sourceId),
-        inArray(records.supersededBy, tx.select({ id: records.id }).from(records).where(theirs)))).returning({ businessDate: records.businessDate });
+    if (comeBack) {
+      // records an earlier pull wrote that one of these replaced or voided count again: their replacement or tombstone goes
+      const back = await tx.update(records).set({ supersededBy: null }).where(comeBack).returning({ businessDate: records.businessDate });
       byDate(back.map((r) => r.businessDate), 1, counted);
     }
     for (const r of await tx.select({ d: records.businessDate, n: count() }).from(records).where(and(theirs, isNull(records.supersededBy))).groupBy(records.businessDate)) {
@@ -594,7 +705,7 @@ export async function ingestFile(s: Scope, f: InboxFile, on: Tx): Promise<"inges
       if (h.digest("hex") !== f.sha256) throw new Error("ingest: the file changed after the scan hashed it");
       await tx.insert(sourceFiles).values({
         ...row, status: "ingested", version: (prev?.version ?? 0) + 1, versionOf: prev?.id ?? null,
-        rowsTotal: counts.total, rowsOk: counts.ok, rowsNew: counts.added, rowsQuarantined: counts.quarantined,
+        rowsTotal: counts.total, rowsOk: counts.ok, rowsNew: counts.added, rowsQuarantined: counts.quarantined, rowsDeleted: counts.deleted,
       });
       await setCursor(tx, s, { lastSuccessAt: new Date(), lastError: null }, row.businessDate ? endOfDay(row.businessDate) : null);
       if (row.businessDate && counts.ok > 0) await delivered(tx, s, l, [row.businessDate]); // a file with no row OK completes nothing
@@ -846,7 +957,7 @@ export function filePage(ctx: Ctx, id: string, q: IngestListQuery): Promise<Page
       orderBy: [desc(sourceFiles.receivedAt), desc(sourceFiles.id)], query: q, on: tx,
       map: (f) => ({
         id: f.id, name: f.name, sha256: f.sha256, size: f.size, status: f.status as SourceFileDto["status"], reason: f.reason, version: f.version, versionOf: f.versionOf,
-        businessDate: day(f.businessDate), rowsTotal: f.rowsTotal, rowsOk: f.rowsOk, rowsNew: f.rowsNew, rowsQuarantined: f.rowsQuarantined, receivedAt: f.receivedAt.toISOString(),
+        businessDate: day(f.businessDate), rowsTotal: f.rowsTotal, rowsOk: f.rowsOk, rowsNew: f.rowsNew, rowsQuarantined: f.rowsQuarantined, rowsDeleted: f.rowsDeleted, receivedAt: f.receivedAt.toISOString(),
       }),
     });
   });
@@ -940,7 +1051,7 @@ export function pullPage(ctx: Ctx, id: string, q: IngestListQuery): Promise<Page
       orderBy: [desc(sourcePulls.startedAt), desc(sourcePulls.id)], query: q, on: tx,
       map: (p) => ({
         id: p.id, startedAt: p.startedAt.toISOString(), finishedAt: p.finishedAt.toISOString(), status: p.status as SourcePullDto["status"],
-        rows: p.rows, added: p.added, quarantined: p.quarantined, leftOut: p.leftOut, watermark: p.watermark, error: p.error,
+        rows: p.rows, added: p.added, quarantined: p.quarantined, leftOut: p.leftOut, deleted: p.deleted, watermark: p.watermark, error: p.error,
         rolledBackAt: iso(p.rolledBackAt), rollback: pullRollback(p, w ?? null), refused: p.refused,
       }),
     });
@@ -972,7 +1083,7 @@ export function rollbackPull(ctx: Ctx, id: string, pullId: string): Promise<Roll
     }
     if (l.cursor?.rollbackFrom) throw new ApiError("invalid_state", "A rollback of this source is already waiting. It runs before the next pull.");
     const [{ n }] = (await tx.select({ n: count() }).from(sourcePulls)
-      .where(and(fromPull(scope, p), or(gt(sourcePulls.added, 0), gt(sourcePulls.quarantined, 0))))) as [{ n: number }];
+      .where(and(fromPull(scope, p), or(gt(sourcePulls.added, 0), gt(sourcePulls.quarantined, 0), gt(sourcePulls.deleted, 0))))) as [{ n: number }];
     await setCursor(tx, scope, { rollbackFrom: p.id });
     // in this transaction: a pull that starts before it commits would not see the request
     await enqueue(QUEUES.ingestPull, scope, { key: s.id, tx });

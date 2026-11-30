@@ -393,6 +393,42 @@ describe("cases on records written directly", () => {
     expect((await itemsOf(r.configId)).map((i) => [i.side, i.status, i.reason]).sort()).toEqual([["a", "closed", "Source row replaced"], ["a", "matched", null], ["b", "matched", null]]);
   });
 
+  it("a row deleted at the source (spec deleted_when): its automatic match is reversed, its item closes \"Source row deleted\", an unmatch item too", async () => {
+    const [sa, sb] = [await source(A, plainSource()), await source(A, plainSource())];
+    const [pa, ua] = await put(sa, [{ ref: "P", amount: 100n }, { ref: "U", amount: 7n }]);
+    await put(sb, [{ ref: "P", amount: 100n }]);
+    // a mutable source's records carry their key; ingest voids a deleted row's record with its tombstone (a raw row's id)
+    await db.update(records).set({ naturalKey: sql`${records.extRef}` }).where(eq(records.sourceId, sa.sourceId));
+    const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact()));
+    const first = await runRecon(probe, { ...r, mode: "manual", from: D });
+    expect(first.counters.passes).toMatchObject({ 1: { matched: 1 } });
+    await db.update(records).set({ supersededBy: Bun.randomUUIDv7() }).where(inArray(records.id, [pa!, ua!]));
+    const run = await runRecon(probe, { ...r, mode: "manual", from: D });
+    const [g] = await db.select({ by: matchGroups.reversedBy, why: matchGroups.reverseReason }).from(matchGroups).where(eq(matchGroups.configId, r.configId));
+    expect(g).toEqual({ by: run.runId, why: "source_changed" });
+    expect(run.counters).toMatchObject({ intake: { a: 0, b: 0 }, replaced: { a: 2, b: 0 } });
+    // the deleted rows' items closed with the deletion's reason; side B's item, reopened, is unmatch now
+    expect((await itemsOf(r.configId)).map((i) => [i.side, i.ref, i.status, i.reason])).toEqual([
+      ["a", "P", "closed", "Source row deleted"], ["b", "P", "break", "No counterpart"], ["a", "U", "closed", "Source row deleted"],
+    ]);
+  });
+
+  it("a record replaced, then its new version deleted before the engine read it, closes as deleted; replaced while the key still counts stays replaced", async () => {
+    const [sa, sb] = [await source(A, plainSource()), await source(A, plainSource())];
+    const [x, y] = await put(sa, [{ ref: "X", amount: 1n }, { ref: "Y", amount: 2n }]);
+    await db.update(records).set({ naturalKey: sql`${records.extRef}` }).where(eq(records.sourceId, sa.sourceId));
+    const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact()));
+    await runRecon(probe, { ...r, mode: "manual", from: D });
+    // X: a new version replaced it, then the source deleted the row (its new version voided); Y: a new version counts
+    const [x2, y2] = await put(sa, [{ ref: "X", amount: 3n }, { ref: "Y", amount: 4n }]);
+    await db.update(records).set({ naturalKey: sql`${records.extRef}` }).where(inArray(records.id, [x2!, y2!]));
+    await db.update(records).set({ supersededBy: x2! }).where(eq(records.id, x!));
+    await db.update(records).set({ supersededBy: y2! }).where(eq(records.id, y!));
+    await db.update(records).set({ supersededBy: Bun.randomUUIDv7() }).where(eq(records.id, x2!));
+    await runRecon(probe, { ...r, mode: "manual", from: D });
+    expect((await itemsOf(r.configId)).map((i) => [i.ref, i.status, i.reason])).toEqual([["X", "closed", "Source row deleted"], ["Y", "closed", "Source row replaced"], ["Y", "break", "No counterpart"]]);
+  });
+
   it("empty text never matches through eq_normalized or contains", async () => {
     const [sa, sb] = [await source(A, plainSource()), await source(A, plainSource())];
     await put(sa, [{ ref: " - ", acct: "x" }, { ref: "ABC", acct: "" }]);

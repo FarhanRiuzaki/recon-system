@@ -100,7 +100,7 @@ describe("manual actions", () => {
     expect(r.status).toBe(202);
     const s = (await r.json()) as ImportRunStartedDto;
     expect(s).toMatchObject({ dates: ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-05"], dryRun: true });
-    expect(s.plan).toEqual([{ date: "2026-11-01", plan: "load" }, { date: "2026-11-02", plan: "reread" }, { date: "2026-11-03", plan: "retry" }, { date: "2026-11-05", plan: "held" }]);
+    expect(s.plan).toEqual([{ date: "2026-11-01", plan: "load" }, { date: "2026-11-02", plan: "revise" }, { date: "2026-11-03", plan: "retry" }, { date: "2026-11-05", plan: "held" }]);
     const job = await (await boss()).getJobById(QUEUES.importsRun, s.jobId);
     expect(job?.data).toMatchObject({ feedId: id, dates: s.dates, dryRun: true, force: true });
     // nothing changes in staging when a run is asked for: the run itself reads past the failed batch
@@ -116,7 +116,7 @@ describe("manual actions", () => {
     expect((await batchRows(staging(), "KAI_TLHIST", "HISTORY_TLHIST:2026-11-03")).map((h) => h.status)).toEqual(["FAILED"]);
     const entries = await db.select({ action: activity.action, after: activity.after }).from(activity).orderBy(asc(activity.at), asc(activity.id));
     expect(entries.map((e) => e.action)).toEqual(["import.run"]);
-    expect(entries[0]!.after).toEqual({ jobId: s.jobId, dates: ["2026-11-03", "2026-11-04"], dryRun: false, load: ["2026-11-04"], retry: ["2026-11-03"], reread: [], held: [] });
+    expect(entries[0]!.after).toEqual({ jobId: s.jobId, dates: ["2026-11-03", "2026-11-04"], dryRun: false, load: ["2026-11-04"], retry: ["2026-11-03"], revise: [], held: [] });
   });
 
   it("the plan of a run to come: each date's plan, and why the feed can't run yet; the same 400s; reads only", async () => {
@@ -124,7 +124,7 @@ describe("manual actions", () => {
     const plan = (qs: string, token = sa) => call("GET", `/v1/imports/feeds/${id}/run-plan?${qs}`, { token });
     const r = await plan("dates=2026-11-03,2026-11-02");
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ dates: ["2026-11-02", "2026-11-03"], plan: [{ date: "2026-11-02", plan: "reread" }, { date: "2026-11-03", plan: "load" }], blocked: null });
+    expect(await r.json()).toEqual({ dates: ["2026-11-02", "2026-11-03"], plan: [{ date: "2026-11-02", plan: "revise" }, { date: "2026-11-03", plan: "load" }], blocked: null });
     await db.delete(importConnections);
     expect(((await (await plan("dates=2026-11-03")).json()) as { blocked: string }).blocked).toBe("The feed can't load yet: Save the host connection (Feeds, Host connection).");
     for (const qs of ["", "dates=2026-02-30", "dates=x", "dates=2026-11-01,2026-11-01", "dates=2026-10-30"]) expect([qs, (await plan(qs)).status]).toEqual([qs, 400]);

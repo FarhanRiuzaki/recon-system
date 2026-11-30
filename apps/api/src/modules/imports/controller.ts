@@ -1,6 +1,6 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportDedupeBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
@@ -9,7 +9,9 @@ import { hostConnection, saveHostConnection, testConnection } from "./connection
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
 import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
 import { preview } from "./preview";
-import { addFeedColumn, adoptFeedTable, createFeed, createFeedTable, deleteFeed, feedById, feedPage, tableDdl, updateFeed } from "./service";
+import {
+  addFeedColumn, adoptFeedTable, changeFeedDedupe, createFeed, createFeedTable, deleteFeed, feedById, feedPage, prepareFeedTable, tableDdl, tableStatus, updateFeed,
+} from "./service";
 import { checkSpec } from "./spec-check";
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
@@ -84,6 +86,13 @@ export const importsController = () =>
     .post("/v1/imports/feeds/:id/table/columns", async (c) => {
       const b = await body(c, ImportAddColumnBody);
       return addFeedColumn(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    /** Revisions (spec 2026-11-30 §8): whether the table is prepared, Prepare for revisions, Change dedupe key. */
+    .get("/v1/imports/feeds/:id/table/status", ({ params }) => tableStatus(idParam(params.id, "import feed")), { guard: "import.view" })
+    .post("/v1/imports/feeds/:id/table/revisions", ({ ctx, params }) => prepareFeedTable(ctx, idParam(params.id, "import feed")), { guard: "import.manage" })
+    .put("/v1/imports/feeds/:id/table/dedupe", async (c) => {
+      const b = await body(c, ImportDedupeBody);
+      return changeFeedDedupe(c.ctx, idParam(c.params.id, "import feed"), b);
     }, { guard: "import.manage" })
     /** The scheduler and the manual actions. */
     .post("/v1/imports/feeds/:id/scheduler", async (c) => {

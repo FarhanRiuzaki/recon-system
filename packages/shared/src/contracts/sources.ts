@@ -218,6 +218,13 @@ export const SourceSpec = z.strictObject({
   derive: z.record(name, cel).default({}),
   key_fields: z.array(name).max(20),
   mutable: z.boolean(),
+  /**
+   * Rows that can change (`mutable`): the date or time column whose value says the row was deleted at the source (stg
+   * tables: `deleted_at`). A row read with a value there voids the current record of its match key and adds none (a
+   * deleted row whose key has no record stores nothing; only its key is read, never the mapping or the conditions);
+   * read again empty, the row is stored as a new version. Left out = rows are never deleted at the source.
+   */
+  deleted_when: z.strictObject({ field: name }).optional(),
   /** Rows to load: every condition must hold (none = every row). */
   keep: z.array(SourceCondition).max(20).optional(),
   /**
@@ -260,6 +267,17 @@ export const SourceSpec = z.strictObject({
   for (const [path, r] of refs) if (r && "field" in r && !known(r.field)) issue(`"${r.field}" is not a column or computed column`, path);
   s.key_fields.forEach((k, i) => known(k) || issue(`"${k}" is not a column or computed column`, ["key_fields", i]));
   if (s.mutable && !s.key_fields.length) issue("A mutable source needs key fields", ["key_fields"]);
+  if (s.deleted_when) {
+    const f = s.deleted_when.field;
+    if (!s.mutable) issue("A deleted row can only void a row that can change: turn on \"Rows can change after they arrive\", or clear the deleted-row column.", ["deleted_when"]);
+    else if (!fields.has(f)) issue(`"${f}" is not a column of this source: pick a column read from the source`, ["deleted_when", "field"]);
+    else if (s.key_fields.includes(f)) issue(`"${f}" is part of the match key: a deleted row keeps its key, so pick a column outside it`, ["deleted_when", "field"]);
+    else {
+      // a flag (0/N/false) or a code would read as deleted on every row: only a date or time, empty until the deletion
+      const type = s.fields.find((x) => x.name === f)!.type;
+      if (type !== "date" && type !== "datetime") issue(`"${f}" is ${type}: pick a date or time column that stays empty until the row is deleted, such as deleted_at`, ["deleted_when", "field"]);
+    }
+  }
   (s.keep ?? []).forEach((c, i) => {
     if (!known(c.field)) return issue(`"${c.field}" is not a column or computed column`, ["keep", i, "field"]);
     const type = s.fields.find((f) => f.name === c.field)?.type ?? "string"; // a computed column is text
@@ -633,6 +651,8 @@ export const SourcePreviewDto = z.object({
   /** Rows the source's conditions left out (keep). */
   skipped: z.number().int(),
   quarantined: z.number().int(),
+  /** Rows read as deleted at the source (the spec's `deleted_when`): no record, they void their key's. */
+  deleted: z.number().int(),
   columns: z.array(PreviewColumnDto),
   records: z.array(PreviewRecordDto),
   quarantine: z.array(PreviewQuarantineDto),
@@ -665,6 +685,8 @@ export const SourcePullDto = z.object({
   added: z.number().int(),
   quarantined: z.number().int(),
   leftOut: z.number().int(),
+  /** Rows read deleted at the source (the spec's `deleted_when`) that voided a current record. */
+  deleted: z.number().int(),
   watermark: z.string().nullable(),
   error: z.string().nullable(),
   rolledBackAt: z.string().nullable(),
@@ -708,6 +730,8 @@ export const SourceFileDto = z.object({
   rowsOk: z.number().int(),
   rowsNew: z.number().int(),
   rowsQuarantined: z.number().int(),
+  /** Rows of the file read deleted at the source (the spec's `deleted_when`) that voided a current record. */
+  rowsDeleted: z.number().int(),
   receivedAt: z.string(),
 });
 export type SourceFileDto = z.infer<typeof SourceFileDto>;

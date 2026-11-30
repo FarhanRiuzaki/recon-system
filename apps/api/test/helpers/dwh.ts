@@ -30,7 +30,7 @@ let original: typeof importsHooks.connect | undefined;
  * (Re)creates an empty HISTORY_TLHIST in the source test database and points importsHooks.connect at it. One raw
  * connection for the whole test run (a pool per call would pile up past the server's max_connections in a full run).
  */
-export async function fakeDwh(): Promise<{ insert: (rows: TlhistRow[]) => Promise<void>; restore: () => void; connect: () => Connector }> {
+export async function fakeDwh(): Promise<{ insert: (rows: TlhistRow[]) => Promise<void>; exec: (statement: string) => Promise<unknown>; restore: () => void; connect: () => Connector }> {
   const { sql, secret } = (source ??= await sourceDb());
   await sql.unsafe(`DROP TABLE IF EXISTS "HISTORY_TLHIST"`);
   await sql.unsafe(`CREATE TABLE "HISTORY_TLHIST" (${TLHIST_COLUMNS.map((c) => `"${c}" ${TYPES[c]}`).join(", ")})`);
@@ -45,6 +45,8 @@ export async function fakeDwh(): Promise<{ insert: (rows: TlhistRow[]) => Promis
         await sql.unsafe(`INSERT INTO "HISTORY_TLHIST" (${cols.map((c) => `"${c}"`).join(", ")}) VALUES (${cols.map((_, i) => `$${i + 1}`).join(", ")})`, Object.values(r));
       }
     },
+    /** One statement on the stand-in (a row changed or gone at the source, as a DWH correction is). */
+    exec: (statement) => sql.unsafe(statement),
     restore: () => { if (original) importsHooks.connect = original; },
   };
 }

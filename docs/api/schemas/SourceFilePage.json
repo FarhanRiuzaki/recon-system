@@ -80,6 +80,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "rowsDeleted": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "receivedAt": {
             "type": "string"
           }
@@ -98,6 +103,7 @@
           "rowsOk",
           "rowsNew",
           "rowsQuarantined",
+          "rowsDeleted",
           "receivedAt"
         ],
         "additionalProperties": false

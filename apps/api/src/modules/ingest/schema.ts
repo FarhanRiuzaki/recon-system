@@ -31,6 +31,8 @@ export const sourceFiles = pgTable("source_files", {
   rowsOk: integer("rows_ok").notNull().default(0),
   rowsNew: integer("rows_new").notNull().default(0),
   rowsQuarantined: integer("rows_quarantined").notNull().default(0),
+  /** Rows read deleted at the source (the spec's `deleted_when`) that voided a current record (part of rows_ok). */
+  rowsDeleted: integer("rows_deleted").notNull().default(0),
   receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique("source_files_space_id_id_key").on(t.spaceId, t.id),
@@ -95,6 +97,8 @@ export const sourcePulls = pgTable("source_pulls", {
   added: integer("added").notNull().default(0),
   quarantined: integer("quarantined").notNull().default(0),
   leftOut: integer("left_out").notNull().default(0),
+  /** Rows read deleted at the source (the spec's `deleted_when`) that voided a current record. */
+  deleted: integer("deleted").notNull().default(0),
   watermark: text("watermark"),
   error: text("error"),
   startedFrom: jsonb("started_from"),

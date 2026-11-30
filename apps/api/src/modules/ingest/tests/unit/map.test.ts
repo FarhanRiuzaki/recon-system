@@ -1,6 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
-import { fileDateOf, makeCalendar, signedAmount, toRecord } from "../../map";
+import { deletedRow, fileDateOf, makeCalendar, signedAmount, toRecord } from "../../map";
+import { previewRows } from "../../preview";
 import { delimitedOf, parseText } from "../../parse";
 import { idDefault, KSEI_FILE, ksei } from "./fixtures";
 
@@ -341,5 +342,39 @@ describe("the source's conditions (owner, 21 Nov: load only clean rows)", () => 
     expect(issues(spec([{ field: "nope", op: "not_null" }]))).toEqual(['"nope" is not a column or computed column']);
     expect(issues({ ...spec([{ field: "status", op: "not_null" }]), mutable: true, key_fields: ["ref"] }))
       .toContain("Rows that can change can't be left out by conditions: a row that stops meeting them would stay as it was. Filter in the recon instead.");
+  });
+});
+
+describe("deletedRow (spec deleted_when: a soft delete at the source)", () => {
+  const spec: SourceSpec = {
+    fields: [
+      { name: "ref", type: "string", nullable: false, trim: true }, { name: "amt", type: "integer", nullable: false, trim: true },
+      { name: "day", type: "date", nullable: false, trim: true }, { name: "deleted_at", type: "datetime", nullable: true, trim: true },
+    ],
+    mapping: { business_date: { field: "day" }, ext_ref: { field: "ref" }, amount_minor: { field: "amt", unit: "minor" }, attrs: {} },
+    derive: { k: "row.ref + '-x'" }, key_fields: ["k"], mutable: true, deleted_when: { field: "deleted_at" }, calendar: "id-default",
+    input: { kind: "db_watermark", table: "t", watermark: { column: "day", id_columns: ["ref"] }, chunk: 10 },
+  } as SourceSpec;
+  const row = (o: Record<string, string | null>) => ({ ref: "R1", amt: "100", day: "2026-11-02", deleted_at: null, ...o });
+
+  it("is null for a live row, or without the rule; reads only the key of a deleted one (its mapping blanked)", () => {
+    expect(deletedRow(row({}), spec, ctx)).toBeNull();
+    expect(deletedRow(row({ deleted_at: " " }), spec, ctx)).toBeNull();
+    expect(deletedRow(row({ deleted_at: "2026-11-03T00:00:00Z" }), { ...spec, deleted_when: undefined }, ctx)).toBeNull();
+    const d = deletedRow(row({ deleted_at: "2026-11-03T00:00:00Z", amt: "", day: null }), spec, ctx);
+    expect(d).toMatchObject({ ok: true, natural_key: "R1-x" });
+    // the same hash a full mapping of that row would take
+    const live = toRecord(row({ deleted_at: "2026-11-03T00:00:00Z" }), { ...spec, deleted_when: undefined }, ctx);
+    expect(deletedRow(row({ deleted_at: "2026-11-03T00:00:00Z" }), spec, ctx)).toMatchObject({ ok: true, row_hash: live.ok ? live.record.row_hash : "" });
+  });
+
+  it("a marker that isn't a date or time, or a key that can't be read, is a reason (quarantined)", () => {
+    expect(deletedRow(row({ deleted_at: "Y" }), spec, ctx)).toMatchObject({ ok: false, reasons: { deleted_at: expect.any(String) } });
+    expect(deletedRow(row({ deleted_at: "2026-11-03T00:00:00Z", ref: "" }), spec, ctx)).toMatchObject({ ok: false, reasons: { k: expect.any(String) } }); // the key is computed from ref
+  });
+
+  it("the preview counts deleted rows apart from records", () => {
+    const p = previewRows(spec, [row({}), row({ ref: "R2", deleted_at: "2026-11-03T00:00:00Z", amt: "" }), row({ ref: "R3", deleted_at: "nope" })], idDefault);
+    expect([p.lines, p.ok, p.deleted, p.quarantined]).toEqual([3, 1, 1, 1]);
   });
 });

@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportTableStatusDto",
+  "type": "object",
+  "properties": {
+    "table": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "exists": {
+      "type": "boolean"
+    },
+    "revisions": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "table",
+    "exists",
+    "revisions"
+  ],
+  "additionalProperties": false
+}

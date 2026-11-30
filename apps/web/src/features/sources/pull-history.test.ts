@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { SourcePullDto } from "@starterkit/shared/contracts/sources";
-import { rollbackImpact } from "./pull-history";
+import { countsOf, rollbackImpact } from "./pull-history";
 
 const pull = (id: string, o: Partial<SourcePullDto> = {}): SourcePullDto => ({
-  id, startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:00:01.000Z", status: "new", rows: 3, added: 3, quarantined: 0, leftOut: 0,
+  id, startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:00:01.000Z", status: "new", rows: 3, added: 3, quarantined: 0, leftOut: 0, deleted: 0,
   watermark: null, error: null, rolledBackAt: null, rollback: "available", refused: 0, ...o,
 });
 
@@ -16,8 +16,16 @@ describe("what rolling back a pull removes (Pull history)", () => {
       pull("p2", { rolledBackAt: "2026-11-25T09:00:00.000Z", rollback: null }),
       pull("p1", { added: 51 }),
     ];
-    expect(rollbackImpact(pulls[2]!, pulls)).toEqual({ pulls: 2, records: 6, quarantined: 1 });
-    expect(rollbackImpact(pulls[4]!, pulls)).toEqual({ pulls: 3, records: 57, quarantined: 1 });
-    expect(rollbackImpact(pulls[0]!, pulls)).toEqual({ pulls: 1, records: 2, quarantined: 1 });
+    expect(rollbackImpact(pulls[2]!, pulls)).toEqual({ pulls: 2, records: 6, quarantined: 1, deleted: 0 });
+    expect(rollbackImpact(pulls[4]!, pulls)).toEqual({ pulls: 3, records: 57, quarantined: 1, deleted: 0 });
+    expect(rollbackImpact(pulls[0]!, pulls)).toEqual({ pulls: 1, records: 2, quarantined: 1, deleted: 0 });
+  });
+});
+describe("rows deleted at the source (the version's Deleted rows)", () => {
+  it("a pull that only deleted rows is covered by a rollback, and its summary says how many", () => {
+    const pulls = [pull("p2", { added: 0, deleted: 2, rows: 2 }), pull("p1", { added: 5 })];
+    expect(rollbackImpact(pulls[0]!, pulls)).toEqual({ pulls: 1, records: 0, quarantined: 0, deleted: 2 });
+    expect(countsOf(pulls[0]!)).toBe("2 deleted · 2 rows read");
+    expect(countsOf(pull("p3", { added: 1, deleted: 1, rows: 2 }))).toBe("+1 record · 1 deleted · 2 rows read");
   });
 });

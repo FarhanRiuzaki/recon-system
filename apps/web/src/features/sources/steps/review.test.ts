@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
 import { type Draft, EMPTY_CONN, emptySpec } from "./model";
-import { summaryRows } from "./review";
+import { readiness, summaryRows } from "./review";
 
 const wm = (input: Partial<Extract<SourceSpec["input"], { kind: "db_watermark" }>>, keep?: SourceSpec["keep"]): Draft => {
   const spec = emptySpec("db_watermark");
@@ -29,5 +29,18 @@ describe("the review step lists every setting the checker approves (maker-checke
     expect(value(rows, "Query")?.value).toBe("SELECT * FROM t WHERE d = :business_date");
     expect(value(rows, "Schedule")?.value).toBe("Daily at 06:00 WIB");
     expect(value(rows, "Rows to load")?.value).toBe("u is empty");
+  });
+  it("deleted rows: listed and checked for rows that can change only", () => {
+    const d = wm({});
+    expect(value(summaryRows(d, true, "date"), "Deleted rows")).toBeUndefined();
+    const mutable: Draft = { ...d, spec: { ...d.spec, mutable: true, key_fields: ["u"], deleted_when: { field: "gone_at" } } };
+    expect(value(summaryRows(mutable, true, "date"), "Deleted rows")).toEqual({ label: "Deleted rows", value: "Deleted when gone_at has a value", step: 1 });
+    expect(readiness(mutable.spec, null).find((c) => c.check === "Deleted rows")).toMatchObject({ ready: true });
+    expect(readiness(d.spec, null).some((c) => c.check === "Deleted rows")).toBe(false);
+    // the preview says how many sample rows read as deleted; all of them is a column that is never empty
+    const pv = (ok: number, deleted: number) => ({ lines: ok + deleted, ok, skipped: 0, quarantined: 0, deleted, columns: [], records: [], quarantine: [] });
+    expect(readiness(mutable.spec, pv(9, 1)).find((c) => c.check === "Deleted rows")).toMatchObject({ ready: true, details: expect.stringContaining("1 of 10 sample rows read as deleted.") });
+    expect(readiness(mutable.spec, pv(9, 1)).find((c) => c.check === "Preview")!.details).toBe("9 of 10 sample rows become records; the other 1 read as deleted at the source.");
+    expect(readiness(mutable.spec, pv(0, 4)).find((c) => c.check === "Deleted rows")).toMatchObject({ ready: false, details: expect.stringMatching(/^Every sample row has a value in gone_at/) });
   });
 });

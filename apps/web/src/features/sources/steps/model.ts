@@ -59,6 +59,17 @@ export function controlOf(path: string): string | null {
   return null;
 }
 
+/**
+ * Why a column can't be "Deleted rows", or null when it can: a match key's (a deleted row keeps its key), or one that
+ * isn't a date or time (a flag such as 0/N would read as deleted on every row).
+ */
+export function deletedRefusal(s: SourceSpec, f: SourceSpec["fields"][number]): string | null {
+  if (s.key_fields.includes(f.name)) return "In the match key";
+  return f.type === "date" || f.type === "datetime" ? null : "Not a date or time";
+}
+/** The columns "Deleted rows" can name: a date or time column read from the source, outside the match key. */
+export const deletedColumns = (s: SourceSpec) => s.fields.filter((f) => deletedRefusal(s, f) === null);
+
 /** The spec a new source starts from, per kind: nothing declared yet, the defaults the API documents. */
 export function emptySpec(kind: SourceKind): SourceSpec {
   const input: SourceSpec["input"] = kind === "file_inbox"
@@ -105,6 +116,9 @@ export function buildSpec(d: Draft, drop: readonly string[] = []): SourceSpec {
   const customer = s.mapping.customer?.filter((n) => n in attrs);
   const out: SourceSpec = { ...s, mapping: { ...s.mapping, attrs, ...(customer ? { customer } : {}) }, derive, key_fields: s.key_fields.filter((k) => names.has(k)), input, keep };
   if (!keep.length) delete out.keep;
+  // a deleted-row column only for rows that can change, and only while it is still a column read (not one dropped)
+  const deleted = s.deleted_when?.field;
+  if (!s.mutable || !deleted || !s.fields.some((f) => f.name === deleted)) delete out.deleted_when;
   if (s.mapping.currency || !s.currency) delete out.currency; // a currency column wins over the fixed one
   return out;
 }

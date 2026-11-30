@@ -89,10 +89,10 @@ export const startedFromOf = (c: { watermark: string | null; watermarkId: string
  * `unknown_start` when where it started isn't known (a pull before rollback existed, drizzle/0072); else `available`.
  */
 export type PullRollback = "available" | "pending" | "unknown_start" | null;
-/** Whether a pull stored something a rollback removes: a new record or a quarantined line. */
-export const storedRows = (p: { added: number; quarantined: number }) => p.added > 0 || p.quarantined > 0;
+/** Whether a pull stored something a rollback undoes: a new record, a quarantined line, or a row deleted at the source (its voided record counts again). */
+export const storedRows = (p: { added: number; quarantined: number; deleted: number }) => p.added > 0 || p.quarantined > 0 || p.deleted > 0;
 export function pullRollback(
-  p: { id: string; startedAt: Date; added: number; quarantined: number; startedFrom: unknown; rolledBackAt: Date | null },
+  p: { id: string; startedAt: Date; added: number; quarantined: number; deleted: number; startedFrom: unknown; rolledBackAt: Date | null },
   waiting: { id: string; startedAt: Date } | null,
 ): PullRollback {
   if (p.rolledBackAt || !storedRows(p)) return null;

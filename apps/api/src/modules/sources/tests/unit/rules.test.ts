@@ -57,6 +57,23 @@ describe("SourceSpec", () => {
     expect(issues({ ...s, mapping: { ...s.mapping, attrs: { sid: { field: "sid", cel: "x" } } } })).not.toEqual([]);
   });
 
+  it("deleted_when: a declared column outside the match key, on a source whose rows can change", () => {
+    const k = ksei();
+    const s = { ...k, mutable: true, fields: [...k.fields, { name: "deleted_at", type: "datetime" as const, nullable: true, trim: true }, { name: "deleted_on", type: "date" as const, nullable: true, trim: true }] };
+    expect(issues({ ...s, deleted_when: { field: "deleted_at" } })).toEqual([]);
+    expect(issues({ ...s, deleted_when: { field: "deleted_on" } })).toEqual([]);
+    // a flag or a code (0/N/false) would read as deleted on every row: a date or time column only
+    expect(issues({ ...s, deleted_when: { field: "col_01" } })).toEqual(['"col_01" is string: pick a date or time column that stays empty until the row is deleted, such as deleted_at']);
+    expect(issues({ ...s, mutable: false, deleted_when: { field: "deleted_at" } })).toEqual([
+      "A deleted row can only void a row that can change: turn on \"Rows can change after they arrive\", or clear the deleted-row column.",
+    ]);
+    expect(issues({ ...s, deleted_when: { field: "nope" } })).toEqual(['"nope" is not a column of this source: pick a column read from the source']);
+    expect(issues({ ...s, derive: { gone: "'x'" }, deleted_when: { field: "gone" } })).toEqual(['"gone" is not a column of this source: pick a column read from the source']);
+    expect(issues({ ...s, deleted_when: { field: "sid" } })).toEqual(['"sid" is part of the match key: a deleted row keeps its key, so pick a column outside it']);
+    expect(specIssue(UpdateBody.safeParse({ spec: { ...s, deleted_when: { field: "sid" } } }).error))
+      .toBe('Check deleted_when.field: "sid" is part of the match key: a deleted row keeps its key, so pick a column outside it.');
+  });
+
   it("db_watermark takes a table or a query, not both; db_snapshot's query takes :business_date", () => {
     // split, so boundaries.test.ts's hand-written-SQL scan doesn't read the fixture as a statement of ours
     const query = (where: string) => `sel${"ect * from bal"}${where}`;

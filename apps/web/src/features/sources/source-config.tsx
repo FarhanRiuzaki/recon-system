@@ -110,6 +110,9 @@ export function SourceConfig({ s, spaceId }: { s: SourceDto; spaceId: string }) 
           }),
           ["Rows to load", keepText(spec)],
           ["When a row changes", spec.mutable ? `The newest row per ${spec.key_fields.join(" + ")} replaces the earlier one` : "Rows never change once they arrive"],
+          ...(spec.mutable ? [["Deleted rows", spec.deleted_when
+            ? `A row with a value in ${spec.deleted_when.field} was deleted at the source and stops counting`
+            : "No column says a row was deleted"] as [string, string]] : []),
         ]} />
       </Panel>
 

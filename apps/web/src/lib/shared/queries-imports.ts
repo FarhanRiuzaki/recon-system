@@ -73,6 +73,8 @@ export const importHistory = (id: string): TableDef<{ date: string; status: stri
   key: IMPORTS_KEY[0], path: feedPath(id, "history"), transient: FEED_PAGE_STATE,
   spec: { sorts: IMPORT_HISTORY_SORTS, defaultSort: "-createdAt", filters: { date: isoDate, status: oneOf(["", "PROCESSING", "IMPORTED", "FAILED", "SUPERSEDED", "RERUN"], "") } },
 });
+/** Whether a feed's staging table exists and is prepared for revisions (spec 2026-11-30 §8: it has deleted_at). */
+export const importTableStatus = (id: string) => ({ key: [...IMPORTS_KEY, "table-status", id] as const, url: `/api/imports/feeds/${encodeURIComponent(id)}/table/status` });
 /** What a run of `dates` would do now (the Run dialog's list), and why the feed can't run yet. */
 export const importRunPlan = (id: string, dates: readonly string[]) => {
   const list = [...dates].sort().join(",");

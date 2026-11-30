@@ -176,7 +176,7 @@ describe("healthDeadline: a per-date source's daily deadline falls on the busine
 
 describe("rolling back a watermark pull (owner, 25 Nov)", () => {
   const at = (m: number) => new Date(Date.UTC(2026, 10, 25, 10, m));
-  const pull = (o: Partial<Parameters<typeof pullRollback>[0]> = {}) => ({ id: "01a2", startedAt: at(5), added: 3, quarantined: 0, startedFrom: {}, rolledBackAt: null, ...o });
+  const pull = (o: Partial<Parameters<typeof pullRollback>[0]> = {}) => ({ id: "01a2", startedAt: at(5), added: 3, quarantined: 0, deleted: 0, startedFrom: {}, rolledBackAt: null, ...o });
 
   it("where a pull started: the cursor before it, or the beginning with no cursor yet", () => {
     expect(startedFromOf(undefined)).toEqual({ watermark: null, watermarkId: null, completeThrough: null });
@@ -187,6 +187,8 @@ describe("rolling back a watermark pull (owner, 25 Nov)", () => {
   it("offers it on a pull that stored rows; nothing on one that stored none (its look back read again) or was rolled back; not known before 0072", () => {
     expect(pullRollback(pull(), null)).toBe("available");
     expect(pullRollback(pull({ added: 0, quarantined: 2 }), null)).toBe("available");
+    // rows deleted at the source voided records: a rollback makes them count again
+    expect(pullRollback(pull({ added: 0, deleted: 1 }), null)).toBe("available");
     expect(pullRollback(pull({ added: 0 }), null)).toBeNull();
     expect(pullRollback(pull({ rolledBackAt: at(9) }), null)).toBeNull();
     expect(pullRollback(pull({ startedFrom: null }), null)).toBe("unknown_start");

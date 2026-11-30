@@ -1,13 +1,16 @@
-// The import engine (spec §5): import-host's engine.py, one batch = one feed × one MIS date, with its semantics
-// unchanged. Per date: readiness → fetch → hash → decide (history) → claim the PROCESSING row → map, validate, dedupe,
-// replace the earlier versions' rows, insert, mark IMPORTED, in one staging transaction; any failure rolls it back and
-// marks the batch FAILED. A feed's query cards (owner 27 Nov) are read in order and load together as that one batch,
-// each card's rows mapped through its own mapping; a code found in the rows of two cards fails the date (it would load
-// twice). Every outcome is one import_checks row (NOT READY included, which history never records).
+// The import engine (spec §5): import-host's engine.py, one batch = one feed × one MIS date. Per date: readiness →
+// fetch → hash → decide (history) → claim the PROCESSING row → map, validate, dedupe, then in one staging transaction
+// either load the date (its first version: insert, as import-host) or revise it (spec 2026-11-30 §8: an IMPORTED or
+// RERUN date read again is compared on the dedupe key, only what changed is written, nothing is removed: staging/load.ts
+// revise), mark IMPORTED; any failure rolls it back and marks the batch FAILED. A date a recon signed off isn't written
+// (signed-off.ts), nor is a revision that changed nothing: the claim closes without a version. A feed's query cards
+// (owner 27 Nov) are read in order and load together as that one batch, each card's rows mapped through its own mapping;
+// a code found in the rows of two cards fails the date (it would load twice). Every outcome is one import_checks row
+// (NOT READY included, which history never records).
 // A run (one job) is one import_runs row with a heartbeat, so Monitoring tells a stuck run from an idle one.
-import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
+import { and, eq, inArray, sql, TransactionRollbackError } from "drizzle-orm";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { CONNECTION_FAILED, HEARTBEAT_STALE_SECONDS } from "@starterkit/shared/imports";
+import { CONNECTION_FAILED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import type { Tx } from "../../kernel/db";
 import { isConnectFailure, isHbaRefusal, refusalTally, sameTarget, sqlstateOf } from "../../kernel/db-retry";
@@ -19,12 +22,14 @@ import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
 import { codesInTwoCards, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
+import { pairsOfRows, signedOffDates, signedOffNow, withMisDate } from "./signed-off";
 import {
-  claim, type Counts, decide, replaceIdsAfterClaim, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
+  claim, closeClaim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, runPlans, SKIP_FAILED, SKIP_IMPORTED, versionsAfterClaim, yesterday,
 } from "./staging/history";
-import { countRows, deleteRows, existingKeys, insertRows, keyOf } from "./staging/load";
+import { datePairsOf, existingKeys, hasRows, imageOf, insertRows, keyOf, type Revision, revise } from "./staging/load";
 import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
-import { tableExists } from "./staging/table";
+import { history } from "./staging/history-table";
+import { revisionsReady, tableExists, writerLock, writeStamp } from "./staging/table";
 import { type CardRead, readDate } from "./source";
 
 export type Outcome = "SUCCESS" | "DRY_RUN" | "SKIPPED" | "NOT_READY" | "FAILED";
@@ -33,6 +38,14 @@ export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" |
 
 /** A data-level failure of a date (an unverified code, an invalid row): its message is ours, without a stack. */
 class ImportFailure extends Error {}
+/** A date not written on purpose (a recon signed it off; a revision found nothing changed): the claim closes, no version. */
+class NotWritten extends Error {
+  constructor(message: string, readonly kind: "signed_off" | "no_change", readonly counts: (Counts & { revision: Revision | null }) | null = null) { super(message); }
+}
+
+/** Why a revision can't run on a table made before revisions (no deleted_at). */
+export const PREPARE_FIRST = "The table isn't prepared for revisions: a date read again marks the rows the source no longer has as deleted, "
+  + "and the table has no deleted_at column for it yet. Prepare it under Table and mapping (Prepare for revisions), then run the date again.";
 
 /** Connector failures that mean the source couldn't be reached (Monitoring: Connection failing), not a bad query. */
 const UNREACHABLE = new Set(["timeout", "login", "access", "tls", "host", "database"]);
@@ -57,12 +70,25 @@ function messageOf(e: unknown): string {
   return `${err.name ?? "Error"}: ${cause ?? err.message ?? "unknown error"}`.slice(0, 1000);
 }
 
+type CheckCounts = { rows?: number; inserted?: number; updated?: number; deleted?: number; unchanged?: number };
 async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "not_ready" | "imported" | "skipped" | "failed" | "dry_run",
-  more: { rows?: number; inserted?: number; replaced?: number; historyId?: string | null; message?: string | null } = {}): Promise<void> {
+  more: CheckCounts & { historyId?: string | null; message?: string | null } = {}): Promise<void> {
   await on.insert(importChecks).values({
     id: Bun.randomUUIDv7(), feedId: feed.id, runId: o.runId ?? null, fileDate: date, trigger: o.trigger, result,
-    rows: more.rows ?? null, inserted: more.inserted ?? null, replaced: more.replaced ?? null, historyId: more.historyId ?? null, message: more.message ?? null, userId: o.userId ?? null,
+    rows: more.rows ?? null, inserted: more.inserted ?? null, updated: more.updated ?? null, deleted: more.deleted ?? null, unchanged: more.unchanged ?? null,
+    historyId: more.historyId ?? null, message: more.message ?? null, userId: o.userId ?? null,
   });
+}
+
+/** What a load or a revision did, as the check row and its sentence say it. */
+/** `restored`: a first load's keys found deleted under another date and brought back into this one (a revision counts them in its own). */
+type Loaded = Counts & { revision: Revision | null; restored: number };
+function loadedText(c: Loaded, rerun: boolean): string {
+  const tail = `${c.duplicateInFile} duplicate in the batch, ${c.alreadyInDb} already in the table${rerun ? "; rerun as asked" : ""}.`;
+  const r = c.revision;
+  if (!r) return c.restored ? `${c.restored} brought back (marked deleted under another date); ${tail}` : tail;
+  const updated = `${r.updated} updated${r.restored ? ` (${r.restored} brought back)` : ""}`;
+  return `Revised: ${updated}, ${r.inserted} added, ${r.deleted} marked deleted, ${r.unchanged} the same; ${tail}`;
 }
 
 /** One MIS date of `feed` (engine.py `process_date`). `on` = recon-system's database (checks); staging through its job pool. */
@@ -139,15 +165,28 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   }
   try {
     // holding the batch now: its versions as they stand, in case another run finished one since decide()
-    const replaceIds = historyId ? await replaceIdsAfterClaim(st, spec.historySource, name, historyId) : d.replaceIds;
-    const counts = await load(st, spec, name, read.cards, historyId, replaceIds, !!o.dryRun);
+    const versions = historyId ? await versionsAfterClaim(st, spec.historySource, name, historyId) : null;
+    const earlier = versions ? versions.map((v) => v.id) : d.replaceIds;
+    // a version the date's state hangs on (set to rerun, failed): even an unchanged revision records a new one over it
+    const mustRecord = versions ? versions.some((v) => v.status === "RERUN" || v.status === "FAILED") : true;
+    const counts = await load(on, st, spec, name, date, read.cards, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
+    const r = counts.revision;
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
-      rows: counts.totalRows, inserted: counts.insertedRows, replaced: counts.replacedRows, historyId,
-      message: `${counts.duplicateInFile} duplicate in the batch, ${counts.alreadyInDb} already in the table${d.rerunIds.length ? "; rerun as asked" : ""}.`,
+      rows: counts.totalRows, inserted: counts.insertedRows, historyId,
+      ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged } : counts.restored ? { updated: counts.restored } : {}),
+      message: loadedText(counts, d.rerunIds.length > 0),
     });
-    log.info({ ...tag, historyId, ...counts }, o.dryRun ? "import dry run" : "import date loaded");
+    log.info({ ...tag, historyId, ...counts, revision: undefined, ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged, restored: r.restored } : {}) },
+      o.dryRun ? "import dry run" : r ? "import date revised" : "import date loaded");
     return o.dryRun ? "DRY_RUN" : "SUCCESS";
   } catch (e) {
+    if (e instanceof NotWritten) {
+      if (historyId) await closeClaim(st, historyId, e.message).catch(() => {}); // else reclaimed as stale after 60 minutes
+      const r = e.counts?.revision;
+      await check(on, feed, date, o, "skipped", { rows: total, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
+      log.info({ ...tag, kind: e.kind }, "import date not written");
+      return "SKIPPED";
+    }
     const message = messageOf(e);
     if (!(e instanceof ImportFailure)) log.error({ ...tag, historyId, err: { name: (e as Error).name } }, "import date failed");
     if (historyId) await markFailed(st, historyId, message).catch(() => {}); // else reclaimed as stale after 60 minutes
@@ -157,11 +196,16 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
 }
 
 /**
- * Map, validate, dedupe and (unless a dry run) replace and insert, in one staging transaction (engine.py `load_batch`).
- * Every card's rows, in card order, each through its own mapping, are the one batch. A dry run's transaction is
+ * Map, validate, dedupe and (unless a dry run) load or revise, in one staging transaction (engine.py `load_batch`).
+ * Every card's rows, in card order, each through its own mapping, are the one batch. A date whose versions hold rows
+ * (or an IMPORTED or RERUN one) is revised (staging/load.ts revise): its rows must be unique on the dedupe key (two
+ * different rows of one key fail the date: the key isn't the transaction's identity for this data; identical rows are
+ * one, as a reversal's two rows are) and the table needs deleted_at. Before anything is written, the business dates its
+ * rows carry, now and read again, are checked against the recons' sign-offs (`on` = ours). A dry run's transaction is
  * read-only and rolled back; it answers what it would have written.
  */
-async function load(st: Tx, spec: ImportFeedSpec, name: string, cards: CardRead[], historyId: string | null, replaceIds: string[], dryRun: boolean): Promise<Counts> {
+async function load(on: Tx, st: Tx, spec: ImportFeedSpec, name: string, date: string, cards: CardRead[], historyId: string | null, earlier: string[],
+  o: { dryRun: boolean; mustRecord: boolean }): Promise<Loaded> {
   const table = spec.table!;
   const several = cards.length > 1;
   // a code two cards both read would load its rows twice: refused before anything is written
@@ -174,10 +218,11 @@ async function load(st: Tx, spec: ImportFeedSpec, name: string, cards: CardRead[
     if ("error" in compiled) throw new ImportFailure(`${several ? `Mapping of ${card.name}` : "Mapping"}: ${compiled.column}: ${compiled.error}.`);
     mappings.push({ card, compiled });
   }
-  let result: Counts | undefined;
+  let result: Loaded | undefined;
+  let noChange: NotWritten | undefined;
   try {
     await st.transaction(async (tx) => {
-      if (dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
+      if (o.dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
       const problems = new Map<string, number>();
       const invalid: string[] = [];
       const mapped: Record<string, string | null>[] = [];
@@ -197,32 +242,70 @@ async function load(st: Tx, spec: ImportFeedSpec, name: string, cards: CardRead[
         throw new ImportFailure(`${[...problems.values()].reduce((a, b) => a + b, 0)} of ${total} rows can't be loaded: ${[...problems].map(([r, n]) => `${r} (${n})`).join("; ")}`);
       }
       if (invalid.length) throw new ImportFailure(`Validation failed: ${invalid.length} of ${total} rows invalid. First: ${invalid[0]}`);
-      // in-batch dedupe: the first row of a key stays (a reversal's two rows are one)
-      const seen = new Set<string>();
+      // the table's one writer from here (writerLock): what is compared below can't change before it is written
+      if (!o.dryRun) await writerLock(tx, table.name);
+      const revision = await hasRows(tx, table, earlier) || await loadedBefore(tx, earlier);
+      // in-batch dedupe: identical rows of a key are one (a reversal's two rows); a first load keeps the first row of a
+      // key (import-host), a revision refuses two different rows of one key (it couldn't tell which one is the row)
+      const seen = new Map<string, string>();
       const unique: Record<string, string | null>[] = [];
+      const clashes: string[] = [];
       for (const v of mapped) {
         const k = JSON.stringify(keyOf(table, v));
-        if (seen.has(k)) continue;
-        seen.add(k);
-        unique.push(v);
+        const whole = imageOf(table, v);
+        const first = seen.get(k);
+        if (first === undefined) { seen.set(k, whole); unique.push(v); continue; }
+        if (revision && first !== whole && clashes.length < KEY_CLASHES_MAX && !clashes.includes(k)) clashes.push(k);
       }
-      const replaced = dryRun ? await countRows(tx, table, replaceIds) : await deleteRows(tx, table, replaceIds);
-      const existing = await existingKeys(tx, table, unique.map((v) => keyOf(table, v)), replaceIds);
-      const fresh = unique.filter((_, i) => !existing.has(i));
-      const counts: Counts = { totalRows: total, insertedRows: fresh.length, duplicateInFile: mapped.length - unique.length, alreadyInDb: existing.size, replacedRows: replaced };
-      if (dryRun) {
+      if (clashes.length) {
+        throw new ImportFailure(`The dedupe key isn't unique in this date's rows, so a revision can't tell which row is which: ${clashes.length === KEY_CLASHES_MAX ? `${KEY_CLASHES_MAX} or more keys` : clashes.length === 1 ? "1 key" : `${clashes.length} keys`} `
+          + `hold different rows (${table.dedupe.map((d) => d.column).join(", ")}: ${clashes.slice(0, 3).map((k) => (JSON.parse(k) as (string | null)[]).map((x) => x ?? "NULL").join(" / ")).join("; ")}). `
+          + "Change the dedupe key under Table and mapping to columns that tell this data's rows apart, then run the date again.");
+      }
+      const prepared = await revisionsReady(tx, table.name);
+      if (revision && !prepared) throw new ImportFailure(PREPARE_FIRST);
+      // a business date a recon signed off isn't changed: the date's rows now and as read again
+      const pairs = withMisDate(date, [...(await datePairsOf(tx, table, earlier)).map((p) => ({ column: p.column, date: p.date })), ...pairsOfRows(spec, unique)]);
+      const signed = await signedOffDates(on, table.name, new Map([[date, pairs]]));
+      if (signed.size) throw new NotWritten(`${SIGNED_OFF_REASON} Nothing was written.`, "signed_off");
+      const duplicateInFile = mapped.length - unique.length;
+      // every stamp this load writes: the writer's clock now, under the writer lock (not the transaction's start)
+      const stamp = o.dryRun ? null : await writeStamp(tx);
+      if (revision) {
+        const r = await revise(tx, table, unique, earlier, o.dryRun ? null : historyId, stamp);
+        const counts: Loaded = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: r.updated + r.deleted, revision: r, restored: 0 };
+        if (!o.dryRun && !o.mustRecord && r.inserted + r.updated + r.deleted === 0) {
+          noChange = new NotWritten("No change: the source gives the same rows as the imported version. Nothing was written.", "no_change", counts);
+          tx.rollback();
+        }
         result = counts;
-        tx.rollback();
-        return;
+      } else if (prepared) {
+        // a first load as revise does it (the date holds no row): a key marked deleted under another date is brought
+        // back into this one, as a revision would, instead of skipped and left deleted
+        const r = await revise(tx, table, unique, earlier, o.dryRun ? null : historyId, stamp);
+        result = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: 0, revision: null, restored: r.restored };
+      } else {
+        const existing = await existingKeys(tx, table, unique.map((v) => keyOf(table, v)), earlier);
+        const fresh = unique.filter((_, i) => !existing.has(i));
+        result = { totalRows: total, insertedRows: o.dryRun ? fresh.length : await insertRows(tx, table, fresh, historyId!, stamp), duplicateInFile, alreadyInDb: existing.size, replacedRows: 0, revision: null, restored: 0 };
       }
-      counts.insertedRows = await insertRows(tx, table, fresh, historyId!);
-      await markImported(tx, historyId!, spec.historySource, name, counts);
-      result = counts;
+      if (o.dryRun) { tx.rollback(); return; }
+      await markImported(tx, historyId!, spec.historySource, name, result);
     });
   } catch (e) {
-    if (!(dryRun && e instanceof TransactionRollbackError)) throw e;
+    if (!(e instanceof TransactionRollbackError)) throw e;
+    if (noChange) throw noChange;
+    if (!o.dryRun) throw e;
   }
   return result!;
+}
+
+/** Whether one of `ids` is IMPORTED or RERUN (a date loaded before, maybe of no row: it is revised, not loaded). */
+async function loadedBefore(on: Tx, ids: string[]): Promise<boolean> {
+  if (!ids.length) return false;
+  const h = history();
+  const [r] = await on.select({ id: h.id }).from(h).where(and(inArray(h.id, ids), inArray(h.status, ["IMPORTED", "RERUN"]))).limit(1);
+  return !!r;
 }
 
 /** A run's result: each date's outcome, the dates history keeps FAILED, and one line for the run log; `ok` false = it couldn't start. */
@@ -236,9 +319,16 @@ export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.n
     return { ok: false, outcomes: [], stillFailed: [], message: `The target table ${spec.table?.name ?? "(none)"} doesn't exist in the staging database: create or adopt it.` };
   }
   const p = await pendingDates(st, spec.historySource, spec.startDate, yesterday(now));
+  // a date a recon signed off (a RERUN waiting for its rerun request, say) isn't read again on every scheduled run: it is
+  // left as it is, judged on the rows it holds now (one aggregate read), until the recon reopens it
+  const dates = p.pending.map((x) => x.date);
+  const plans = await runPlans(st, spec.historySource, spec.batchPrefix, dates);
+  const signed = await signedOffNow(on, st, spec, new Map(dates.map((d) => [d, plans.get(d)!.ids])));
+  if (signed.size) log.info({ feedId: feed.id, feed: feed.name, dates: [...signed] }, "import dates signed off left out");
   const outcomes: Outcome[] = [];
-  for (const { date } of p.pending) outcomes.push(await processDate(on, feed, date, o));
-  return { ok: true, outcomes, stillFailed: p.failed, message: summary(outcomes, p.failed) };
+  for (const date of dates) if (!signed.has(date)) outcomes.push(await processDate(on, feed, date, o));
+  const message = summary(outcomes, p.failed);
+  return { ok: true, outcomes, stillFailed: p.failed, message: signed.size ? `${message.slice(0, -1)}; ${[...signed].join(", ")} signed off in a recon, left for a rerun request there.` : message };
 }
 
 /** Explicit dates (Run now, a range, a forced reimport). */

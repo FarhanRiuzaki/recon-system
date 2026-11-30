@@ -2,7 +2,7 @@
 // a feed's path and strip in words, punctuality, today's timeline and a feed's month calendar. No React: the screens
 // and their tests read it.
 import type { ImportAttentionDto, ImportCalendarDayDto, ImportFeedPath, ImportMonitorFeedDto, ImportPunctualityDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
-import { DATE_STATES, type DateState, type RunPlan } from "@starterkit/shared/imports";
+import { DATE_STATES, type DateState, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
 import { appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural, shiftDate } from "@starterkit/ui/lib/format";
 import { dateChip } from "./import-model";
 
@@ -22,22 +22,23 @@ export const MANAGE_REASON = {
 /** What a release frees: a run that stopped answering (its id and start), or a date's batch held by a run that stopped. */
 export type ReleaseTarget = { feedId: string; feedName: string } & ({ run: { id: string; startedAt: string } } | { lockDate: string });
 
-// ---- Running dates (DEC-067): one action loads, retries or reads again each date, as its state asks.
+// ---- Running dates (DEC-067): one action loads, retries or revises each date, as its state asks (spec 2026-11-30 §8).
 
 /** A date to run and its state as the screen knows it (null = nothing judged: not loaded). */
 export type RunDate = { date: string; state: DateState | null };
-/** What a run will do with a date of this state, as the API plans it (RUN_PLANS; `held` is the API's to find). */
-export function planOf(state: DateState | null): Exclude<RunPlan, "held"> {
+/** What a run will do with a date of this state, as the API plans it (RUN_PLANS; `held` and `signed_off` are the API's to find). */
+export function planOf(state: DateState | null): Exclude<RunPlan, "held" | "signed_off"> {
   if (state === "failed") return "retry";
-  if (state === "imported" || state === "late" || state === "rerun") return "reread";
+  if (state === "imported" || state === "late" || state === "rerun") return "revise";
   return "load";
 }
 /** Each plan in words, for the Run dialog's list and its toast. */
 export const PLAN_TEXT: Record<RunPlan, string> = {
   load: "Loaded from the DWH.",
-  retry: "Its failed load is released, then it is read again.",
-  reread: "Read again from the DWH; its rows in the staging table are replaced.",
+  retry: "Read again after its failed load; if it was loaded before, only what changed is written.",
+  revise: "Read again: changed rows updated, new ones added, rows the DWH no longer has marked deleted.",
   held: "A batch of it is still loading: the run skips it while that batch is live.",
+  signed_off: SIGNED_OFF_REASON,
 };
 /** The dates of a run in words: "27 Nov", or "3 MIS dates". */
 export const datesLabel = (dates: readonly { date: string }[]) => (dates.length === 1 ? day(dates[0]!.date) : plural(dates.length, "MIS date", "MIS dates"));
@@ -198,10 +199,12 @@ export const monthLabel = (month: string) => monthFmt.format(Date.parse(`${month
 
 /**
  * Why a calendar day can't be chosen for a run, or null: a day after yesterday isn't due, one before the feed's first MIS
- * date has nothing to load (both have no state), and a day whose batch a stopped run holds is released first.
+ * date has nothing to load (both have no state), a day whose batch a stopped run holds is released first, and a day a
+ * recon reading the feed signed off waits for a rerun request there (spec 2026-11-30 §8).
  */
-export function dayBlock(x: { date: string; state: DateState | null }, newest: string, lockDate: string | null): string | null {
+export function dayBlock(x: { date: string; state: DateState | null; signedOff?: boolean }, newest: string, lockDate: string | null): string | null {
   if (x.date === lockDate) return "A run that stopped holds a batch of this date. Release it from the date's details first.";
+  if (x.signedOff) return SIGNED_OFF_REASON;
   if (x.state) return null;
   return x.date > newest ? "Not due yet: yesterday is the newest MIS date." : "Before the feed's first MIS date.";
 }

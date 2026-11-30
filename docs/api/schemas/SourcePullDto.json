@@ -41,6 +41,11 @@
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
     },
+    "deleted": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
     "watermark": {
       "type": [
         "string",
@@ -89,6 +94,7 @@
     "added",
     "quarantined",
     "leftOut",
+    "deleted",
     "watermark",
     "error",
     "rolledBackAt",

@@ -212,7 +212,10 @@ describe("statements", () => {
     const s = text(closeReplacedSql(ctx, 0));
     expect(s).toContain("and not exists (select 1 from \"records\" where");
     expect(s).toContain("for update of i skip locked)");
-    expect(s).toContain("set status = 'closed', break_reason = $");
+    expect(s).toContain("set status = 'closed', version = i.version + 1,");
+    // "Source row deleted" when no record of the key counts any more (a mutable source's deleted_when), else "Source row replaced"
+    expect(s).toContain("break_reason = case when exists (select 1 from \"records\" r where");
+    expect(s).toContain("and not exists (select 1 from \"records\" n where n.space_id = r.space_id and n.source_id = r.source_id and n.natural_key = r.natural_key and n.superseded_by is null)) then $");
   });
 
   it("intake: one date's records past a seq, in seq order, current and filtered, without an item yet", () => {

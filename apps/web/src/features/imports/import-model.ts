@@ -1,7 +1,7 @@
 // Words and status chips of the Import section (DEC-066), one table per domain: a state's colour and label sit on one
 // row (categories.ts statusChips), and every Import screen and legend reads them from here, so a state reads the same
 // on Monitoring, its logs, a date's dialog, the feed list and a feed's page.
-import type { ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
+import type { ImportCheckDto, ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
 import { type AttentionKind, type CheckResult, type DateState, type DbTarget, type HistoryStatus, REFUSAL_ALERT_MIN_ATTEMPTS, REFUSAL_ALERT_SHARE, type RunStatus, type SchedulerState } from "@starterkit/shared/imports";
 import { formatNumber, formatPercent, plural } from "@starterkit/ui/lib/format";
 import type { Health, StatusTone } from "@starterkit/ui/lib/status";
@@ -100,6 +100,15 @@ export const SETUP_NOTE = "A feed whose setup isn't complete loads nothing; Moni
 export function rowsText(read: number | null, inserted: number | null, replaced: number | null): string {
   if (read === null) return "–";
   return `${formatNumber(read)} read${inserted !== null ? `, ${formatNumber(inserted)} inserted` : ""}${replaced ? `, ${formatNumber(replaced)} replaced` : ""}`;
+}
+
+/**
+ * Rows of a check: a revision (spec 2026-11-30 §8) by what it did ("1,200 read, 3 added, 2 updated, 1 marked deleted,
+ * 1,194 the same"), a first load as rowsText.
+ */
+export function checkRowsText(c: Pick<ImportCheckDto, "rows" | "inserted" | "replaced" | "updated" | "deleted" | "unchanged">): string {
+  if (c.rows === null || c.updated === null) return rowsText(c.rows, c.inserted, c.replaced);
+  return `${formatNumber(c.rows)} read, ${formatNumber(c.inserted ?? 0)} added, ${formatNumber(c.updated)} updated, ${formatNumber(c.deleted ?? 0)} marked deleted, ${formatNumber(c.unchanged ?? 0)} the same`;
 }
 
 /** Rows of a staging batch; a batch still loading has only the rows read (its size). */

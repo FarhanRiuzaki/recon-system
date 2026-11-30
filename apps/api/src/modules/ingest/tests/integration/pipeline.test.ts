@@ -100,12 +100,13 @@ beforeAll(async () => {
   probe = await appRoleDb();
   ({ sql: src, secret } = await sourceDb());
   await src.unsafe(`
-    drop table if exists medallion, bifast, chg, nulls_wm, mut;
+    drop table if exists medallion, bifast, chg, nulls_wm, mut, mutd;
     create table medallion (business_date date not null, sid text not null, sre text, fail boolean not null default false);
     create table bifast (id bigint generated always as identity primary key, updated_at timestamptz not null, ext_ref text not null, account_ref text not null, amount numeric(18,2) not null, event_time timestamptz not null);
     create table chg (id bigint generated always as identity primary key, updated_at timestamptz not null, ref text not null, amt numeric(18,2), extra text);
     create table nulls_wm (id bigint generated always as identity primary key, updated_at timestamptz, ref text not null);
     create table mut (id bigint primary key, updated_at timestamptz not null, ref text not null, status text not null);
+    create table mutd (id bigint primary key, updated_at timestamptz not null, ref text not null, status text not null, deleted_at timestamptz);
   `);
 });
 afterAll(async () => {
@@ -120,7 +121,7 @@ beforeEach(async () => {
   await mkdir(DIR, { recursive: true });
   await db.insert(spaces).values([{ id: A, code: "a", name: "A" }, { id: B, code: "b", name: "B" }]);
   await db.insert(calendars).values({ id: Bun.randomUUIDv7(), code: "id-default", name: "Default", weekend: [6, 7], holidays: [] });
-  await src.unsafe("truncate medallion, chg, nulls_wm, mut; truncate bifast restart identity");
+  await src.unsafe("truncate medallion, chg, nulls_wm, mut, mutd; truncate bifast restart identity");
 });
 
 // ------------------------------------------------------------------------------------------------ KSEI two days
@@ -709,6 +710,184 @@ describe("a mutable source", () => {
     expect(changed).toEqual([[old!.id]]);
     expect(await current(s)).toBe(2);
     expect(await expectCounters(s)).toEqual(["records 2026-11-19 2"]); // R1's replaced record no longer counts
+  });
+});
+
+// ------------------------------------------------------------------------------------------------ deleted at the source
+describe("rows deleted at the source (spec deleted_when; stg tables soft-delete with deleted_at)", () => {
+  const delSpec = (): SourceSpec => ({
+    fields: [
+      { name: "ref", type: "string", nullable: false, trim: true }, { name: "status", type: "string", nullable: false, trim: true },
+      { name: "deleted_at", type: "datetime", nullable: true, trim: true },
+    ],
+    mapping: { business_date: { cel: "'2026-11-19'" }, ext_ref: { field: "ref" }, attrs: { status: { field: "status" } } },
+    derive: {}, key_fields: ["ref"], mutable: true, deleted_when: { field: "deleted_at" }, calendar: "id-default",
+    input: { kind: "db_watermark", table: "public.mutd", watermark: { column: "updated_at", id_columns: ["id"] }, lookback_seconds: 60, chunk: 10 },
+  });
+  const currentRefs = async (s: Src) => (await db.transaction((tx) => tx.select({ ref: records.extRef, attrs: records.attrs }).from(records)
+    .where(and(eq(records.sourceId, s.sourceId), currentRecord(tx))))).map((r) => `${r.ref} ${(r.attrs as { status: string }).status}`).sort();
+  const lastPull = async (s: Src) => (await db.select().from(sourcePulls).where(eq(sourcePulls.sourceId, s.sourceId)).orderBy(asc(sourcePulls.startedAt), asc(sourcePulls.id))).at(-1)!;
+  const rawOf = (s: Src) => db.select({ id: rawRows.id, payload: rawRows.payload, origin: rawRows.originId }).from(rawRows).where(eq(rawRows.sourceId, s.sourceId));
+
+  it("a change replaces, a deletion voids with no new record, a deletion of an unknown key stores nothing, an undeleted row counts again", async () => {
+    await src`insert into mutd values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null), (2, '2026-11-19T01:00:00Z', 'R2', 'pending', null),
+      (9, '2026-11-19T01:00:00Z', 'R9', 'pending', '2026-11-19T00:59:00Z')`;
+    const s = await source(A, delSpec());
+    const changed: string[][] = [];
+    ingestHooks.onRecordChanged = async (_tx, ids) => { changed.push(ids); };
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    // R9 came deleted and was never stored: no record, no raw row
+    expect(await currentRefs(s)).toEqual(["R1 pending", "R2 pending"]);
+    expect((await rawOf(s)).length).toBe(2);
+    expect(await lastPull(s)).toMatchObject({ status: "new", rows: 3, added: 2, deleted: 0, leftOut: 0 });
+
+    // a change (R1) and a deletion (R2) in one pull
+    const [r2] = await db.select({ id: records.id }).from(records).where(eq(records.extRef, "R2"));
+    await src`update mutd set status = 'success', updated_at = '2026-11-19T01:00:30Z' where id = 1`;
+    await src`update mutd set deleted_at = '2026-11-19T01:00:40Z', updated_at = '2026-11-19T01:00:40Z' where id = 2`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await currentRefs(s)).toEqual(["R1 success"]);
+    expect(await allRecords(s)).toBe(3); // R1 twice, R2 once: the deletion adds no record
+    const p2 = await lastPull(s);
+    expect(p2).toMatchObject({ status: "new", added: 1, deleted: 1 });
+    // R2's record is voided by its tombstone: the deleted row's raw row, of this pull
+    const [voided] = await db.select({ by: records.supersededBy }).from(records).where(eq(records.id, r2!.id));
+    const tomb = (await rawOf(s)).find((r) => r.id === voided!.by);
+    expect(tomb).toMatchObject({ origin: p2.id, payload: { ref: "R2" } });
+    expect((tomb!.payload as Record<string, string | null>).deleted_at).toBeTruthy();
+    expect(changed.flat()).toContain(r2!.id);
+    expect(await expectCounters(s)).toEqual(["records 2026-11-19 1"]);
+
+    // read again by the look back: nothing changes
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await lastPull(s)).toMatchObject({ status: "nothing_new", added: 0, deleted: 0 });
+    expect(await allRecords(s)).toBe(3);
+
+    // undeleted at the source: a new version of R2 counts
+    await src`update mutd set deleted_at = null, status = 'success', updated_at = '2026-11-19T01:01:00Z' where id = 2`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await currentRefs(s)).toEqual(["R1 success", "R2 success"]);
+    expect(await lastPull(s)).toMatchObject({ added: 1, deleted: 0 });
+    expect(await expectCounters(s)).toEqual(["records 2026-11-19 2"]);
+  });
+
+  it("a rolled back pull that deleted a row makes its record count again; the next pull deletes it again", async () => {
+    await src`insert into mutd values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null)`;
+    const s = await source(A, delSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await src`update mutd set deleted_at = '2026-11-19T01:00:40Z', updated_at = '2026-11-19T01:00:40Z' where id = 1`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await currentRefs(s)).toEqual([]);
+    const second = await lastPull(s);
+    expect(second.deleted).toBe(1);
+    await db.update(sourceCursors).set({ rollbackFrom: second.id }).where(eq(sourceCursors.sourceId, s.sourceId));
+    ingestHooks.connect = () => { throw new ConnectorError("host", null, "Can't reach the source database."); };
+    expect(await pullSource(scope(s), probe)).toBe("failed");
+    expect(await currentRefs(s)).toEqual(["R1 pending"]);
+    expect((await rawOf(s)).length).toBe(1); // the tombstone went with its pull
+    await expectCounters(s);
+    Object.assign(ingestHooks, defaultHooks);
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await currentRefs(s)).toEqual([]);
+    expect(await lastPull(s)).toMatchObject({ deleted: 1 });
+    await expectCounters(s);
+  });
+
+  it("a rollback restores what deleted rows voided by the tombstones there, also after a version whose rows don't change", async () => {
+    await src`insert into mutd values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null)`;
+    const s = await source(A, delSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await src`update mutd set deleted_at = '2026-11-19T01:00:40Z', updated_at = '2026-11-19T01:00:40Z' where id = 1`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    const second = await lastPull(s);
+    await db.update(sourceVersions).set({ spec: { ...delSpec(), mutable: false, deleted_when: undefined } }).where(eq(sourceVersions.id, s.versionId));
+    await db.update(sourceCursors).set({ rollbackFrom: second.id }).where(eq(sourceCursors.sourceId, s.sourceId));
+    ingestHooks.connect = () => { throw new ConnectorError("host", null, "Can't reach the source database."); };
+    expect(await pullSource(scope(s), probe)).toBe("failed");
+    expect(await currentRefs(s)).toEqual(["R1 pending"]);
+    await expectCounters(s);
+  });
+
+  it("a rollback refuses when a record it would make count again is on a signed-off date", async () => {
+    await src`insert into mutd values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', null)`;
+    const s = await source(A, delSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    await src`update mutd set deleted_at = '2026-11-19T01:00:40Z', updated_at = '2026-11-19T01:00:40Z' where id = 1`;
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    // the second pull wrote no record of its own: only the voided record's date is in play
+    await db.update(sourceCursors).set({ rollbackFrom: (await lastPull(s)).id }).where(eq(sourceCursors.sourceId, s.sourceId));
+    ingestHooks.dayClosed = async (_tx, _s, d) => d === "2026-11-19";
+    expect(await pullSource(scope(s), probe)).toBe("failed");
+    expect((await lastPull(s)).error).toMatch(/^Rollback not done: business date 2026-11-19 is signed off/);
+    expect(await currentRefs(s)).toEqual([]);
+  });
+
+  // a file whose rows carry their date: a soft delete that blanks the date (or anything but the key) still voids
+  const fileDelSpec = (): SourceSpec => ({
+    ...delSpec(),
+    fields: [
+      { name: "ref", type: "string", nullable: false, trim: true }, { name: "status", type: "string", nullable: false, trim: true },
+      { name: "day", type: "date", nullable: false, trim: true }, { name: "deleted_at", type: "date", nullable: true, trim: true },
+    ],
+    mapping: { business_date: { field: "day" }, ext_ref: { field: "ref" }, attrs: { status: { field: "status" } } },
+    input: { kind: "file_inbox", path: DIR, pattern: "del*.csv", completion: { kind: "stable_seconds", seconds: 60 }, format: { kind: "delimited", delimiter: ",", quote: '"', header: true, encoding: "utf-8" } },
+  });
+  const head = "ref,status,day,deleted_at\n";
+
+  it("a file: a row deleted, then sent again as it was first (the same hash) counts again, and deleted again voids again", async () => {
+    const s = await source(A, fileDelSpec());
+    await put("del1.csv", `${head}R1,ok,2026-11-19,\nR2,ok,2026-11-19,\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    // R1 deleted with its date blanked: only the key is read; R3 deleted, never stored
+    await put("del2.csv", `${head}R1,ok,,2026-11-20\nR3,ok,2026-11-19,2026-11-20\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await currentRefs(s)).toEqual(["R2 ok"]);
+    await put("del3.csv", `${head}R1,ok,2026-11-19,\nR4,ok,2026-11-19,\n`); // R1 exactly as in del1
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await currentRefs(s)).toEqual(["R1 ok", "R2 ok", "R4 ok"]);
+    await put("del4.csv", `${head}R1,ok,,2026-11-20\nR5,ok,2026-11-19,\n`); // R1 exactly as in del2
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await currentRefs(s)).toEqual(["R2 ok", "R4 ok", "R5 ok"]);
+    await put("del5.csv", `${head}R1,ok,2026-11-19,\nR6,ok,2026-11-19,\n`); // R1 back a second time
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await currentRefs(s)).toEqual(["R1 ok", "R2 ok", "R4 ok", "R5 ok", "R6 ok"]);
+    expect((await filesOf(s)).map((f) => [f.name, f.rowsOk, f.rowsNew, f.rowsDeleted])).toEqual([
+      ["del1.csv", 2, 2, 0], ["del2.csv", 2, 0, 1], ["del3.csv", 2, 2, 0], ["del4.csv", 2, 1, 1], ["del5.csv", 2, 2, 0],
+    ]);
+    // a tombstone is dated as the record it voided, not by the deleted row's own (blank) date
+    expect((await db.select({ d: rawRows.businessDate }).from(rawRows).where(eq(rawRows.sourceId, s.sourceId))).every((r) => r.d === "2026-11-19")).toBe(true);
+    expect(await expectCounters(s)).toEqual(["records 2026-11-19 5"]);
+  });
+
+  it("a deletion marker that isn't a date, or a deleted row without its key, is quarantined and voids nothing", async () => {
+    const s = await source(A, fileDelSpec());
+    await put("del1.csv", `${head}R1,ok,2026-11-19,\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    await put("del2.csv", `${head}R1,ok,2026-11-19,yes\n,ok,2026-11-19,2026-11-20\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    expect(await currentRefs(s)).toEqual(["R1 ok"]);
+    expect((await quarantined(s)).map((q) => Object.keys(q.reasons as object))).toEqual([["deleted_at"], ["ref"]]);
+  });
+
+  it("across the batches of one file (1,000 lines each) the key's last line still decides", async () => {
+    const s = await source(A, fileDelSpec());
+    const filler = Array.from({ length: 1000 }, (_, i) => `F${i},ok,2026-11-19,`).join("\n");
+    await put("del1.csv", `${head}K,ok,2026-11-19,\nJ,ok,2026-11-19,2026-11-20\n${filler}\nK,ok,,2026-11-20\nJ,ok,2026-11-19,\n`);
+    expect(await deliver(s)).toEqual(["ingested"]);
+    const refs = await currentRefs(s);
+    expect([refs.length, refs.includes("K ok"), refs.includes("J ok")]).toEqual([1001, false, true]);
+    expect((await filesOf(s)).map((f) => [f.rowsNew, f.rowsDeleted])).toEqual([[1002, 1]]);
+    await expectCounters(s);
+  });
+
+  it("the last line of a key in a batch decides: deleted then sent again keeps the row, sent then deleted voids it", async () => {
+    await src`insert into mutd values (1, '2026-11-19T01:00:00Z', 'R1', 'pending', '2026-11-19T00:00:00Z'), (2, '2026-11-19T01:00:01Z', 'R1', 'pending', null),
+      (3, '2026-11-19T01:00:00Z', 'R2', 'pending', null), (4, '2026-11-19T01:00:01Z', 'R2', 'gone', '2026-11-19T00:00:00Z')`;
+    const s = await source(A, delSpec());
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await currentRefs(s)).toEqual(["R1 pending"]);
+    expect(await lastPull(s)).toMatchObject({ added: 2, deleted: 1 });
+    await expectCounters(s);
   });
 });
 

@@ -6,7 +6,7 @@ import type { ValueRef } from "@starterkit/shared/contracts/sources";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
 import type { SourcePreviewDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 import { KIND_LABEL, scheduleText, type WatermarkKind } from "../source-text";
-import { inputRows, keepText, UNIT_LABEL } from "../spec-draft";
+import { deletedText, inputRows, keepText, UNIT_LABEL } from "../spec-draft";
 import type { Draft } from "./model";
 import { statusTone } from "@/lib/shared/categories";
 
@@ -40,10 +40,17 @@ export function readiness(s: SourceSpec, preview: SourcePreviewDto | null, publi
     ...(!s.mutable ? [] : [s.key_fields.length
       ? { check: "Match key", ready: true, details: `${s.key_fields.join(" + ")}, never empty` }
       : { check: "Match key", ready: false, details: "Rows can change, but no match key says which row a newer one replaces." }]),
+    // a row deleted at the source stops counting (spec 2026-11-30 §8); said either way, so the checker sees the choice
+    ...(!s.mutable ? [] : [!s.deleted_when
+      ? { check: "Deleted rows", ready: true, details: "No column says a row was deleted: a row removed at the source keeps counting." }
+      // every sample row read as deleted: the column likely holds a value on live rows too (a default date)
+      : preview && preview.lines > 0 && preview.deleted === preview.lines
+        ? { check: "Deleted rows", ready: false, details: `Every sample row has a value in ${s.deleted_when.field}, so every row would read as deleted. Pick a column that stays empty until a row is deleted.` }
+        : { check: "Deleted rows", ready: true, details: `A row read with a value in ${s.deleted_when.field} stops counting; read again without one, it counts again.${preview ? ` ${preview.deleted} of ${preview.lines} sample rows read as deleted.` : ""}` }]),
     !preview
       ? { check: "Preview", ready: false, details: "Not previewed with this version's columns." }
       : preview.quarantined === 0
-        ? { check: "Preview", ready: true, details: `All ${preview.lines} sample rows become records.` }
+        ? { check: "Preview", ready: true, details: preview.deleted ? `${preview.ok} of ${preview.lines} sample rows become records; the other ${preview.deleted} read as deleted at the source.` : `All ${preview.lines} sample rows become records.` }
         : { check: "Preview", ready: false, details: `${preview.ok} of ${preview.lines} sample rows become records; ${quarantined.length === 1 ? `row ${quarantined[0]} would be` : `rows ${quarantined.slice(0, 5).join(", ")}${quarantined.length > 5 ? " …" : ""} would be`} quarantined.` },
   ];
 }
@@ -73,6 +80,7 @@ export function summaryRows(d: Draft, canConnect: boolean, wmKind: WatermarkKind
       return r ? [{ label, value: refText(r), step: 1 }] : [];
     }),
     { label: "Rows to load", value: keepText(s), step: 1 },
+    ...(s.mutable ? [{ label: "Deleted rows", value: deletedText(s), step: 1 }] : []),
     ...Object.entries(s.derive).map(([name, expr]) => {
       const b = computeSteps(expr);
       return { label: `Computed: ${name}`, value: b ? `${b.source}${b.steps.length ? ` → ${b.steps.map(stepText).join(" → ")}` : ""}` : `Expression ${expr}`, step: 1 };

@@ -59,7 +59,7 @@ describe("the target table", () => {
     const r = await post(`/v1/imports/feeds/${f.id}/table`);
     expect(r.status).toBe(201);
     expect(((await r.json()) as ImportFeedDto).tableState).toBe("created");
-    expect(await columns("stg_kai_host")).toEqual([...HOST_BILLER_COLUMNS.map((c) => `${c.name}${c.required ? "!" : ""}`), "file_history_id", "uuid!", "created_at!", "updated_at!"]);
+    expect(await columns("stg_kai_host")).toEqual([...HOST_BILLER_COLUMNS.map((c) => `${c.name}${c.required ? "!" : ""}`), "file_history_id", "uuid!", "created_at!", "updated_at!", "deleted_at"]);
     const a = (await db.select({ action: activity.action, after: activity.after }).from(activity).orderBy(asc(activity.at), asc(activity.id))).at(-1);
     expect([a!.action, (a!.after as { table: string }).table]).toEqual(["import.table_create", "stg_kai_host"]);
     const again = await post(`/v1/imports/feeds/${f.id}/table`);

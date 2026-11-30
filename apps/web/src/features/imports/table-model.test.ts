@@ -4,7 +4,7 @@ import { canonicalJson, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starter
 import {
   addRow, cardRefs, cardToFix, cleared, columnNameProblem, columnOf, draftOf, draftValue, EMPTY_DRAFT, editRow, editRule, errorLabels, exprIn, fromQuery, hostLayout, nextId, queryColumnOf,
   readColumn, removeRow, rowIdOf, sameSources, savedValue, setSource, sizeOf, sizeProblem, specWith, type TableDraft, tableNameProblem, toggleDedupe, toggleNormalize, typeText,
-  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard,
+  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText,
 } from "./table-model";
 
 const spec = (over: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
@@ -137,7 +137,7 @@ describe("starts", () => {
 
 describe("checks, said on the field that fixes them", () => {
   it("the system columns read as a list", () => {
-    expect(SYSTEM_COLUMNS_TEXT).toBe("file_history_id, uuid, created_at and updated_at");
+    expect(SYSTEM_COLUMNS_TEXT).toBe("file_history_id, uuid, created_at, updated_at and deleted_at");
   });
 
   it("a draft without a table has none", () => {
@@ -259,5 +259,16 @@ describe("query cards: one list of columns, a source per card", () => {
     const out = specWith(spec({ ...saved, queries: undefined }), d);
     expect(["table" in out, "queries" in out]).toEqual([true, false]);
     expect(draftValue(spec({ ...saved, queries: undefined }), d).mappings).toBeNull();
+  });
+});
+
+describe("the dedupe key of a created table (spec 2026-11-30 §8)", () => {
+  const t = { columns: [{ name: "date", type: "date" as const, required: true }, { name: "ref_id", type: "varchar" as const, required: true }, { name: "amount", type: "numeric" as const, required: true }, { name: "time", type: "time" as const, required: true }] };
+  it("read back in its order, a normalised column said so; the columns a source may correct (numbers, times) named", () => {
+    const key = [{ column: "date", normalize: false }, { column: "ref_id", normalize: true }, { column: "amount", normalize: false }];
+    expect(dedupeText(key)).toBe("date, ref_id (trimmed, any case), amount");
+    expect(correctableKeyColumns(t, key)).toEqual(["amount"]);
+    expect(correctableKeyColumns(t, [...key, { column: "time", normalize: false }])).toEqual(["amount", "time"]);
+    expect(correctableKeyColumns(t, key.slice(0, 2))).toEqual([]);
   });
 });

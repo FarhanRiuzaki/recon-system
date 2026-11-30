@@ -15,7 +15,7 @@
 // - GET /v1/imports/monitoring/timeline: D-1's arrivals against their due times.
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type {
-  ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportIssuesDto,
+  ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportFeedSpec, ImportIssuesDto,
   ImportMonitorFeedDto, ImportMonitorFeedQuery, ImportMonitorFeedRowDto, ImportMonitorReconDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportMonitorSectionsDto, ImportMonitoringDto,
   ImportTimelineDto,
 } from "@starterkit/shared/contracts/imports";
@@ -34,7 +34,9 @@ import { type FeedSnap, snapshot, type Snapshot } from "./monitor";
 import { attentionOrder, dueOf, hhmm, punctuality, refusedOften, stateRank, worstState } from "./rules";
 import { runBlocked } from "./actions";
 import { importFeeds, importRuns } from "./schema";
-import { stagingSet, stagingTarget } from "./staging/pool";
+import { signedOffNow } from "./signed-off";
+import { runPlans } from "./staging/history";
+import { staging, stagingSet, stagingTarget } from "./staging/pool";
 
 const HOUR = 3_600_000;
 const DB_NAME = { staging: "The staging database", dwh: "The DWH" } as const;
@@ -352,14 +354,19 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
   const last = `${month}-${String(MONTH_DAYS(month)).padStart(2, "0")}`;
   const to = last < snap.to ? last : snap.to;
   const cal = to < first ? null : await snapshot(now, { only: id, to, days: dayDiff(first, to) + 1 });
+  const [row] = await db.select({ spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
+  // the days a recon signed off (spec 2026-11-30 §8): judged on the rows each day's versions hold now, as run-plan does
+  const judged = (cal?.feeds[0]?.dates ?? []).map((x) => x.date);
+  const spec = row?.spec as ImportFeedSpec | undefined;
+  const signed = spec && judged.length ? await signedOffNow(db, staging(), spec, new Map([...(await runPlans(staging(), spec.historySource, spec.batchPrefix, judged))].map(([d, p]) => [d, p.ids])))
+    : new Set<string>();
   const days: ImportCalendarDayDto[] = Array.from({ length: MONTH_DAYS(month) }, (_, i) => {
     const date = shiftDate(first, i);
     const d = cal?.feeds[0]?.dates.find((x) => x.date === date);
-    return { date, state: d?.state ?? null, rows: d?.rows ?? null, at: d?.at?.toISOString() ?? null, message: d?.message ?? null };
+    return { date, state: d?.state ?? null, rows: d?.rows ?? null, at: d?.at?.toISOString() ?? null, message: d?.message ?? null, signedOff: signed.has(date) };
   });
   const derived = await derive(ctx, [f]);
   const recons = derived.reconsOf.get(f.id) ?? [];
-  const [row] = await db.select({ spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
   return {
     now: now.toISOString(), date: snap.to, feed: feedDto(snap, f),
     recons: recons.map((r) => ({ id: r.id, name: r.name, space: r.space, category: r.category })),

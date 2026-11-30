@@ -70,6 +70,42 @@
               }
             ]
           },
+          "updated": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "deleted": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unchanged": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "historyId": {
             "type": [
               "string",
@@ -115,6 +151,9 @@
           "rows",
           "inserted",
           "replaced",
+          "updated",
+          "deleted",
+          "unchanged",
           "historyId",
           "message",
           "by"

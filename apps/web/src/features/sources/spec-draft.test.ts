@@ -72,6 +72,7 @@ describe("fieldError", () => {
     expect(fieldError("Check fields.3.format.timezone: Unknown time zone.")?.path).toBe("fields.3.format.timezone");
     expect(fieldError("Check currency: Map the currency column, or set the currency of every row.")?.path).toBe("currency");
     expect(fieldError("There is no calendar x.")).toBeNull();
+    expect(fieldError("Check deleted_when.field: \"sid\" is part of the match key: pick a column outside it")?.path).toBe("deleted_when.field");
   });
 });
 
@@ -87,6 +88,14 @@ describe("specDiff", () => {
       { key: "key_fields", label: "Match key", before: "sid", after: "sid, on" },
     ]);
     expect(specDiff(spec(), spec())).toEqual([]);
+  });
+  it("deleted rows: a row of its own for rows that can change, in words; none for rows that never change", () => {
+    const mutable = spec({ mutable: true });
+    expect(specDiff(mutable, { ...mutable, deleted_when: { field: "bal" } })).toEqual([
+      { key: "deleted_when", label: "Deleted rows", before: "Never deleted", after: "Deleted when bal has a value" },
+    ]);
+    expect(specDiff(null, spec()).some((r) => r.key === "deleted_when")).toBe(false);
+    expect(specDiff(null, mutable).find((r) => r.key === "deleted_when")?.after).toBe("Never deleted");
   });
   it("an amount unit change and a fixed currency are rows of their own", () => {
     const amt = { name: "amt", type: "integer" as const, nullable: true, trim: true };

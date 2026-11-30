@@ -3,9 +3,10 @@
 import { eq, ilike, sql } from "drizzle-orm";
 import type { Page } from "@starterkit/shared/contracts/common";
 import type {
-  ImportAddColumnBody, ImportAdoptDto, ImportFeedBody, ImportFeedDto, ImportFeedListQuery, ImportFeedPatchBody, ImportFeedRowDto, ImportFeedSpec, ImportTableDdlDto,
+  ImportAddColumnBody, ImportAdoptDto, ImportDedupeBody, ImportDedupeDto, ImportFeedBody, ImportFeedDto, ImportFeedListQuery, ImportFeedPatchBody, ImportFeedRowDto, ImportFeedSpec,
+  ImportTableDdlDto, ImportTableStatusDto,
 } from "@starterkit/shared/contracts/imports";
-import { canonicalJson } from "@starterkit/shared/imports";
+import { canonicalJson, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
@@ -17,7 +18,7 @@ import { blockers, feedChanges, renamesHistory } from "./rules";
 import { importFeeds } from "./schema";
 import { historyExists } from "./staging/history-read";
 import { staging } from "./staging/pool";
-import { addColumn, createTable, ddlOf, tableDifferences, tableExists } from "./staging/table";
+import { addColumn, changeDedupe, createTable, ddlOf, prepareRevisions, revisionsReady, tableDifferences, tableExists } from "./staging/table";
 
 const NOW = sql`now()`;
 
@@ -40,12 +41,12 @@ const rowDto = (r: Row, hasHost: boolean): ImportFeedRowDto => {
 };
 const target = (id: string, name: string) => ({ type: "import_feed", id, label: name });
 
-/** Which unique key a refused write hit: the name or the history source. */
+/** Which unique key a refused write hit: the name, the history source or the staging table. */
 function duplicate(e: unknown): ApiError {
   const pg = ((e as { cause?: { constraint?: string } }).cause ?? e) as { constraint?: string };
-  return pg.constraint === "import_feeds_history_source_key"
-    ? new ApiError("duplicate", "Another feed already uses this history source. Each source belongs to one feed.")
-    : new ApiError("duplicate", "Another feed already has this name. Use a different one.");
+  if (pg.constraint === "import_feeds_history_source_key") return new ApiError("duplicate", "Another feed already uses this history source. Each source belongs to one feed.");
+  if (pg.constraint === "import_feeds_table_key") return new ApiError("duplicate", "Another feed already loads this staging table. A table has one feed, so its rows have one writer.");
+  return new ApiError("duplicate", "Another feed already has this name. Use a different one.");
 }
 
 /** One page of feeds (GET /v1/imports/feeds), name A–Z unless `sort` says otherwise; `q` matches the name. */
@@ -191,7 +192,7 @@ export async function addFeedColumn(ctx: Ctx, id: string, b: ImportAddColumnBody
   return db.transaction(async (tx) => {
     const { row, table } = await tableOf(tx, id);
     if (row.tableState === "missing") throw new ApiError("invalid_state", "Create or adopt the table before adding a column to it.");
-    if (table.columns.some((c) => c.name === b.column.name) || ["file_history_id", "uuid", "created_at", "updated_at"].includes(b.column.name)) {
+    if (table.columns.some((c) => c.name === b.column.name) || (SYSTEM_COLUMNS as readonly string[]).includes(b.column.name)) {
       throw new ApiError("duplicate", `The table already has a column ${b.column.name}.`);
     }
     await addColumn(staging(), table.name, b.column);
@@ -199,5 +200,88 @@ export async function addFeedColumn(ctx: Ctx, id: string, b: ImportAddColumnBody
     const [next] = await tx.update(importFeeds).set({ spec, updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
     await recordActivity(tx, ctx, { action: "import.table_column", target: target(id, row.name), after: { table: table.name, column: b.column } });
     return dto(next, await hasHostConnection(tx));
+  });
+}
+
+// ---- Revisions (spec 2026-11-30 §8): a date read again is compared on the dedupe key and its rows revised, never
+// removed, so the table needs deleted_at, and its dedupe key is the transaction's identity.
+
+/** GET /v1/imports/feeds/:id/table/status: whether the table exists in staging and is prepared for revisions. */
+export async function tableStatus(id: string): Promise<ImportTableStatusDto> {
+  const f = await feedById(id);
+  if (!f) throw notFound("import feed");
+  const t = f.spec.table;
+  if (!t) return { table: null, exists: false, revisions: null };
+  const st = staging();
+  const exists = await tableExists(st, t.name);
+  return { table: t.name, exists, revisions: exists ? await revisionsReady(st, t.name) : null };
+}
+
+/**
+ * A feed's created or adopted table, read and checked in a short transaction of ours (the feed's row locked, then let go):
+ * the staging work that follows (a lock wait, a scan, an index build) never holds our transaction open, whose idle
+ * timeout (10 s) would end it after staging had committed. Its `updatedAt` lets the closing transaction see a change made
+ * meanwhile.
+ */
+async function fixedTable(id: string, what: string): Promise<{ row: Row; table: NonNullable<ImportFeedSpec["table"]> }> {
+  const got = await db.transaction(async (tx) => tableOf(tx, id));
+  if (got.row.tableState === "missing") throw new ApiError("invalid_state", `Create or adopt the table before ${what}.`);
+  return got;
+}
+
+/** The feed again, locked, in the closing transaction: 409 when its table definition changed since `before` was read. */
+async function sameFeed(tx: Tx, id: string, before: Row): Promise<Row> {
+  const row = await lockFeed(tx, id);
+  if (canonicalJson((row.spec as ImportFeedSpec).table ?? null) !== canonicalJson((before.spec as ImportFeedSpec).table ?? null) || row.tableState !== before.tableState) {
+    throw new ApiError("invalid_state", "The feed's table changed meanwhile. Open it again and repeat the change.");
+  }
+  return row;
+}
+
+/**
+ * POST /v1/imports/feeds/:id/table/revisions: Prepare for revisions, for a created or adopted table made before them:
+ * adds deleted_at (nullable, no default: no table rewrite) in its own staging transaction (staging/table.ts
+ * prepareRevisions: the writer lock, at most 10 s behind a load), then the entry in a short one of ours. Idempotent:
+ * already there = nothing runs and no entry; the entry is written when this call added the column.
+ */
+export async function prepareFeedTable(ctx: Ctx, id: string): Promise<ImportTableStatusDto> {
+  const { row, table } = await fixedTable(id, "preparing it for revisions");
+  const st = staging();
+  if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
+  if (await prepareRevisions(st, table.name)) {
+    await db.transaction(async (tx) => {
+      await lockFeed(tx, id);
+      await recordActivity(tx, ctx, { action: "import.table_revisions", target: target(id, row.name), after: { table: table.name, column: "deleted_at" } });
+    });
+  }
+  return { table: table.name, exists: true, revisions: true };
+}
+
+/**
+ * PUT /v1/imports/feeds/:id/table/dedupe: a created or adopted table's dedupe key changed. Its columns must be the
+ * table's (400). The rows already there, deleted ones too, must stay unique under the new key: else the clashing keys
+ * are answered and nothing changes. The index swap runs in its own staging transaction (staging/table.ts changeDedupe,
+ * safe to run again: an index already on the new key is taken as done), then a short transaction of ours writes the
+ * feed's definition and its entry, refused (409) when the feed's table changed meanwhile; a retry finishes the change.
+ * The same key = nothing.
+ */
+export async function changeFeedDedupe(ctx: Ctx, id: string, b: ImportDedupeBody): Promise<ImportDedupeDto> {
+  const { row: before, table } = await db.transaction(async (tx) => tableOf(tx, id));
+  const names = new Set(table.columns.map((c) => c.name));
+  const unknown = b.dedupe.filter((d) => !names.has(d.column)).map((d) => d.column);
+  if (unknown.length) throw new ApiError("bad_request", `The table has no column ${unknown.join(", ")}: a dedupe key takes the table's own columns.`);
+  if (before.tableState === "missing") throw new ApiError("invalid_state", "Create or adopt the table first: until then the key is part of the definition, changed with it.");
+  const hasHost = await hasHostConnection();
+  if (canonicalJson(b.dedupe) === canonicalJson(table.dedupe)) return { changed: false, clashes: [], feed: dto(before, hasHost) };
+  const st = staging();
+  if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
+  const clashes = await changeDedupe(st, table, b.dedupe);
+  if (clashes.length) return { changed: false, clashes, feed: dto(before, hasHost) };
+  return db.transaction(async (tx) => {
+    const row = await sameFeed(tx, id, before);
+    const spec = { ...(row.spec as ImportFeedSpec), table: { ...table, dedupe: b.dedupe } };
+    const [next] = await tx.update(importFeeds).set({ spec, updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
+    await recordActivity(tx, ctx, { action: "import.table_dedupe", target: target(id, row.name), before: { table: table.name, dedupe: table.dedupe }, after: { table: table.name, dedupe: b.dedupe } });
+    return { changed: true, clashes: [], feed: dto(next, hasHost) };
   });
 }

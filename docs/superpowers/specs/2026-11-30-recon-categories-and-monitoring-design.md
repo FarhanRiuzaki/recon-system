@@ -151,3 +151,12 @@ must not change a transaction's identity, or the sources reading the stg table (
   the feed's table can't be run from the feed (as recon and source rollbacks already refuse it). Recon: automatic
   matches whose record was replaced are reversed and paired again at the recon's next run (REC-FUT-15, live since
   22 Nov); a **manual** match whose record changed is kept and flagged **Changed after match**.
+- **Built, 30 Nov (Sources and recon side):** a mutable source's version may name a `deleted_when` column (stg:
+  `deleted_at`). A row read with a value there adds no record: its raw row is stored as the tombstone that voids the
+  key's current record (`superseded_by` = the tombstone's id); a deleted row whose key has no record stores nothing; read
+  again without the value, the row counts again as a new version. Pulls and files count the rows that voided a record
+  (`source_pulls.deleted`, `source_files.rows_deleted`, migration 0092); a pull rollback makes them count again. At its
+  next run the recon reverses automatic and suggested matches holding a voided record and closes its items with
+  "Source row deleted" (no record of its key counts) or "Source row replaced". No flag is shown (owner, 30 Nov): a
+  match made by hand or forced stays as it is, and a match the recon makes again from changed data reads like any
+  other.

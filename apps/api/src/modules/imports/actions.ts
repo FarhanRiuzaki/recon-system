@@ -1,22 +1,25 @@
 // A feed's scheduler and its manual actions (spec §5, §8.2, DEC-067): turn the scheduler on or off, run chosen dates now
-// (each loaded, retried or read again as its state asks, or a dry run) and its plan beforehand, Rerun and Retry a date,
+// (each loaded, retried or revised as its state asks, or a dry run; a date a recon signed off refused) and its plan
+// beforehand, Rerun and Retry a date,
 // Release a stuck run or a lock left. Each writes its activity entry; history
 // changes go to the staging database, the rest to ours.
 import { and, eq, sql } from "drizzle-orm";
 import type { ImportActionDto, ImportDateBody, ImportFeedDto, ImportFeedSpec, ImportReleaseBody, ImportRunBody, ImportRunPlanDto, ImportRunPlanQuery, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
-import { HEARTBEAT_STALE_SECONDS, type RunPlan } from "@starterkit/shared/imports";
+import { canonicalJson, HEARTBEAT_STALE_SECONDS, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
 import { enqueue, QUEUES, scheduleEvery, scheduleKeys, unschedule } from "../../kernel/jobs";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
 import { hasHostConnection } from "./connections";
-import type { RunJob } from "./engine";
+import { PREPARE_FIRST, type RunJob } from "./engine";
 import { blockers, NO_SCHEDULE } from "./rules";
 import { importFeeds, importRuns } from "./schema";
 import { feedById } from "./service";
+import { signedOffNow } from "./signed-off";
 import { releaseFailed, releaseLock, runPlans, setRerun, yesterday } from "./staging/history";
 import { staging } from "./staging/pool";
+import { revisionsReady, tableExists } from "./staging/table";
 
 type Row = typeof importFeeds.$inferSelect;
 const target = (r: Row) => ({ type: "import_feed", id: r.id, label: r.name });
@@ -72,55 +75,81 @@ export async function runBlocked(on: Tx, r: Pick<Row, "spec" | "tableState">): P
   return missing.length ? `The feed can't load yet: ${missing.join(" ")}` : null;
 }
 
+type Planned = { plan: ImportRunStartedDto["plan"]; prepare: string | null };
+
 /**
- * The dates of a run, oldest first, each with what the run does with it (runPlans, from staging's history); a date
- * twice, before the feed's first MIS date or after yesterday (WIB) is 400.
+ * The dates of a run, oldest first, each with what the run does with it (runPlans, from staging's history): a date a
+ * recon reading the feed's table signed off is `signed_off` (judged on the rows its versions hold now; the engine checks
+ * again on the rows it reads). `prepare` = why a date already loaded can't be revised yet (the table has no deleted_at),
+ * or null. A date twice, before the feed's first MIS date or after yesterday (WIB) is 400. `on` = ours.
  */
-async function planDates(spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<ImportRunStartedDto["plan"]> {
+async function planDates(on: Tx, spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<Planned> {
   const dates = [...asked].sort();
   if (new Set(dates).size !== dates.length) throw new ApiError("bad_request", "Each MIS date once.");
   const last = yesterday(now.getTime());
   const outside = dates.filter((d) => d < spec.startDate || d > last);
   if (outside.length) throw new ApiError("bad_request", `Run MIS dates from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
-  const plans = await runPlans(staging(), spec.historySource, spec.batchPrefix, dates);
-  return dates.map((date) => ({ date, plan: plans.get(date)! }));
+  const st = staging();
+  const plans = await runPlans(st, spec.historySource, spec.batchPrefix, dates);
+  const signed = await signedOffNow(on, st, spec, new Map(dates.map((d) => [d, plans.get(d)!.ids])));
+  const loaded = dates.filter((d) => plans.get(d)!.loaded);
+  const unprepared = loaded.length > 0 && !!spec.table && await tableExists(st, spec.table.name) && !(await revisionsReady(st, spec.table.name));
+  return {
+    plan: dates.map((date) => ({ date, plan: signed.has(date) ? "signed_off" : plans.get(date)!.plan })),
+    prepare: unprepared ? `${loaded.length === 1 ? `${loaded[0]} is` : `${loaded.length} of the dates are`} already loaded. ${PREPARE_FIRST}` : null,
+  };
+}
+
+/** Why a run of `plan` can't start: dates a recon signed off (named), or a revision on a table not prepared; else null. */
+function planRefusal(p: Planned): string | null {
+  const signed = p.plan.filter((x) => x.plan === "signed_off").map((x) => x.date);
+  if (signed.length) return `${signed.join(", ")}: ${SIGNED_OFF_REASON} Leave ${signed.length === 1 ? "it" : "them"} out of the run.`;
+  return p.prepare;
 }
 
 /**
  * GET /v1/imports/feeds/:id/run-plan?dates=…: what a run of these dates would do now (the Run dialog shows exactly it,
- * the replace warning included) and why the feed can't run yet, if so. Reads only.
+ * dates a recon signed off included) and why the feed can't run yet, if so (its setup, or a revision on a table not
+ * prepared for revisions). Reads only.
  */
 export async function runPlan(id: string, q: ImportRunPlanQuery, now = new Date()): Promise<ImportRunPlanDto> {
   const [r] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
   if (!r) throw notFound("import feed");
-  const plan = await planDates(r.spec as ImportFeedSpec, q.dates.split(","), now);
-  return { dates: plan.map((p) => p.date), plan, blocked: await runBlocked(db, r) };
+  const p = await planDates(db, r.spec as ImportFeedSpec, q.dates.split(","), now);
+  return { dates: p.plan.map((x) => x.date), plan: p.plan, blocked: (await runBlocked(db, r)) ?? p.prepare };
 }
 
 /**
  * POST /v1/imports/feeds/:id/run: queues one run, now, of exactly the dates asked (oldest first), whatever their state
  * (ImportRunBody): each date's plan read from history (planDates) and the job told to read every date (`force`): the
- * engine loads a missing date, reads past a FAILED batch (its successful load supersedes it) and rereads an imported one;
- * nothing is changed in staging here, so a request that fails leaves no trace there. 400 for a date outside the feed's
- * dates, 409 while the feed can't load or a run of it is already waiting. One import.run entry names each date's plan;
- * what the run did is its run row and its checks.
+ * engine loads a missing date, reads past a FAILED batch (its successful load supersedes it) and revises an imported
+ * one; nothing is changed in staging here, so a request that fails leaves no trace there. 400 for a date outside the
+ * feed's dates, 409 while the feed can't load, for a date a recon signed off (named), for a revision on a table not
+ * prepared, or while a run of it is already waiting. One import.run entry names each date's plan; what the run did is
+ * its run row and its checks.
  */
 export async function runNow(ctx: Ctx, id: string, b: ImportRunBody, now = new Date()): Promise<ImportRunStartedDto> {
+  // the plan reads staging and the recons' sign-offs first, outside our transaction (it never waits on them); the run
+  // itself checks each date again on the rows it reads
+  const [before] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
+  if (!before) throw notFound("import feed");
+  const p = await planDates(db, before.spec as ImportFeedSpec, b.dates, now);
   return db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
-    const plan = await planDates(r.spec as ImportFeedSpec, b.dates, now);
-    const blocked = await runBlocked(tx, r);
+    if (canonicalJson(r.spec) !== canonicalJson(before.spec)) throw new ApiError("invalid_state", "The feed changed while the run was planned. Open the dates again and start the run.");
+    const plan = p.plan;
+    const blocked = (await runBlocked(tx, r)) ?? planRefusal(p);
     if (blocked) throw new ApiError("invalid_state", blocked);
     const dates = plan.map((p) => p.date);
     const jobId = await enqueue(QUEUES.importsRun, { feedId: id, dates, dryRun: b.dryRun, force: true, userId: ctx.user.id } satisfies RunJob, { key: id, tx });
     if (!jobId) throw new ApiError("invalid_state", "A run of this feed is already waiting. Try again once it has started.");
     const of = (p: RunPlan) => plan.filter((x) => x.plan === p).map((x) => x.date);
-    await recordActivity(tx, ctx, { action: "import.run", target: target(r), after: { jobId, dates, dryRun: b.dryRun, load: of("load"), retry: of("retry"), reread: of("reread"), held: of("held") } });
+    await recordActivity(tx, ctx, { action: "import.run", target: target(r), after: { jobId, dates, dryRun: b.dryRun, load: of("load"), retry: of("retry"), revise: of("revise"), held: of("held") } });
     return { jobId, dates, dryRun: b.dryRun, plan };
   });
 }
 
-/** POST …/rerun: the date's IMPORTED or FAILED batch becomes RERUN; the next run reads it again and replaces its rows. */
+/** POST …/rerun: the date's IMPORTED or FAILED batch becomes RERUN; the next run reads it again and revises its rows. */
 export async function rerunDate(ctx: Ctx, id: string, b: ImportDateBody): Promise<ImportActionDto> {
   return db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
@@ -128,7 +157,7 @@ export async function rerunDate(ctx: Ctx, id: string, b: ImportDateBody): Promis
     const ids = await setRerun(staging(), spec.historySource, `${spec.batchPrefix}:${b.date}`);
     if (!ids.length) throw new ApiError("invalid_state", `${b.date} has no imported or failed batch to rerun.`);
     await recordActivity(tx, ctx, { action: "import.rerun", target: target(r), after: { date: b.date, historyIds: ids } });
-    return { done: true, message: `${b.date} is set to rerun: the next run reads it again and replaces its rows.` };
+    return { done: true, message: `${b.date} is set to rerun: the next run reads it again and revises its rows.` };
   });
 }
 

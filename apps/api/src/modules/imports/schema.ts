@@ -25,6 +25,8 @@ export const importFeeds = pgTable("import_feeds", {
   uniqueIndex("import_feeds_name_key").on(sql`lower(${t.name})`),
   // one feed per history source: two feeds on one source would share its dates and its PROCESSING lock
   uniqueIndex("import_feeds_history_source_key").on(sql`(${t.spec} ->> 'historySource')`),
+  // one feed per staging table: the table has one writer (spec 2026-11-30 §8), so a revision's stamps never go back
+  uniqueIndex("import_feeds_table_key").on(sql`(${t.spec} #>> '{table,name}')`),
   check("import_feeds_kind_check", sql`${t.kind} in ('db_host')`),
   check("import_feeds_table_state_check", sql`${t.tableState} in ('missing', 'created', 'adopted')`),
 ]);
@@ -101,7 +103,16 @@ export const importChecks = pgTable("import_checks", {
   result: text("result").notNull(),
   rows: integer("rows"),
   inserted: integer("inserted"),
+  /** Rows of earlier versions deleted and loaded again: the replacing engine before spec 2026-11-30 §8 (null since). */
   replaced: integer("replaced"),
+  /**
+   * A revision's counts (spec 2026-11-30 §8), null for a first load: rows updated in place (a deleted one brought back
+   * included), marked deleted (gone from the source), the same. import_file_history (import-host's table) has no column
+   * for them: it keeps inserted_rows and, in replaced_rows, updated + deleted.
+   */
+  updated: integer("updated"),
+  deleted: integer("deleted"),
+  unchanged: integer("unchanged"),
   /** The import_file_history row it wrote or found (staging), when there is one. */
   historyId: uuid("history_id"),
   message: text("message"),

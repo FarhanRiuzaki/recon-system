@@ -28,8 +28,9 @@
             "enum": [
               "load",
               "retry",
-              "reread",
-              "held"
+              "revise",
+              "held",
+              "signed_off"
             ]
           }
         },

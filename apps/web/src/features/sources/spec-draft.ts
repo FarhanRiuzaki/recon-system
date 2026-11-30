@@ -103,13 +103,13 @@ export function mergeFields(kept: readonly FieldSpec[], next: readonly FieldSpec
  * path and the reason after it; null for an error that names no field.
  */
 export function fieldError(message: string): { path: string; reason: string } | null {
-  const m = /^Check (?:the expression at )?((?:fields|mapping|derive|key_fields|keep|input|health|mutable|calendar|currency)(?:\.[^:\s]+)*): ([\s\S]+)$/.exec(message);
+  const m = /^Check (?:the expression at )?((?:fields|mapping|derive|key_fields|deleted_when|keep|input|health|mutable|calendar|currency)(?:\.[^:\s]+)*): ([\s\S]+)$/.exec(message);
   return m ? { path: m[1]!, reason: m[2]! } : null;
 }
 
 const PATH_LABEL: Record<string, string> = {
   "input.watermark.column": "Watermark column", "input.watermark.id_columns": "Id columns", "input.lookback_seconds": "Look back", "input.lookback_ids": "Look back", "input.table": "Table", "input.query": "SELECT",
-  "input.schedule": "Schedule", "input.path": "Folder", "input.pattern": "File name pattern", currency: "Currency", key_fields: "Match key",
+  "input.schedule": "Schedule", "input.path": "Folder", "input.pattern": "File name pattern", currency: "Currency", key_fields: "Match key", deleted_when: "Deleted rows", "deleted_when.field": "Deleted rows",
   "mapping.business_date": "Business date", "mapping.amount_minor": "Amount", "mapping.currency": "Currency", "mapping.direction": "Direction",
   "mapping.event_time": "Event time", "mapping.ext_ref": "Reference", "mapping.account_ref": "Account",
 };
@@ -169,6 +169,8 @@ export function specDiff(before: SourceSpec | null, after: SourceSpec, engine: D
   for (const k of new Set([...Object.keys(ad), ...Object.keys(bd)])) push(`derive:${k}`, k, bd[k] ?? null, ad[k] ?? null);
   push("key_fields", "Match key", before ? before.key_fields.join(", ") || "none" : null, after.key_fields.join(", ") || "none");
   push("mutable", "Rows change after arrival", before ? (before.mutable ? "yes" : "no") : null, after.mutable ? "yes" : "no");
+  // only for rows that can change (a source whose rows never change has no deleted rows to say)
+  if (after.mutable || before?.mutable) push("deleted_when", "Deleted rows", before ? deletedText(before) : null, deletedText(after));
   push("calendar", "Calendar", before?.calendar ?? null, after.calendar);
   push("keep", "Rows to load", before ? keepText(before) : null, keepText(after));
   const bi = new Map((before ? inputRows(before.input, specWatermarkKind(before, engine)) : []).map((r) => [r.key, r]));
@@ -177,6 +179,9 @@ export function specDiff(before: SourceSpec | null, after: SourceSpec, engine: D
   if (!same(before?.health ?? null, after.health ?? null)) push("health", "Health", healthText(before?.health), healthText(after.health));
   return rows;
 }
+
+/** "Deleted rows" in words: the column whose value means the row was deleted at the source, or that rows never are. */
+export const deletedText = (s: SourceSpec): string => (s.mutable && s.deleted_when ? `Deleted when ${s.deleted_when.field} has a value` : "Never deleted");
 
 /** A setting of how a source is read: its key in the spec's input, its label and its value in words. */
 export type InputRow = { key: string; label: string; value: string };

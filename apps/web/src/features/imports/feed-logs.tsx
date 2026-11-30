@@ -16,7 +16,7 @@ import { useTableQuery } from "@/lib/client/use-table-query";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
 import { IMPORT_LOGS, importChecks, importHistory, type ImportLog, importLogOf, importRuns } from "@/lib/shared/queries-imports";
 import { feedUrl } from "./feed-api";
-import { checkChip, historyChip, historyRowsText, refusedText, rowsText, runChip, triggerLabel } from "./import-model";
+import { checkChip, checkRowsText, historyChip, historyRowsText, refusedText, runChip, triggerLabel } from "./import-model";
 import { MANAGE_REASON, type ReleaseTarget } from "./monitoring-model";
 
 const day = (d: string | null) => (d ? formatDate(appDayStart(d)) : "–");
@@ -78,7 +78,7 @@ const CHECK_COLUMNS: Column<ImportCheckDto>[] = [
   { key: "date", header: "MIS date", mobile: "meta", cell: (c) => day(c.date) },
   { key: "result", header: "Result", mobile: "meta", cell: (c) => <StatusChip {...checkChip(c.result)} /> },
   { key: "trigger", header: "Started by", mobile: "hidden", defaultHidden: true, cell: (c) => triggerLabel(c) },
-  { key: "rows", header: "Rows", mobile: "hidden", cell: (c) => rowsText(c.rows, c.inserted, c.replaced) },
+  { key: "rows", header: "Rows", mobile: "hidden", cell: (c) => checkRowsText(c) },
   { key: "message", header: "Message", mobile: "meta", className: "min-w-64 whitespace-normal", cell: (c) => c.message ?? NONE },
 ];
 const HISTORY_COLUMNS: Column<ImportHistoryDto>[] = [
