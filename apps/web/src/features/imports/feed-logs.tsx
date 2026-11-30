@@ -17,7 +17,7 @@ import { IMPORTS_KEY } from "@/lib/shared/queries";
 import { IMPORT_LOGS, importChecks, importHistory, type ImportLog, importLogOf, importRuns } from "@/lib/shared/queries-imports";
 import { feedUrl } from "./feed-api";
 import { checkChip, historyChip, historyRowsText, refusedText, rowsText, runChip, triggerLabel } from "./import-model";
-import type { ReleaseTarget } from "./monitoring-model";
+import { MANAGE_REASON, type ReleaseTarget } from "./monitoring-model";
 
 const day = (d: string | null) => (d ? formatDate(appDayStart(d)) : "–");
 const at = (iso: string) => formatDateTime(Date.parse(iso));
@@ -142,8 +142,10 @@ function RunsLog({ feed, picker }: { feed: LogFeed; picker: ReactNode }) {
       <DataTable label="Runs" hidden={t.hidden} columns={RUN_COLUMNS} rows={t.rows} rowKey={(r) => r.id} loading={t.loading} sort={t.sort} onSortChange={t.onSortChange} paging={t.paging}
         error={t.loadError ? { title: "Couldn't load runs", cause: errorText(t.loadError), onRetry: () => void t.query.refetch() } : null}
         empty={{ icon: LogIcon, title: "No run yet", description: "A row appears for every run of this feed, scheduled or started by someone, also when it has no date to do." }}
-        rowActions={(r) => (can("import.manage") && r.status === "running"
-          ? <ActionMenu label={`Actions for the run of ${at(r.startedAt)}`} actions={[{ id: "release", label: "Release stuck run", onSelect: () => setReleasing(r) }]} />
+        rowActions={(r) => (r.status === "running"
+          ? <ActionMenu label={`Actions for the run of ${at(r.startedAt)}`} actions={[can("import.manage")
+            ? { id: "release", label: "Release stuck run", onSelect: () => setReleasing(r) }
+            : { id: "release", label: "Release stuck run", disabled: true, hint: MANAGE_REASON.release }]} />
           : null)} />
       {releasing && <ReleaseDialog target={{ feedId: feed.id, feedName: feed.name, run: { id: releasing.id, startedAt: releasing.startedAt } }} onClose={() => setReleasing(null)} />}
     </LogPanel>

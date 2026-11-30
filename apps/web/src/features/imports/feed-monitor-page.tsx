@@ -3,16 +3,17 @@
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { BlockedButton, EmptyState, Facts, Failure, Notice, Panel, RelativeTime, StatusChip } from "@starterkit/ui/ds";
-import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatTime } from "@starterkit/ui/lib/format";
+import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatTime, plural } from "@starterkit/ui/lib/format";
 import { cn } from "@starterkit/ui/lib/cn";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
-import { CalendarIcon, ChevronLeftIcon, ChevronRightIcon, NetworkIcon, TimeIcon, UploadIcon } from "@starterkit/ui/ui/icons";
+import { CalendarIcon, CheckIcon, ChevronLeftIcon, ChevronRightIcon, InfoIcon, NetworkIcon, SpinnerIcon, TimeIcon, UploadIcon } from "@starterkit/ui/ui/icons";
 import { BRAND } from "@starterkit/shared/brand";
 import type { ImportCalendarDayDto, ImportFeedMonitorDto } from "@starterkit/shared/contracts/imports";
+import type { DateState } from "@starterkit/shared/imports";
 import { DetailNotFound } from "@/components/detail-not-found";
 import { LoadingShape } from "@/components/route-skeleton";
 import { PageHeader } from "@/components/shell/page-header";
@@ -24,12 +25,14 @@ import { PathLine } from "./attention-panel";
 import { FeedLogs } from "./feed-logs";
 import { FeedStrip, Punctuality, StripHelp } from "./feed-strip";
 import { DATE_LEGEND, dateChip, feedHref, SCHEDULER_DESCRIPTION, schedulerChip } from "./import-model";
-import { clockText, dayNote, MANAGE_REASON, monthLabel, monthNav, monthWeeks, pathParts, runNowHref } from "./monitoring-model";
+import { clockText, DATES_PARAM, datesLabel, datesOf, dayBlock, dayNote, MANAGE_REASON, monthLabel, monthNav, monthWeeks, pathParts, pickDays } from "./monitoring-model";
+import { RUN_UNDER_WAY, RunWatchers, useRunPhase } from "./run-watch";
 import { FEED_MONITOR_SHAPE } from "./shapes";
 import { NOT_SET_UP_NOTE, notSetUp, useFeedMonitor } from "./use-imports";
 
-/** Opened on a day's click only: the dialog loads then, outside the page's first load. */
+/** Opened on a press only: each dialog loads then, outside the page's first load. */
 const DateDialog = dynamic(() => import("./date-dialog").then((m) => m.DateDialog), { ssr: false });
+const RunDialog = dynamic(() => import("./run-dialog").then((m) => m.RunDialog), { ssr: false });
 
 const LINK = "font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 const WEEK = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
@@ -57,7 +60,6 @@ export function FeedMonitorPage({ id }: { id: string }) {
 }
 
 function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; busy: boolean }) {
-  const { can } = useAuth();
   const f = d.feed;
   const first = d.recons[0];
   const parts = pathParts({ category: first ? first.category?.name ?? UNCATEGORIZED_LABEL : null, recon: first?.name ?? null, moreRecons: Math.max(0, d.recons.length - 1), feed: f.name });
@@ -67,10 +69,6 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
     <div className="grid gap-section">
       <PageHeader title={f.name} status={<StatusChip {...chip} label={`Scheduler: ${chip.label.toLowerCase()}`} description={SCHEDULER_DESCRIPTION[f.scheduler.state]} />}
         description={where}
-        // Run now is the feed's Schedule tab's form, where the dates are chosen (as on the feed's own page)
-        actions={can("import.manage")
-          ? <Button asChild variant="secondary"><Link href={runNowHref(f.id)}>Run now</Link></Button>
-          : <BlockedButton variant="secondary" reason={MANAGE_REASON.run}>Run now</BlockedButton>}
         more={[{ label: "Open feed settings", href: feedHref(f.id) }]} />
       {stale ? <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing what was loaded at {formatTime(Date.parse(d.now))}. {errorText(stale)}</Notice> : null}
       <FeedCalendar d={d} busy={busy} />
@@ -112,76 +110,153 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
         </Panel>
       </div>
       <FeedLogs feed={{ id: f.id, name: f.name }} />
+      <RunWatchers />
     </div>
   );
 }
 
 /**
  * The feed's MIS dates of one month (the old date grid, for one feed): a 7-day grid from 768 px, a list of the judged
- * days on a phone, one DOM switched in CSS. Each judged day says its state, rows and arrival, and opens its dialog.
- * The month lives in the URL (`?month=`), changed in place (Back undoes it); the month on screen stays, dimmed, while
- * the next loads.
+ * days on a phone, one DOM switched in CSS. The month lives in the URL (`?month=`), changed in place (Back undoes it);
+ * the month on screen stays, dimmed, while the next loads. A manager chooses dates to run here (a press toggles a day,
+ * Shift extends from the last one pressed; the choice stays across months) and runs them in one go (RunDialog); each
+ * day's details (its batches and checks, Release of a held batch) open from its corner. Anyone else opens the details
+ * with a press.
  */
 function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
   const pathname = usePathname();
   const sp = useSearchParams();
+  const manage = useAuth().can("import.manage");
+  const phase = useRunPhase(d.feed.id);
   const [open, setOpen] = useState<string | null>(null);
+  const [running, setRunning] = useState(false);
+  // Needs attention opens the page with its dates chosen (?dates=…): read once into the choice, then off the URL
+  const [selected, setSelected] = useState<ReadonlyMap<string, DateState | null>>(() =>
+    new Map(manage ? datesOf(sp.get(DATES_PARAM)).map((date) => [date, d.days.find((x) => x.date === date)?.state ?? null] as const) : []));
+  useEffect(() => {
+    if (!sp.has(DATES_PARAM)) return;
+    const q = new URLSearchParams(sp.toString());
+    q.delete(DATES_PARAM);
+    window.history.replaceState(null, "", q.size ? `${pathname}?${q}` : pathname);
+  }, [sp, pathname]);
+  const [anchor, setAnchor] = useState<string | null>(null);
   const nav = monthNav(d.month, d.date, d.days);
   const showBusy = useDelayedFlag(busy);
+  const lockDate = d.feed.scheduler.state === "lock_left" ? d.feed.scheduler.lockDate : null;
+  const blockOf = (x: { date: string; state: DateState | null }) => dayBlock(x, d.date, lockDate);
   const go = (month: string) => {
     const q = new URLSearchParams(sp.toString());
     if (month === d.date.slice(0, 7)) q.delete("month"); else q.set("month", month);
     window.history.pushState(null, "", q.size ? `${pathname}?${q}` : pathname);
   };
+  const press = (date: string, range: boolean) => {
+    setSelected((s) => pickDays(s, d.days, date, anchor, range, (x) => !blockOf(x)));
+    setAnchor(date);
+  };
   const weeks = monthWeeks(d.days);
   const judged = d.days.some((x) => x.state !== null);
+  // a chosen date of this month reads its state as the calendar shows it now (it may have changed since it was chosen)
+  const chosen = [...selected].map(([date, state]) => ({ date, state: d.days.find((x) => x.date === date)?.state ?? state }));
+  const runReason = d.runBlocked ?? (phase ? RUN_UNDER_WAY : chosen.length === 0 ? "Choose the MIS dates to run on the calendar: press a date, Shift and press another for a range." : null);
+  // catch-up without Shift: this month's dates not loaded or failed
+  const todo = d.days.filter((x) => (x.state === "missing" || x.state === "failed" || x.state === "not_ready") && !blockOf(x));
+  const chooseTodo = () => setSelected((s) => new Map([...s, ...todo.map((x) => [x.date, x.state] as const)]));
   return (
     <Panel icon={CalendarIcon} title={monthLabel(d.month)} legend={DATE_LEGEND}
-      description="Each MIS date of the month, yesterday's outlined. Open a date for its batches and checks, and to retry, rerun or release it."
+      description={manage
+        ? "Each MIS date of the month, yesterday's outlined. Choose dates to run them now, or open a date's details for its batches and checks."
+        : "Each MIS date of the month, yesterday's outlined. Open a date for its batches and checks."}
       actions={<div className="flex items-center gap-1">
         <BlockedButton type="button" variant="ghost" size="icon-sm" aria-label="Previous month" caption={false} reason={nav.prev.reason} onClick={() => go(nav.prev.month)}><Icon icon={ChevronLeftIcon} /></BlockedButton>
         <BlockedButton type="button" variant="ghost" size="icon-sm" aria-label="Next month" caption={false} reason={nav.next.reason} onClick={() => go(nav.next.month)}><Icon icon={ChevronRightIcon} /></BlockedButton>
       </div>}>
-      <div aria-busy={showBusy || undefined} className={cn("grid gap-1 transition-opacity duration-(--dur-fast)", showBusy && "opacity-60")}>
-        <div aria-hidden="true" className="grid grid-cols-7 gap-1 max-md:hidden">
-          {WEEK.map((w) => <span key={w} className="px-2 text-caption text-fg-3">{w}</span>)}
+      <div className="grid gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <BlockedButton type="button" reason={manage ? runReason : MANAGE_REASON.run} aria-busy={phase ? true : undefined} onClick={() => setRunning(true)}>
+            {phase && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}
+            {phase === "running" ? "Running…" : phase === "queued" ? "Queued…" : chosen.length ? `Run ${datesLabel(chosen)}…` : "Run dates…"}
+          </BlockedButton>
+          {manage && <>
+            <span role="status" className="text-body-sm text-fg-3">{chosen.length ? `${plural(chosen.length, "date", "dates")} chosen${chosen.some((c) => !d.days.some((x) => x.date === c.date)) ? ", some in other months" : ""}` : ""}</span>
+            {todo.length > 0 && !d.runBlocked && <Button type="button" variant="ghost" size="sm" onClick={chooseTodo}>Choose missing and failed this month</Button>}
+            {chosen.length > 0 && <Button type="button" variant="ghost" size="sm" onClick={() => { setSelected(new Map()); setAnchor(null); }}>Clear choice</Button>}
+          </>}
         </div>
-        {!judged && <p className="text-body-sm text-fg-3 md:hidden">No MIS date of this feed falls in this month.</p>}
-        <ol aria-label={`MIS dates of ${monthLabel(d.month)}`} className="grid gap-1 md:grid-cols-7">
-          {weeks.flat().map((x, i) => (x === null
-            ? <li key={`pad-${i}`} aria-hidden="true" className="max-md:hidden" />
-            : <Day key={x.date} x={x} newest={x.date === d.date} onOpen={() => setOpen(x.date)} />))}
-        </ol>
+        <div aria-busy={showBusy || undefined} className={cn("grid gap-1 transition-opacity duration-(--dur-fast)", showBusy && "opacity-60")}>
+          <div aria-hidden="true" className="grid grid-cols-7 gap-1 max-md:hidden">
+            {WEEK.map((w) => <span key={w} className="px-2 text-caption text-fg-3">{w}</span>)}
+          </div>
+          {!judged && <p className="text-body-sm text-fg-3 md:hidden">No MIS date of this feed falls in this month.</p>}
+          <ol aria-label={`MIS dates of ${monthLabel(d.month)}`} className="grid gap-1 md:grid-cols-7">
+            {weeks.flat().map((x, i) => (x === null
+              ? <li key={`pad-${i}`} aria-hidden="true" className="max-md:hidden" />
+              : <Day key={x.date} x={x} newest={x.date === d.date} block={blockOf(x)} manage={manage} chosen={selected.has(x.date)}
+                  onPress={(range) => press(x.date, range)} onOpen={() => setOpen(x.date)} />))}
+          </ol>
+        </div>
       </div>
       {open && <DateDialog feedId={d.feed.id} feedName={d.feed.name} date={open} onClose={() => setOpen(null)} />}
+      {running && <RunDialog feedId={d.feed.id} feedName={d.feed.name} dates={chosen} onClose={() => setRunning(false)}
+        onStarted={() => { setSelected(new Map()); setAnchor(null); }} />}
     </Panel>
   );
 }
 
-function Day({ x, newest, onOpen }: { x: ImportCalendarDayDto; newest: boolean; onOpen: () => void }) {
+const CELL = "grid h-full w-full min-w-0 content-start justify-items-start gap-1 rounded-md border px-2 py-1.5 text-left md:min-h-24 max-md:grid-cols-[4.5rem_auto_minmax(0,1fr)] max-md:items-center max-md:gap-x-3";
+const FOCUS = "focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
+
+/**
+ * One day. A manager's press chooses it (`aria-pressed`, the selected tint and a check), Shift extends the choice;
+ * its details open from the corner button. A day that can't be chosen says why (its title and its text for assistive
+ * tech). Anyone else opens the details with a press.
+ */
+function Day({ x, newest, block, manage, chosen, onPress, onOpen }: {
+  x: ImportCalendarDayDto; newest: boolean; block: string | null; manage: boolean; chosen: boolean; onPress: (range: boolean) => void; onOpen: () => void;
+}) {
   const num = Number(x.date.slice(8));
   if (!x.state) {
     // before the feed's first MIS date, or not due yet: a quiet cell on the grid, left out of the phone's list
-    return <li className="min-h-24 rounded-md px-2 py-1.5 text-caption tabular text-fg-3 max-md:hidden"><span className="sr-only">{day(x.date)}: no MIS date to judge</span><span aria-hidden="true">{num}</span></li>;
+    return (
+      <li title={block ?? undefined} className="min-h-24 rounded-md px-2 py-1.5 text-caption tabular text-fg-3 max-md:hidden">
+        <span className="sr-only">{day(x.date)}: {block}</span><span aria-hidden="true">{num}</span>
+      </li>
+    );
   }
   const chip = dateChip(x.state);
   const note = dayNote(x);
   const why = x.message && SAYS_WHY.has(x.state) ? x.message : null;
+  const summary = `${day(x.date)}: ${chip.label}${note ? `, ${note}` : ""}${why ? `. ${why}` : ""}`;
+  const body = <>
+    <span className="flex items-center gap-1 text-caption tabular text-fg-2">
+      {chosen && <Icon icon={CheckIcon} className="size-3.5 text-primary" />}
+      <span className="md:hidden">{day(x.date)}</span><span className="max-md:hidden">{num}</span>
+    </span>
+    <StatusChip {...chip} interactive={false} />
+    {(note || why || block) && (
+      <span className="grid min-w-0 gap-0.5 text-caption text-fg-3">
+        {note && <span>{note}</span>}
+        {why && <span className="line-clamp-2 wrap-anywhere">{why}</span>}
+        {manage && block && <span className="text-degraded-ink">Held: release it first</span>}
+      </span>
+    )}
+  </>;
+  const tone = cn(chosen ? "border-primary bg-row-selected" : newest ? "border-primary bg-card" : "border-line bg-card");
+  if (!manage) {
+    return (
+      <li className="min-w-0">
+        <button type="button" onClick={onOpen} aria-label={`${summary}. Open the date.`} className={cn(CELL, tone, FOCUS, "cursor-pointer hover:bg-tray")}>{body}</button>
+      </li>
+    );
+  }
   return (
-    <li className="min-w-0">
-      <button type="button" onClick={onOpen} aria-label={`${day(x.date)}: ${chip.label}${note ? `, ${note}` : ""}${why ? `. ${why}` : ""}. Open the date.`}
-        className={cn("grid h-full w-full min-w-0 cursor-pointer content-start justify-items-start gap-1 rounded-md border bg-card px-2 py-1.5 text-left hover:bg-tray focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary md:min-h-24",
-          "max-md:grid-cols-[4.5rem_auto_minmax(0,1fr)] max-md:items-center max-md:gap-x-3",
-          newest ? "border-primary" : "border-line")}>
-        <span className="text-caption tabular text-fg-2"><span className="md:hidden">{day(x.date)}</span><span className="max-md:hidden">{num}</span></span>
-        <StatusChip {...chip} interactive={false} />
-        {(note || why) && (
-          <span className="grid min-w-0 gap-0.5 text-caption text-fg-3">
-            {note && <span>{note}</span>}
-            {why && <span className="line-clamp-2 wrap-anywhere">{why}</span>}
-          </span>
-        )}
-      </button>
+    <li className="relative min-w-0">
+      <button type="button" aria-pressed={chosen} aria-disabled={block ? true : undefined} title={block ?? undefined}
+        aria-label={`${summary}.${block ? ` ${block}` : chosen ? " Chosen to run." : " Choose to run."}`}
+        onClick={(e) => { if (!block) onPress(e.shiftKey); }}
+        className={cn(CELL, tone, FOCUS, "pr-9 pointer-coarse:pr-12", block ? "cursor-not-allowed" : "cursor-pointer hover:bg-tray", chosen && "hover:bg-row-selected")}>{body}</button>
+      {/* its own 44 px target on a touch screen, beside the day's (not over it) */}
+      <Button type="button" variant="ghost" size="icon-sm" aria-label={`Details of ${day(x.date)}`} onClick={onOpen}
+        className="absolute top-1 right-1 text-fg-3 hover:text-fg pointer-coarse:size-11"><Icon icon={InfoIcon} /></Button>
     </li>
   );
 }

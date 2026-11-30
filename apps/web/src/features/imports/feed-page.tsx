@@ -8,7 +8,8 @@ import { Facts, Failure, Notice, Panel, SetupChecklist, StatusChip } from "@star
 import { RouteTabs } from "@starterkit/ui/ds/navigation";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
-import { UploadIcon } from "@starterkit/ui/ui/icons";
+import { ArrowRightIcon, UploadIcon } from "@starterkit/ui/ui/icons";
+import { Icon } from "@starterkit/ui/ui/icon";
 import { Button } from "@starterkit/ui/ui/button";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BRAND } from "@starterkit/shared/brand";
@@ -92,12 +93,14 @@ export function FeedPage({ id }: { id: string }) {
       <PageHeader title={feed.name} status={<StatusChip {...switchChip} label={`Scheduler ${switchChip.label.toLowerCase()}`} />}
         description={`History source ${feed.spec.historySource}${feed.spec.table ? ` · loads ${feed.spec.table.name}` : ""}`}
         trail={[{ label: "Feeds", href: "/imports/feeds" }]}
-        // Run now is the page's action, as a source's Pull now; it opens the Schedule tab's form, where the dates are chosen
-        actions={manage ? <Button asChild variant="secondary"><Link href={`${tabHref("schedule")}#run-now`} replace>Run now</Link></Button> : undefined}
-        more={[{ label: "Open in Monitoring", href: monitorFeedHref(feed.id) }, ...(manage ? [{
+        // the page's action: run dates on the feed's calendar in Monitoring (DEC-067), as a source's Pull now
+        actions={manage
+          ? <Button asChild variant="secondary"><Link href={monitorFeedHref(feed.id)}>Run dates</Link></Button>
+          : <Button asChild variant="link"><Link href={monitorFeedHref(feed.id)}>Open in Monitoring<Icon icon={ArrowRightIcon} /></Link></Button>}
+        more={manage ? [{
           label: "Delete feed", destructive: true as const, reason: feed.schedulerOn ? "Turn the scheduler off first." : null,
           confirm: { title: `Delete ${feed.name}`, description: "Monitoring stops watching it.", impact: ["Its settings and its run and check logs are removed.", "Its staging table and history stay as they are.", "This can't be undone."], onConfirm: remove },
-        }] : [])]} />
+        }] : undefined} />
       {/* one page-level notice at a time (ui-standard §1): this feed's refresh failing comes before the section's issues */}
       {q.error ? <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing the last loaded settings.</Notice> : <IssuesNotice />}
       <RouteTabs aria-label="Feed sections">

@@ -30,7 +30,7 @@ export async function xactLock(tx: Tx, name: LockName): Promise<void> {
  * Two-key advisory locks (`pg_advisory_xact_lock(int, int)`): first key = the kind of object, second = a hash of its
  * id. PostgreSQL keeps the two-key space apart from the one-bigint space of LOCKS, so neither can collide with the other.
  */
-const LOCK_KINDS = { config: 1, source: 2, sourceFields: 3, connectorToken: 4, postingGroups: 5 } as const;
+const LOCK_KINDS = { config: 1, source: 2, sourceFields: 3, connectorToken: 4, postingGroups: 5, importFeed: 6 } as const;
 
 /**
  * Takes the lock of recon config `configId` until `tx` ends (spec §9 run tick, step 1): one config never runs twice at
@@ -44,6 +44,14 @@ export async function configLock(tx: Tx, configId: string): Promise<void> {
 export async function tryConfigLock(tx: Tx, configId: string): Promise<boolean> {
   const [r] = (await tx.execute(sql`select pg_try_advisory_xact_lock(${LOCK_KINDS.config}::int, hashtext(${configId})) as ok`)) as unknown as { ok: boolean }[];
   return r!.ok;
+}
+
+/**
+ * Takes the lock of import feed `feedId` until `tx` ends: a run of the feed checks that no other run of it is live and
+ * writes its own running row under it, so two runs of one feed (a scheduled and a manual one) never work at once.
+ */
+export async function importFeedLock(tx: Tx, feedId: string): Promise<void> {
+  await tx.execute(sql`select pg_advisory_xact_lock(${LOCK_KINDS.importFeed}::int, hashtext(${feedId}))`);
 }
 
 /**

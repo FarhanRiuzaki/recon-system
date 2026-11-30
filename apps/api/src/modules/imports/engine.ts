@@ -7,10 +7,11 @@
 // A run (one job) is one import_runs row with a heartbeat, so Monitoring tells a stuck run from an idle one.
 import { and, eq, sql, TransactionRollbackError } from "drizzle-orm";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { CONNECTION_FAILED } from "@starterkit/shared/imports";
+import { CONNECTION_FAILED, HEARTBEAT_STALE_SECONDS } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import type { Tx } from "../../kernel/db";
 import { isConnectFailure, isHbaRefusal, refusalTally, sameTarget, sqlstateOf } from "../../kernel/db-retry";
+import { importFeedLock } from "../../kernel/locks";
 import { log } from "../../kernel/log";
 import { ConnectorError } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
@@ -19,7 +20,7 @@ import { compileAll, type CompiledMapping, mapRow } from "./mapping";
 import { codesInTwoCards, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import {
-  claim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
+  claim, type Counts, decide, replaceIdsAfterClaim, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
 } from "./staging/history";
 import { countRows, deleteRows, existingKeys, insertRows, keyOf } from "./staging/load";
 import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
@@ -109,7 +110,9 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   } catch (e) {
     return refused(e);
   }
-  if (o.force && d.action === SKIP_IMPORTED) d = { ...d, action: REVISION, historyId: null };
+  // forced (a run of chosen dates): an imported date is read again; so is a failed one, which a real run released
+  // before it queued (a dry run releases nothing, and a FAILED batch with this content would stop it here)
+  if (o.force && (d.action === SKIP_IMPORTED || d.action === SKIP_FAILED)) d = { ...d, action: REVISION, historyId: null };
   if (d.action === IN_PROGRESS) {
     await check(on, feed, date, o, "skipped", { rows: total, historyId: d.historyId, message: "Another run is loading this date." });
     return "SKIPPED";
@@ -135,7 +138,9 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
     }
   }
   try {
-    const counts = await load(st, spec, name, read.cards, historyId, d.replaceIds, !!o.dryRun);
+    // holding the batch now: its versions as they stand, in case another run finished one since decide()
+    const replaceIds = historyId ? await replaceIdsAfterClaim(st, spec.historySource, name, historyId) : d.replaceIds;
+    const counts = await load(st, spec, name, read.cards, historyId, replaceIds, !!o.dryRun);
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
       rows: counts.totalRows, inserted: counts.insertedRows, replaced: counts.replacedRows, historyId,
       message: `${counts.duplicateInFile} duplicate in the batch, ${counts.alreadyInDb} already in the table${d.rerunIds.length ? "; rerun as asked" : ""}.`,
@@ -268,20 +273,52 @@ export function slotOf(crons: readonly string[], now = Date.now()): Date | null 
   return last.length ? new Date(Math.max(...last)) : null;
 }
 
+/** How a job waits for the run of its feed under way (tests shorten it). */
+export type RunJobOpts = { jobId?: string | null; waitPollMs?: number; waitMaxMs?: number };
+const WAIT_POLL_MS = 5_000;
+
 /**
  * One job: a run row (heartbeat every 30 s), then the pending dates (scheduled) or the dates asked (manual). Runs of a
- * feed never overlap (stately queue keyed by the feed), so a `running` row left by a worker that died is closed as
- * crashed first. A scheduled job of a feed whose scheduler went off meanwhile does nothing.
+ * feed never work at once: under the feed's lock, a job starts only when no run of the feed is live (a running row
+ * whose heartbeat is fresh), closing first a running row whose heartbeat went stale (a worker that died) as crashed.
+ * While one is live, a scheduled job records itself as skipped (the next run takes its dates) and a manual one waits
+ * for it, up to the feed's longest run plus 5 minutes, then records that it gave up. `jobId` = the pg-boss job, kept
+ * on the run row so the screen that asked for it follows exactly this run. A scheduled job of a feed whose scheduler
+ * went off meanwhile does nothing.
  */
-export async function runJob(on: Tx, job: RunJob, now = Date.now()): Promise<{ status: "done" | "failed"; message: string } | null> {
+export async function runJob(on: Tx, job: RunJob, now = Date.now(), opts: RunJobOpts = {}): Promise<{ status: "done" | "failed"; message: string } | null> {
   const [feed] = await on.select().from(importFeeds).where(eq(importFeeds.id, job.feedId));
   const scheduled = !!(job.scheduled || job.time);
   if (!feed || (scheduled && !feed.schedulerOn)) return null;
-  await on.update(importRuns).set({ status: "crashed", finishedAt: sql`now()`, message: "The worker stopped during this run." })
-    .where(and(eq(importRuns.feedId, feed.id), eq(importRuns.status, "running")));
+  const spec = feed.spec as ImportFeedSpec;
   const runId = Bun.randomUUIDv7();
   const trigger = scheduled ? "schedule" : "manual";
-  await on.insert(importRuns).values({ id: runId, feedId: feed.id, trigger, scheduledFor: scheduled ? slotOf((feed.spec as ImportFeedSpec).schedule?.crons ?? [], now) : null, userId: job.userId ?? null });
+  const row = { id: runId, feedId: feed.id, trigger, scheduledFor: scheduled ? slotOf(spec.schedule?.crons ?? [], now) : null, userId: job.userId ?? null, jobId: opts.jobId ?? null };
+  const start = () => on.transaction(async (tx) => {
+    await importFeedLock(tx, feed.id);
+    const [live] = await tx.select({ id: importRuns.id }).from(importRuns)
+      .where(and(eq(importRuns.feedId, feed.id), eq(importRuns.status, "running"), sql`${importRuns.heartbeatAt} > now() - make_interval(secs => ${HEARTBEAT_STALE_SECONDS})`)).limit(1);
+    if (live) return false;
+    await tx.update(importRuns).set({ status: "crashed", finishedAt: sql`now()`, message: "The worker stopped during this run." })
+      .where(and(eq(importRuns.feedId, feed.id), eq(importRuns.status, "running")));
+    await tx.insert(importRuns).values(row);
+    return true;
+  });
+  let started = await start();
+  if (!started && !scheduled) {
+    const until = Date.now() + (opts.waitMaxMs ?? ((spec.schedule?.maxMinutes ?? 30) + 5) * 60_000);
+    while (!started && Date.now() < until) {
+      await Bun.sleep(opts.waitPollMs ?? WAIT_POLL_MS);
+      started = await start();
+    }
+  }
+  if (!started) {
+    const status = scheduled ? "done" : "failed";
+    const message = scheduled ? "Skipped: a run of this feed was under way. The next run takes its dates."
+      : "A run of this feed was still under way, so this one didn't start. Run the dates again once it ends.";
+    await on.insert(importRuns).values({ ...row, status, finishedAt: sql`now()`, heartbeatAt: sql`now()`, message });
+    return { status, message };
+  }
   const beat = setInterval(() => { void on.update(importRuns).set({ heartbeatAt: sql`now()` }).where(eq(importRuns.id, runId)).catch(() => {}); }, HEARTBEAT_MS);
   // every connection attempt refused while this run works (also ones a retry got past), by database (spec 2026-11-30
   // §6.9): staging's by its URL's host and database, every other one is the DWH's (the run touches no third database)

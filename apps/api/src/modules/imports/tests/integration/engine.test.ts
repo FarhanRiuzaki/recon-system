@@ -1,10 +1,10 @@
 // The engine end to end: the HISTORY_TLHIST stand-in → map, validate, dedupe → stg_kai_host and import_file_history in
 // the test staging database, with import-host's semantics (Review Focus 2 and 3 of the plan).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type { ImportFeedSpec, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
 import { asc, eq } from "drizzle-orm";
-import { resetData } from "../../../../../test/helpers/app";
+import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY, TLHIST_COLUMNS } from "../../../../../test/helpers/dwh";
 import { historyRow, resetStaging, STAGING_SCHEMA, stagingSql } from "../../../../../test/helpers/staging";
 import type { SQL } from "bun";
@@ -14,10 +14,11 @@ import { refusalStats, resetRefusalStats, retryDefaults } from "../../../../kern
 import { log } from "../../../../kernel/log";
 import { connectorFor } from "../../../ingest";
 import { importsHooks } from "../../connections";
-import { type FeedRow, processDate, runJob, slotOf } from "../../engine";
+import { type FeedRow, processDate, type RunJob, runJob, slotOf } from "../../engine";
+import { boss, QUEUES } from "../../../../kernel/jobs";
 import { batchHash, contentHash } from "../../hash";
 import { importChecks, importConnections, importFeeds, importRuns } from "../../schema";
-import { batchRows, setRerun } from "../../staging/history";
+import { batchRows, claim, decide, replaceIdsAfterClaim, setRerun } from "../../staging/history";
 import { closeStaging, staging, STAGING_REFUSED, stagingHooks } from "../../staging/pool";
 import { createTable } from "../../staging/table";
 import { readDate } from "../../source";
@@ -296,7 +297,8 @@ describe("runJob", () => {
   const runs = () => db.select().from(importRuns).orderBy(asc(importRuns.startedAt), asc(importRuns.id));
 
   it("a scheduled run takes every pending date, writes one run row with its run time, and closes a run a dead worker left", async () => {
-    await db.insert(importRuns).values({ id: Bun.randomUUIDv7(), feedId: feed.id, trigger: "schedule", status: "running", startedAt: new Date(NOW - 3_600_000) });
+    // its heartbeat is stale: the worker that ran it died
+    await db.insert(importRuns).values({ id: Bun.randomUUIDv7(), feedId: feed.id, trigger: "schedule", status: "running", startedAt: new Date(NOW - 3_600_000), heartbeatAt: new Date(Date.now() - 10 * 60_000) });
     await historyRow({ source: "KAI_TLHIST", date: "2026-11-02", status: "IMPORTED" });
     await dwh.insert([kaiRow(J)]); // 3 Nov loaded; 4 Nov not yet
     expect(await runJob(db, { feedId: feed.id, time: "06:30" }, NOW)).toEqual({ status: "done", message: "2 dates: 1 imported, 1 not ready." });
@@ -327,5 +329,129 @@ describe("runJob", () => {
     expect(slotOf(["30 8 * * *"], NOW)!.toISOString()).toBe("2026-11-04T01:30:00.000Z");
     expect(slotOf(["30 8 * * *", "0 6 * * *"], NOW)!.toISOString()).toBe("2026-11-04T23:00:00.000Z");
     expect(slotOf([], NOW)).toBeNull();
+  });
+});
+
+describe("one run of chosen dates (POST …/run, DEC-067): whatever each date's state", () => {
+  const [A, C] = ["2026-11-02", "2026-11-04"];
+  const rows = async (date: string) => (await batchRows(staging(), "KAI_TLHIST", `HISTORY_TLHIST:${date}`)).map((r) => r.status);
+  /** The run asked through the API, then its job run by the worker's code. */
+  async function runAsked(dates: string[], dryRun = false) {
+    const b = await boss();
+    await b.deleteAllJobs?.(QUEUES.importsRun).catch(() => {});
+    const r = await call("POST", `/v1/imports/feeds/${feed.id}/run`, { token: await signIn("superadmin"), body: { dates, dryRun } });
+    expect(r.status).toBe(202);
+    const s = (await r.json()) as ImportRunStartedDto;
+    const job = await b.getJobById(QUEUES.importsRun, s.jobId);
+    await b.deleteAllJobs?.(QUEUES.importsRun).catch(() => {});
+    return { started: s, result: await runJob(db, job!.data as RunJob) };
+  }
+  beforeEach(async () => {
+    // C imported before; D's load failed; the DWH has A, D and a changed C now
+    // (each row its own reference, so none is already in the table under another date's batch)
+    await dwh.insert([kaiRow(J + 1, { TLBF16: 13 })]);
+    expect(await processDate(db, feed, C, manual)).toBe("SUCCESS");
+    await historyRow({ source: "KAI_TLHIST", date: D, status: "FAILED", error: "boom" });
+    await dwh.insert([kaiRow(J - 1, { TLBF16: 11 }), kaiRow(J, { TLBF16: 12 }), kaiRow(J + 1, { TLBF16: 7 })]);
+  });
+
+  it("a missing date is loaded, a failed one released and loaded, an imported one read again and its rows replaced: one run", async () => {
+    const { started, result } = await runAsked([C, A, D]);
+    expect(started.plan).toEqual([{ date: A, plan: "load" }, { date: D, plan: "retry" }, { date: C, plan: "reread" }]);
+    expect(result).toEqual({ status: "done", message: "3 dates: 3 imported." });
+    expect([await rows(A), await rows(D), await rows(C)]).toEqual([["IMPORTED"], ["SUPERSEDED", "IMPORTED"], ["SUPERSEDED", "IMPORTED"]]);
+    expect((await checks()).at(-1)).toMatchObject({ result: "imported", inserted: 2, replaced: 1 });
+    expect((await stg()).map((r) => r.ref_number)).toContain("000000000007");
+  });
+
+  it("a dry run reads and checks each date and writes nothing: no release, no batch, no row", async () => {
+    const before = await stg();
+    const { started, result } = await runAsked([A, D, C], true);
+    expect(started).toMatchObject({ dryRun: true, plan: [{ date: A, plan: "load" }, { date: D, plan: "retry" }, { date: C, plan: "reread" }] });
+    expect(result).toEqual({ status: "done", message: "3 dates: 3 dry run." });
+    expect([await rows(A), await rows(D), await rows(C)]).toEqual([[], ["FAILED"], ["IMPORTED"]]);
+    expect(await stg()).toEqual(before);
+  });
+});
+
+describe("a forced run over history as it stands at run time (DEC-067)", () => {
+  const verified = (): FeedRow => ({ ...feed, spec: { ...spec, codeRules: { ...spec.codeRules!, rules: spec.codeRules!.rules.map((r) => ({ ...r, verified: true })) } } });
+
+  it("a FAILED batch of exactly the content the DWH has now: a plain run stops at it, a forced dry run checks it and writes nothing, a forced run loads it", async () => {
+    // fails on the unverified code, leaving a FAILED batch with the real content hash
+    await dwh.insert([kaiRow(J, { TLBTCD: 4625, TLBF16: 21 })]);
+    expect(await processDate(db, feed, D, manual)).toBe("FAILED");
+    expect(await statuses()).toEqual(["FAILED"]);
+    const ok = verified();
+    expect(await processDate(db, ok, D, manual)).toBe("FAILED"); // the same content already failed
+    expect(await processDate(db, ok, D, { ...manual, force: true, dryRun: true })).toBe("DRY_RUN");
+    expect([await statuses(), await stg()]).toEqual([["FAILED"], []]);
+    expect(await processDate(db, ok, D, { ...manual, force: true })).toBe("SUCCESS");
+    expect(await statuses()).toEqual(["SUPERSEDED", "IMPORTED"]);
+    expect((await stg()).map((r) => r.ref_number)).toEqual(["000000000021"]);
+  });
+
+  it("a date planned to load that fails before the job runs is still loaded by the job (forced), and the failure superseded", async () => {
+    const sa = await signIn("superadmin");
+    const b = await boss();
+    await b.deleteAllJobs?.(QUEUES.importsRun).catch(() => {});
+    const s = (await (await call("POST", `/v1/imports/feeds/${feed.id}/run`, { token: sa, body: { dates: [D] } })).json()) as ImportRunStartedDto;
+    expect(s.plan).toEqual([{ date: D, plan: "load" }]);
+    await dwh.insert([kaiRow(J, { TLBTCD: 4625, TLBF16: 22 })]);
+    expect(await processDate(db, feed, D, manual)).toBe("FAILED"); // meanwhile, a scheduled run met the unverified code
+    await db.update(importFeeds).set({ spec: verified().spec }).where(eq(importFeeds.id, feed.id));
+    const job = await b.getJobById(QUEUES.importsRun, s.jobId);
+    await b.deleteAllJobs?.(QUEUES.importsRun).catch(() => {});
+    expect(await runJob(db, job!.data as RunJob, Date.now(), { jobId: s.jobId })).toEqual({ status: "done", message: "1 date: 1 imported." });
+    expect(await statuses()).toEqual(["SUPERSEDED", "IMPORTED"]);
+    const [run] = await db.select().from(importRuns);
+    expect([run!.jobId, run!.trigger]).toEqual([s.jobId, "manual"]);
+  });
+
+  it("a held date whose lock went stale (a run that stopped) is taken over and loaded", async () => {
+    const old = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    await historyRow({ source: "KAI_TLHIST", date: D, status: "PROCESSING", createdAt: old, updatedAt: old });
+    await dwh.insert([kaiRow(J, { TLBF16: 23 })]);
+    expect(await processDate(db, feed, D, { ...manual, force: true })).toBe("SUCCESS");
+    expect(await statuses()).toEqual(["SUPERSEDED", "IMPORTED"]);
+  });
+
+  it("the versions a load replaces are read again once the batch is claimed (another run may have finished one since decide)", async () => {
+    const st = staging();
+    const d = await decide(st, "KAI_TLHIST", FILE, "f".repeat(64), true);
+    expect(d.replaceIds).toEqual([]);
+    const late = await historyRow({ source: "KAI_TLHIST", date: D, status: "IMPORTED" });
+    const mine = (await claim(st, { source: "KAI_TLHIST", fileName: FILE, fileDate: D, fileSize: 1, fileHash: "f".repeat(64), previousId: null }))!;
+    expect(await replaceIdsAfterClaim(st, "KAI_TLHIST", FILE, mine)).toEqual([late]);
+  });
+});
+
+describe("runs of one feed never work at once", () => {
+  const live = () => ({ id: Bun.randomUUIDv7(), feedId: feed.id, trigger: "schedule", status: "running", heartbeatAt: new Date() });
+  const rows = () => db.select().from(importRuns).orderBy(asc(importRuns.startedAt), asc(importRuns.id));
+
+  it("a scheduled job meeting a live run of the feed records itself skipped and leaves that run alone", async () => {
+    const other = live();
+    await db.insert(importRuns).values(other);
+    expect(await runJob(db, { feedId: feed.id, scheduled: true })).toEqual({ status: "done", message: "Skipped: a run of this feed was under way. The next run takes its dates." });
+    const all = await rows();
+    expect(all.find((r) => r.id === other.id)!.status).toBe("running");
+    expect(all.map((r) => r.status).sort()).toEqual(["done", "running"]);
+  });
+
+  it("a manual job waits for the live run to end, then runs; one that waits too long records why and runs nothing", async () => {
+    const other = live();
+    await db.insert(importRuns).values(other);
+    await dwh.insert([kaiRow(J, { TLBF16: 24 })]);
+    const run = runJob(db, { feedId: feed.id, dates: [D] }, Date.now(), { jobId: "j1", waitPollMs: 20, waitMaxMs: 5_000 });
+    await Bun.sleep(80);
+    expect((await rows()).map((r) => r.id)).toEqual([other.id]); // still waiting: no row of its own yet
+    await db.update(importRuns).set({ status: "done", finishedAt: new Date() }).where(eq(importRuns.id, other.id));
+    expect(await run).toEqual({ status: "done", message: "1 date: 1 imported." });
+    expect((await rows()).map((r) => [r.status, r.jobId])).toEqual([["done", null], ["done", "j1"]]);
+
+    await db.insert(importRuns).values(live());
+    expect(await runJob(db, { feedId: feed.id, dates: [D] }, Date.now(), { waitPollMs: 10, waitMaxMs: 50 }))
+      .toEqual({ status: "failed", message: "A run of this feed was still under way, so this one didn't start. Run the dates again once it ends." });
   });
 });

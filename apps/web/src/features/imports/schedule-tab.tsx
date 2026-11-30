@@ -1,9 +1,9 @@
 "use client";
 
 import { useQueryClient } from "@tanstack/react-query";
-import { useSearchParams } from "next/navigation";
+import Link from "next/link";
 import { type FormEvent, useState } from "react";
-import { BlockedButton, Facts, Field, FormFooter, FormSection, InputAffix, Panel, SettingsRow, StatusChip, SwitchRow } from "@starterkit/ui/ds";
+import { BlockedButton, Facts, Field, FormFooter, FormSection, InputAffix, Panel, SettingsRow, StatusChip } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL, formatDateTime } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -11,18 +11,18 @@ import { AddIcon, RemoveIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
 import { toast } from "@starterkit/ui/ui/toast";
-import type { ImportFeedDto, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
+import type { ImportFeedDto } from "@starterkit/shared/contracts/imports";
 import { type Cron, describeCron, describeCrons, nextRuns, parseCron } from "@starterkit/shared/cron";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
-import { feedUrl, misDate, saveSpec } from "./feed-api";
+import { feedUrl, saveSpec } from "./feed-api";
 import { schedulerSwitch, schedulerSwitchChip } from "./import-model";
+import { monitorFeedHref } from "./monitoring-model";
 import { LeaveGuard } from "./leave-guard";
 
 const MAX_CRONS = 5;
-const RUN_DAYS_MAX = 62;
 const DEFAULT_CRON = "30 6,8 * * *";
 
 /** Common schedules: choosing one fills the first cron; its meaning shows under it. */
@@ -34,7 +34,6 @@ const COMMON = [
 ] as const;
 
 const lower = (s: string) => s.charAt(0).toLowerCase() + s.slice(1);
-const daysBetween = (from: string, to: string) => Math.round((Date.parse(to) - Date.parse(from)) / 86_400_000) + 1;
 
 /** The crons together, as the scheduler runs them: the next `count` runs, each once. */
 function nextOf(crons: readonly string[], count: number): number[] {
@@ -51,7 +50,7 @@ function cronsProblem(crons: readonly string[]): string | null {
 
 /**
  * The Schedule tab (owner 27 Nov: a cron, with what it means): when the feed runs and when a run counts as stuck, as a
- * form like the other settings; the scheduler switch; Run now, a one-off run of chosen MIS dates, each option explained.
+ * form like the other settings; the scheduler switch; and where its dates run now (its calendar in Monitoring).
  */
 export function ScheduleTab({ feed }: { feed: ImportFeedDto }) {
   const manage = useAuth().can("import.manage");
@@ -60,7 +59,7 @@ export function ScheduleTab({ feed }: { feed: ImportFeedDto }) {
     <div className="grid gap-section">
       <ScheduleForm feed={feed} manage={manage} />
       <SchedulerSwitch feed={feed} manage={manage} savedCrons={savedCrons} />
-      {manage && <RunNow feed={feed} />}
+      <RunPointer feed={feed} />
     </div>
   );
 }
@@ -205,7 +204,7 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
   return (
     <>
       <SettingsRow title="Scheduler"
-        description={feed.schedulerOn ? `On: it runs ${when} (${APP_TIME_ZONE_LABEL}).` : "Off: nothing runs on its own. Its dates are still watched in Monitoring, and Run now still works."}>
+        description={feed.schedulerOn ? `On: it runs ${when} (${APP_TIME_ZONE_LABEL}).` : "Off: nothing runs on its own. Its dates are still watched in Monitoring, and can still be run from there."}>
         <div className="flex shrink-0 items-center gap-3">
           <StatusChip {...schedulerSwitchChip(schedulerSwitch(feed.schedulerOn))} />
           {manage && (
@@ -219,7 +218,7 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setConfirm(false); }} auditFields={false} reasons={[]} destructive={feed.schedulerOn}
           title={feed.schedulerOn ? `Turn off the scheduler of ${feed.name}` : `Turn on the scheduler of ${feed.name}`}
           description={feed.schedulerOn ? "Nothing of this feed runs on its own until it is turned on again." : `It runs ${when} (${APP_TIME_ZONE_LABEL}) and loads every pending MIS date into ${feed.spec.table?.name}.`}
-          impact={feed.schedulerOn ? ["Its dates are still watched in Monitoring.", "Run now still works."]
+          impact={feed.schedulerOn ? ["Its dates are still watched in Monitoring.", "Its dates can still be run from Monitoring."]
             : ["If the earlier import job still loads this feed, turn its schedule off: both share the history, so nothing loads twice, but one is enough."]}
           actionLabel={feed.schedulerOn ? "Turn scheduler off" : "Turn scheduler on"} onConfirm={toggle} />
       )}
@@ -227,78 +226,14 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
   );
 }
 
-/** A MIS date of the URL ("YYYY-MM-DD", as Monitoring's Run now links fill them), else null. */
-const urlDate = (v: string | null) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : null);
-
-function RunNow({ feed }: { feed: ImportFeedDto }) {
-  const qc = useQueryClient();
-  // Monitoring's Run now for missing dates opens this form with them (?from=…&to=…); else yesterday
-  const sp = useSearchParams();
-  const [from, setFrom] = useState(() => urlDate(sp.get("from")) ?? misDate());
-  const [to, setTo] = useState(() => urlDate(sp.get("to")) ?? misDate());
-  const [dryRun, setDryRun] = useState(true);
-  const [force, setForce] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [confirm, setConfirm] = useState(false);
-  const setup = feed.missing.filter((m) => !/^Set when it runs/.test(m));
-  const days = from && to ? daysBetween(from, to) : 0;
-  const range = from === to ? from : `${from} to ${to}`;
-  const blocked = setup.length ? `Finish setup first: ${setup.join(" ")}`
-    : !from || !to ? "Choose both MIS dates."
-    : from > to ? "The first MIS date is after the last."
-    : days > RUN_DAYS_MAX ? `At most ${RUN_DAYS_MAX} MIS dates at once; this range has ${days}.` : null;
-
-  async function start() {
-    setBusy(true);
-    setError(null);
-    try {
-      const r = await api<ImportRunStartedDto>(feedUrl(feed.id, "run"), { method: "POST", body: JSON.stringify({ from, to, dryRun, force }) });
-      toast(`Queued a ${dryRun ? "dry run" : "run"} of ${r.dates.length === 1 ? r.dates[0] : `${r.dates.length} MIS dates`}. Its result shows in Monitoring, on this feed's page under Runs.`);
-      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
-    } catch (x) {
-      setError(errorText(x));
-      throw x;
-    } finally {
-      setBusy(false);
-    }
-  }
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
-    if (blocked) return;
-    // a real run that replaces imported rows is asked first; the others start at once
-    if (force && !dryRun) setConfirm(true);
-    else void start().catch(() => {});
-  };
-
+/** Where a feed's dates run now (DEC-067): its page under Monitoring, where the dates are chosen on its calendar. */
+function RunPointer({ feed }: { feed: ImportFeedDto }) {
   return (
-    <div id="run-now" className="scroll-mt-20"><Panel title="Run now" bodyClassName="md:p-6"
-      description="One run, now, of the MIS dates you choose, whether the scheduler is on or off: to load a date by hand, catch up a range, or check the feed before turning the scheduler on. It runs in the background.">
-      <form noValidate onSubmit={submit} aria-label="Run now" className="grid gap-5">
-        <fieldset disabled={busy} className="contents">
-          <div className="grid gap-4 md:grid-cols-2">
-            <Field id="run-from" label="From MIS date" required><Input id="run-from" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} /></Field>
-            <Field id="run-to" label="To MIS date" required note={`At most ${RUN_DAYS_MAX} MIS dates.`}><Input id="run-to" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} /></Field>
-          </div>
-          <div className="grid gap-3">
-            <SwitchRow label="Dry run" checked={dryRun} onChange={setDryRun}
-              description="Reads each MIS date from the DWH, maps and checks every row and reports what it would load, but writes nothing to the staging table or its history. Turn off to load." />
-            <SwitchRow label="Read imported dates again" checked={force} onChange={setForce}
-              description="A MIS date already imported is normally skipped. On, it is read from the DWH again and its rows are replaced, like Rerun in Monitoring. Only for a date the DWH changed." />
-          </div>
-        </fieldset>
-        {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
-        <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"
-          primary={<BlockedButton type="submit" variant="secondary" reason={blocked} disabled={busy} aria-busy={busy || undefined}>
-            {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{dryRun ? "Start dry run" : "Start run"}
-          </BlockedButton>} />
-      </form>
-      {confirm && (
-        <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setConfirm(false); }} auditFields={false} reasons={[]} destructive
-          title={`Read ${range} again`} description={`The imported rows of ${range} in ${feed.spec.table?.name} are replaced by what the DWH has now.`}
-          impact={["Rows the DWH no longer has are removed from the staging table.", "A MIS date not imported yet is loaded as usual."]}
-          actionLabel="Start run" onConfirm={start} />
-      )}
-    </Panel></div>
+    <Panel title="Run dates now">
+      <p className="text-body-sm text-fg-2">
+        Dates run from the feed&apos;s calendar in Monitoring: choose the MIS dates there, and each is loaded, retried or read again as its state asks.{" "}
+        <Link href={monitorFeedHref(feed.id)} className="font-medium text-fg underline">Run dates from Monitoring › {feed.name}</Link>
+      </p>
+    </Panel>
   );
 }

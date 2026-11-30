@@ -1,13 +1,13 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
-import { release, rerunDate, retryDate, runNow, setScheduler } from "./actions";
+import { release, rerunDate, retryDate, runNow, runPlan, setScheduler } from "./actions";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
-import { feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
+import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
 import { preview } from "./preview";
 import { addFeedColumn, adoptFeedTable, createFeed, createFeedTable, deleteFeed, feedById, feedPage, tableDdl, updateFeed } from "./service";
 import { checkSpec } from "./spec-check";
@@ -30,6 +30,9 @@ export const importsController = () =>
     /** The recons the caller may see that read a feed, grouped by Recon category, paged over recons; and their filter counts. */
     .get("/v1/imports/monitoring/recons", ({ ctx, query }) => reconPage(ctx, query), { query: ImportMonitorReconQuery, guard: "import.view" })
     .get("/v1/imports/monitoring/recons/facets", ({ ctx, query }) => reconFacets(ctx, query), { query: ImportMonitorReconQuery, guard: "import.view" })
+    // every feed, flat (Monitoring "By feed")
+    .get("/v1/imports/monitoring/by-feed", ({ ctx, query }) => feedListPage(ctx, query), { query: ImportMonitorFeedQuery, guard: "import.view" })
+    .get("/v1/imports/monitoring/by-feed/facets", ({ ctx, query }) => feedListFacets(ctx, query), { query: ImportMonitorFeedQuery, guard: "import.view" })
     /** The feeds outside those recons: Not in a recon you can see, No source reads it yet. */
     .get("/v1/imports/monitoring/feeds", ({ ctx, query }) => sections(ctx, query), { query: ImportMonitorSectionQuery, guard: "import.view" })
     /** D-1's arrivals against their due times. */
@@ -87,6 +90,7 @@ export const importsController = () =>
       const b = await body(c, ImportSchedulerBody);
       return setScheduler(c.ctx, idParam(c.params.id, "import feed"), b.on);
     }, { guard: "import.manage" })
+    .get("/v1/imports/feeds/:id/run-plan", ({ params, query }) => runPlan(idParam(params.id, "import feed"), query), { query: ImportRunPlanQuery, guard: "import.manage" })
     .post("/v1/imports/feeds/:id/run", async (c) => {
       const b = await body(c, ImportRunBody);
       const started = await runNow(c.ctx, idParam(c.params.id, "import feed"), b);

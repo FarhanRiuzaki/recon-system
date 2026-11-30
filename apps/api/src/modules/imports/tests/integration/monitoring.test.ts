@@ -4,7 +4,7 @@
 import { beforeEach, describe, expect, it } from "bun:test";
 import type { Page } from "@starterkit/shared/contracts/common";
 import {
-  ImportFeedMonitorQuery, type ImportIssuesDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, type ImportMonitorSectionsDto, type ImportMonitoringDto,
+  ImportFeedMonitorQuery, type ImportIssuesDto, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, type ImportMonitorSectionsDto, type ImportMonitoringDto,
 } from "@starterkit/shared/contracts/imports";
 import type { ReconCategoryDto } from "@starterkit/shared/contracts/recon-categories";
 import { CONNECTION_FAILED } from "@starterkit/shared/imports";
@@ -19,7 +19,7 @@ import { sources, sourceVersions } from "../../../sources";
 import { spaceMembers, spaces } from "../../../spaces";
 import { users } from "../../../users";
 import type { Ctx } from "../../../auth";
-import { connectionHealth, feedMonitor, issues, monitoring, reconFacets, reconPage, sections as sectionsOf, timeline } from "../../monitoring";
+import { connectionHealth, feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections as sectionsOf, timeline } from "../../monitoring";
 import { jakartaAt } from "../../rules";
 import { importConnections, importFeeds, importHeartbeat, importRuns } from "../../schema";
 
@@ -202,6 +202,55 @@ describe("GET /v1/imports/monitoring/recons", () => {
   });
 });
 
+describe("GET /v1/imports/monitoring/by-feed (Monitoring by feed)", () => {
+  const page = (who: keyof typeof as, q: object = {}) => feedListPage(as[who], ImportMonitorFeedQuery.parse(q), NOW);
+  const names = async (who: keyof typeof as, q: object = {}) => (await page(who, q)).items.map((f) => f.name);
+
+  it("every feed, the worst D-1 first; each with the recons the caller may see that read it, or why none", async () => {
+    const p = await page("sa");
+    expect([p.total, p.page, p.pageSize]).toEqual([5, 1, 15]);
+    expect(p.items.map((f) => [f.name, f.current.state, f.reach, f.recons.map((r) => r.name)])).toEqual([
+      ["Notable host", "missing", "unread", []],
+      ["Orphan host", "missing", "unread", []],
+      ["Indovision host", "failed", "recons", ["PAYTV"]],
+      ["Garuda host", "late", "recons", ["KAI", "MISC"]],
+      ["KAI host", "imported", "recons", ["KAI"]],
+    ]);
+    expect(p.items[3]!.recons[0]).toEqual({ id: recon.kai, name: "KAI", space: { id: A, name: "Treasury" }, category: { id: biller, name: "Biller" } });
+    expect(p.items[4]).toMatchObject({ table: "stg_kai_host", punctuality: { counted: 2, onTime: 2 } });
+    expect(await names("sa", { sort: "name" })).toEqual(["Garuda host", "Indovision host", "KAI host", "Notable host", "Orphan host"]);
+    // -worst: the best first, ties still A–Z
+    expect(await names("sa", { sort: "-worst" })).toEqual(["KAI host", "Garuda host", "Indovision host", "Notable host", "Orphan host"]);
+    expect(await names("sa", { sort: "-name" })).toEqual(["Orphan host", "Notable host", "KAI host", "Indovision host", "Garuda host"]);
+    expect((await page("sa", { pageSize: 15, page: 2 })).items).toEqual([]);
+  });
+
+  it("only the caller's spaces name a recon: to A's member Indovision is in no recon they can see; the route never names B's recon", async () => {
+    const p = await page("inA");
+    expect(p.items.find((f) => f.name === "Indovision host")).toMatchObject({ reach: "hidden", recons: [] });
+    expect((await page("none")).items.map((f) => f.reach)).toEqual(["unread", "unread", "hidden", "hidden", "hidden"]);
+    expect((await call("GET", "/v1/imports/monitoring/by-feed")).status).toBe(401);
+    expect((await call("GET", "/v1/imports/monitoring/by-feed", { token: await signIn("viewer") })).status).toBe(403);
+    const r = await call("GET", "/v1/imports/monitoring/by-feed", { token: inA });
+    expect(r.status).toBe(200);
+    expect(await r.text()).not.toContain("PAYTV");
+    expect(await (await call("GET", "/v1/imports/monitoring/by-feed/facets", { token: inA })).text()).not.toContain(recon.indo);
+  });
+
+  it("filters: category (one of its recons; none = an Uncategorized one), the feed's own D-1 and scheduler state, q on feed, recon or category; facets", async () => {
+    expect(await names("sa", { category: biller })).toEqual(["Indovision host", "Garuda host", "KAI host"]);
+    expect(await names("sa", { category: "none" })).toEqual(["Garuda host"]);
+    expect(await names("sa", { state: "missing" })).toEqual(["Notable host", "Orphan host"]);
+    expect(await names("sa", { scheduler: "connection_failing" })).toEqual(["Garuda host"]);
+    expect(await names("sa", { q: "paytv" })).toEqual(["Indovision host"]);
+    expect(await names("sa", { q: "bill" })).toEqual(["Indovision host", "Garuda host", "KAI host"]);
+    const f = await feedListFacets(as.sa, ImportMonitorFeedQuery.parse({}), NOW);
+    expect([f.category, f.state]).toEqual([{ [biller]: 3, none: 1 }, { missing: 2, failed: 1, late: 1, imported: 1 }]);
+    expect((await feedListFacets(as.sa, ImportMonitorFeedQuery.parse({ state: "late" }), NOW)).category).toEqual({ [biller]: 1, none: 1 });
+    for (const qs of ["state=x", "scheduler=x", "category=x", "sort=code", "pageSize=7"]) expect([qs, (await call("GET", `/v1/imports/monitoring/by-feed?${qs}`)).status]).toEqual([qs, 400]);
+  });
+});
+
 describe("GET /v1/imports/monitoring/feeds (the sections)", () => {
   const sections = (who: keyof typeof as, q: object = {}) => sectionsOf(as[who], ImportMonitorSectionQuery.parse(q), NOW);
   const named = (s: ImportMonitorSectionsDto) => ({ hidden: s.hidden.map((f) => f.name), unread: s.unread.map((f) => f.name) });
@@ -232,6 +281,8 @@ describe("GET /v1/imports/monitoring/feeds/{id} and the timeline", () => {
     expect([kai.month, kai.days.slice(1, 5).map((d) => d.state)]).toEqual(["2026-11", [null, "imported", "imported", null]]);
     expect((await feedAt("sa", feed.kai, { month: "2026-10" })).days.every((d) => d.state === null)).toBe(true);
     expect((await feedAt("sa", feed.kai, { month: "2026-12" })).days).toHaveLength(31);
+    // these feeds have no query yet: the calendar's Run says why up front
+    expect(kai.runBlocked).toMatch(/^The feed can't load yet: /);
     expect(await feedAt("inA", feed.indo)).toMatchObject({ recons: [], hidden: true });
     const hidden = await feedPage(inA, feed.indo);
     expect(hidden.status).toBe(200);

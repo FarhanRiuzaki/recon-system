@@ -1,10 +1,10 @@
 // Reads of the Import screens (DEC-066): apart from queries.ts so the other routes don't carry them in their first load
 // (bundle budget, DEC-040), as queries-recon.ts. Keys start with the module (queries.test.ts reads this file too); the
 // module key and the sidebar's badge query stay in queries.ts.
-import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "@starterkit/shared/paging";
+import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "@starterkit/shared/paging";
 import { selectionValues } from "@starterkit/shared/filter-selection";
 import { IMPORTS_KEY, type TableDef } from "./queries";
-import { isoDate, multiChoice, oneOf, readTable, text } from "./table-state";
+import { isoDate, multiChoice, oneOf, readTable, tableRequest, text } from "./table-state";
 
 // ---- Monitoring by exception (DEC-067): /imports/monitoring and a feed's page under it.
 
@@ -15,10 +15,22 @@ export const importTimeline = { key: [...IMPORTS_KEY, "monitoring", "timeline"] 
 
 /** The recons table's URL filters: search, D-1 state, scheduler state and recon category (ids and "none"). */
 export type ImportMonitorFilters = { q: string; state: string; scheduler: string; category: string };
+/** Monitoring's table by recon (default) or by feed (`?view=feed`), in the URL and in saved views; the filters are shared. */
+export const MONITOR_VIEWS = [{ value: "recon", label: "By recon" }, { value: "feed", label: "By feed" }] as const;
+export type MonitorView = (typeof MONITOR_VIEWS)[number]["value"];
+export const monitorViewOf = (raw: string | null): MonitorView => (raw === "feed" ? "feed" : "recon");
+/** The view, kept when either table pages, sorts or filters (each table's own keys are the plain ones). */
+const MONITOR_PAGE_STATE = ["view"] as const;
+const monitorFilters = { q: text(200), state: multiChoice(), scheduler: multiChoice(), category: multiChoice() };
 /** Recons that read a feed, grouped by category; worst first by default (the API's order). */
 export const IMPORT_MONITOR_RECONS: TableDef<ImportMonitorFilters> = {
-  key: IMPORTS_KEY[0], path: "/api/imports/monitoring/recons", facets: true,
-  spec: { sorts: IMPORT_MONITOR_RECON_SORTS, defaultSort: "worst", search: ["q"], filters: { q: text(200), state: multiChoice(), scheduler: multiChoice(), category: multiChoice() } },
+  key: IMPORTS_KEY[0], path: "/api/imports/monitoring/recons", facets: true, transient: MONITOR_PAGE_STATE,
+  spec: { sorts: IMPORT_MONITOR_RECON_SORTS, defaultSort: "worst", search: ["q"], filters: monitorFilters },
+};
+/** Every feed, flat (By feed); worst D-1 first by default. */
+export const IMPORT_MONITOR_FEEDS: TableDef<ImportMonitorFilters> = {
+  key: IMPORTS_KEY[0], path: "/api/imports/monitoring/by-feed", facets: true, transient: MONITOR_PAGE_STATE,
+  spec: { sorts: IMPORT_MONITOR_FEED_SORTS, defaultSort: "worst", search: ["q"], filters: monitorFilters },
 };
 /**
  * The two sections under the recons table ("Not in a recon you can see", "No source reads it yet"), with the table's
@@ -61,6 +73,20 @@ export const importHistory = (id: string): TableDef<{ date: string; status: stri
   key: IMPORTS_KEY[0], path: feedPath(id, "history"), transient: FEED_PAGE_STATE,
   spec: { sorts: IMPORT_HISTORY_SORTS, defaultSort: "-createdAt", filters: { date: isoDate, status: oneOf(["", "PROCESSING", "IMPORTED", "FAILED", "SUPERSEDED", "RERUN"], "") } },
 });
+/** What a run of `dates` would do now (the Run dialog's list), and why the feed can't run yet. */
+export const importRunPlan = (id: string, dates: readonly string[]) => {
+  const list = [...dates].sort().join(",");
+  return { key: [...IMPORTS_KEY, "run-plan", id, list] as const, url: `/api/imports/feeds/${encodeURIComponent(id)}/run-plan?${new URLSearchParams({ dates: list })}` };
+};
+/**
+ * A feed's newest runs (its Runs log's first page at its defaults, under the same key, so watching a run started from
+ * Monitoring refreshes that log too).
+ */
+export const latestRuns = (id: string) => {
+  const def = importRuns(id);
+  const { url } = tableRequest(def.path, readTable(new URLSearchParams(), def.spec), def.spec);
+  return { key: [def.key, url] as const, url };
+};
 /** A feed page's logs: which log it shows (`?log=runs|checks|history`), runs by default. */
 export const IMPORT_LOGS = [{ value: "runs", label: "Runs" }, { value: "checks", label: "Checks" }, { value: "history", label: "History" }] as const;
 export type ImportLog = (typeof IMPORT_LOGS)[number]["value"];

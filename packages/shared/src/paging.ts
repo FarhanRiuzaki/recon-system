@@ -67,3 +67,5 @@ export const IMPORT_HISTORY_SORTS = ["createdAt", "fileDate"] as const;
  * then the worst recon first in each; `name` = categories in the catalog's order, recons A–Z. "-" reverses either.
  */
 export const IMPORT_MONITOR_RECON_SORTS = ["worst", "name"] as const;
+/** Monitoring by feed (DEC-067): `worst` (default) = the worst D-1 state first, then A–Z; `name` = A–Z. "-" reverses either. */
+export const IMPORT_MONITOR_FEED_SORTS = ["worst", "name"] as const;

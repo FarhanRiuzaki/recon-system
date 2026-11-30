@@ -2,7 +2,7 @@
 // a feed's path and strip in words, punctuality, today's timeline and a feed's month calendar. No React: the screens
 // and their tests read it.
 import type { ImportAttentionDto, ImportCalendarDayDto, ImportFeedPath, ImportMonitorFeedDto, ImportPunctualityDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
-import { DATE_STATES, type DateState } from "@starterkit/shared/imports";
+import { DATE_STATES, type DateState, type RunPlan } from "@starterkit/shared/imports";
 import { appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural, shiftDate } from "@starterkit/ui/lib/format";
 import { dateChip } from "./import-model";
 
@@ -10,87 +10,57 @@ const day = (d: string) => formatDate(appDayStart(d));
 
 /** A feed's page under Monitoring (its calendar, punctuality, logs and recons). */
 export const monitorFeedHref = (id: string) => `/imports/monitoring/${encodeURIComponent(id)}`;
-/** The feed's Run now form (its Schedule tab), the MIS dates filled in when given. */
-export const runNowHref = (id: string, from?: string, to?: string) =>
-  `/imports/feeds/${encodeURIComponent(id)}?${new URLSearchParams({ tab: "schedule", ...(from && to ? { from, to } : {}) })}#run-now`;
 /** The Connections panel's anchor on Monitoring. */
 export const CONNECTIONS_ID = "connections";
 
 /** Why a viewer without import.manage sees an action off. */
 export const MANAGE_REASON = {
-  run: "Only someone who manages imports starts a run.",
-  retry: "Only someone who manages imports retries a date.",
+  run: "Only someone who manages imports runs dates.",
   release: "Only someone who manages imports releases a run or a lock.",
 } as const;
 
 /** What a release frees: a run that stopped answering (its id and start), or a date's batch held by a run that stopped. */
 export type ReleaseTarget = { feedId: string; feedName: string } & ({ run: { id: string; startedAt: string } } | { lockDate: string });
 
-/** What a Needs attention item's button does. */
-export type AttentionDo =
-  | { kind: "link"; label: string; href: string }
-  | { kind: "retry"; label: string; feedId: string; feedName: string; dates: readonly string[] }
-  | { kind: "release"; label: string; target: ReleaseTarget }
-  | { kind: "blocked"; label: string; reason: string };
+// ---- Running dates (DEC-067): one action loads, retries or reads again each date, as its state asks.
+
+/** A date to run and its state as the screen knows it (null = nothing judged: not loaded). */
+export type RunDate = { date: string; state: DateState | null };
+/** What a run will do with a date of this state, as the API plans it (RUN_PLANS; `held` is the API's to find). */
+export function planOf(state: DateState | null): Exclude<RunPlan, "held"> {
+  if (state === "failed") return "retry";
+  if (state === "imported" || state === "late" || state === "rerun") return "reread";
+  return "load";
+}
+/** Each plan in words, for the Run dialog's list and its toast. */
+export const PLAN_TEXT: Record<RunPlan, string> = {
+  load: "Loaded from the DWH.",
+  retry: "Its failed load is released, then it is read again.",
+  reread: "Read again from the DWH; its rows in the staging table are replaced.",
+  held: "A batch of it is still loading: the run skips it while that batch is live.",
+};
+/** The dates of a run in words: "27 Nov", or "3 MIS dates". */
+export const datesLabel = (dates: readonly { date: string }[]) => (dates.length === 1 ? day(dates[0]!.date) : plural(dates.length, "MIS date", "MIS dates"));
+
+/** The kinds whose dates a run puts right: the feed's page opens with them chosen on its calendar. */
+const DATED_KINDS: ReadonlySet<ImportAttentionDto["kind"]> = new Set(["missing", "failed", "late"]);
+/** The `?dates=` a feed's page reads once into its calendar's choice (YYYY-MM-DD, comma separated). */
+export const DATES_PARAM = "dates";
+export const datesOf = (raw: string | null): string[] =>
+  (raw ?? "").split(",").filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).slice(0, 62);
 
 /**
- * The button of a Needs attention item (ATTENTION_ACTIONS): `run` opens the feed's Run now with its dates, `retry`
- * confirms a retry of each failed date, `release` confirms the release of the stuck run or the held lock, `open` opens
- * the feed's page (or the Connections panel for a database); a manager's actions are off for anyone else, with the
- * reason. Null: nothing to open (the worker).
+ * Where a Needs attention item leads (owner, 30 Nov: the panel only points; the work is done on the feed's page): its
+ * feed's page under Monitoring, its missing, failed or late dates chosen on the calendar there (`?dates=`, read once);
+ * a stuck run to the feed's Runs log (Release is in the run's menu); a held lock, a scheduler issue: the feed's page (a
+ * held day's Release is in its details). A database refusing connections leads to the Connections panel; the worker
+ * being down has nowhere to go (null: the item says what to check).
  */
-export function attentionAction(a: ImportAttentionDto, manage: boolean): AttentionDo | null {
-  const f = a.feed;
-  if (a.action === "open" || !f) {
-    if (f) return { kind: "link", label: "Open feed", href: monitorFeedHref(f.id) };
-    return a.kind === "refusals" ? { kind: "link", label: "Show connections", href: `#${CONNECTIONS_ID}` } : null;
-  }
-  if (a.action === "run") {
-    return manage ? { kind: "link", label: "Run now", href: runNowHref(f.id, a.dates[0], a.dates.at(-1)) } : { kind: "blocked", label: "Run now", reason: MANAGE_REASON.run };
-  }
-  if (a.action === "retry") {
-    const label = a.dates.length > 1 ? "Retry dates" : "Retry date";
-    return manage ? { kind: "retry", label, feedId: f.id, feedName: f.name, dates: a.dates } : { kind: "blocked", label, reason: MANAGE_REASON.retry };
-  }
-  // release: the stuck run by its id, else the held lock by its date; neither known = the feed's page
-  const label = a.runId ? "Release run" : "Release lock";
-  const target: ReleaseTarget | null = a.runId ? { feedId: f.id, feedName: f.name, run: { id: a.runId, startedAt: a.since ?? "" } }
-    : a.dates[0] ? { feedId: f.id, feedName: f.name, lockDate: a.dates[0] } : null;
-  if (!target) return { kind: "link", label: "Open feed", href: monitorFeedHref(f.id) };
-  return manage ? { kind: "release", label, target } : { kind: "blocked", label, reason: MANAGE_REASON.release };
-}
-
-/** Items in a sentence: "27 Nov", "27 Nov and 28 Nov", "26 Nov, 27 Nov and 28 Nov". */
-export const listText = (items: readonly string[]) => (items.length < 2 ? items.join("") : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`);
-
-/** The API's answer to a retry of a date with no failed batch left (409 invalid_state): retried already, so done. */
-export const alreadyRetried = (e: unknown) =>
-  typeof e === "object" && e !== null && (e as { code?: unknown }).code === "invalid_state" && /no failed batch/i.test(String((e as { message?: unknown }).message));
-
-/** A retry that stopped at `date` (the dates before it are done). */
-export class RetryStopped extends Error {
-  constructor(readonly date: string, readonly error: unknown) {
-    super(date);
-  }
-}
-
-/**
- * Retries `dates` one after another through `send`, skipping those in `done` and adding each one that succeeds (or was
- * retried already: alreadyRetried), so confirming again after a failure goes on from the date that failed. Answers the
- * last API message; throws RetryStopped for the first date that fails otherwise.
- */
-export async function retryEach(dates: readonly string[], done: Set<string>, send: (date: string) => Promise<string>): Promise<string> {
-  let last = "";
-  for (const date of dates) {
-    if (done.has(date)) continue;
-    try {
-      last = await send(date);
-    } catch (e) {
-      if (!alreadyRetried(e)) throw new RetryStopped(date, e);
-    }
-    done.add(date);
-  }
-  return last;
+export function attentionHref(a: ImportAttentionDto): string | null {
+  if (!a.feed) return a.kind === "refusals" ? `#${CONNECTIONS_ID}` : null;
+  const page = monitorFeedHref(a.feed.id);
+  if (DATED_KINDS.has(a.kind) && a.dates.length) return `${page}?${new URLSearchParams({ [DATES_PARAM]: a.dates.join(",") })}`;
+  return a.kind === "stuck" ? `${page}#logs` : page;
 }
 
 /**
@@ -223,3 +193,37 @@ export function monthNav(month: string, date: string, days: readonly ImportCalen
 const monthFmt = new Intl.DateTimeFormat(LOCALE, { month: "long", year: "numeric", timeZone: "UTC" });
 /** A month's name: "November 2026". */
 export const monthLabel = (month: string) => monthFmt.format(Date.parse(`${month}-01T00:00:00Z`));
+
+// ---- Choosing dates on a feed's calendar (DEC-067).
+
+/**
+ * Why a calendar day can't be chosen for a run, or null: a day after yesterday isn't due, one before the feed's first MIS
+ * date has nothing to load (both have no state), and a day whose batch a stopped run holds is released first.
+ */
+export function dayBlock(x: { date: string; state: DateState | null }, newest: string, lockDate: string | null): string | null {
+  if (x.date === lockDate) return "A run that stopped holds a batch of this date. Release it from the date's details first.";
+  if (x.state) return null;
+  return x.date > newest ? "Not due yet: yesterday is the newest MIS date." : "Before the feed's first MIS date.";
+}
+
+/**
+ * The selection after a press on `date` (each chosen date with its state): a press toggles it; with Shift (`range`)
+ * every choosable day from the last pressed (`anchor`) to it is chosen, as a file list does. Days of other months stay.
+ */
+export function pickDays(selected: ReadonlyMap<string, DateState | null>, days: readonly { date: string; state: DateState | null }[], date: string,
+  anchor: string | null, range: boolean, choosable: (x: { date: string; state: DateState | null }) => boolean): Map<string, DateState | null> {
+  const next = new Map(selected);
+  const at = days.findIndex((x) => x.date === date);
+  const from = range && anchor ? days.findIndex((x) => x.date === anchor) : -1;
+  if (at < 0) return next;
+  if (from < 0) {
+    if (next.has(date)) next.delete(date); else if (choosable(days[at]!)) next.set(date, days[at]!.state);
+    return next;
+  }
+  for (let i = Math.min(from, at); i <= Math.max(from, at); i++) if (choosable(days[i]!)) next.set(days[i]!.date, days[i]!.state);
+  return next;
+}
+
+/** The run a watch follows among a feed's newest runs: the one of its job (the API keeps the job on the run's row). */
+export const watchedRun = <R extends { jobId: string | null }>(runs: readonly R[] | undefined, jobId: string): R | undefined =>
+  runs?.find((r) => r.jobId === jobId);

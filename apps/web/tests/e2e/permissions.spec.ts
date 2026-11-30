@@ -31,6 +31,7 @@ test("viewer: menu, direct API call and direct page", async ({ page, baseURL }) 
   expect((await page.request.get("/api/imports/feeds")).status()).toBe(403);
   expect((await page.request.get("/api/imports/monitoring")).status()).toBe(403);
   expect((await page.request.get("/api/imports/monitoring/recons")).status()).toBe(403);
+  expect((await page.request.get("/api/imports/monitoring/by-feed")).status()).toBe(403);
   const project = await page.request.post("/api/projects", { headers: { "x-csrf-token": await csrfOf(page) }, data: { name: "Not created" } });
   expect(project.status()).toBe(403);
 

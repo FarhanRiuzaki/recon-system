@@ -7,6 +7,8 @@
 // - GET /v1/imports/monitoring/recons (+ /facets): pages over recons the caller may see that read a feed, grouped by
 //   Recon category; each with all its feeds. Paged in memory: the rows are derived across modules and the staging
 //   database (no one table to page in SQL), and bounded by the recons of the caller's spaces that read a feed.
+// - GET /v1/imports/monitoring/by-feed (+ /facets): every feed, one row each, with the recons the caller may see that
+//   read it (Monitoring "By feed"); paged in memory as the recons are (feeds are few).
 // - GET /v1/imports/monitoring/feeds: the two sections outside the table ("Not in a recon you can see", "No source reads
 //   it yet"); feeds are few, so it answers both whole.
 // - GET /v1/imports/monitoring/feeds/:id: one feed's page (its month calendar, punctuality, recons).
@@ -14,13 +16,13 @@
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type {
   ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportIssuesDto,
-  ImportMonitorFeedDto, ImportMonitorReconDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportMonitorSectionsDto, ImportMonitoringDto,
+  ImportMonitorFeedDto, ImportMonitorFeedQuery, ImportMonitorFeedRowDto, ImportMonitorReconDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportMonitorSectionsDto, ImportMonitoringDto,
   ImportTimelineDto,
 } from "@starterkit/shared/contracts/imports";
 import { UNCATEGORIZED } from "@starterkit/shared/contracts/recon-categories";
 import { ARRIVED_STATES, BAD_SCHEDULER_STATES, DATE_STATES, type DateState, MONITOR_DAYS, PUNCTUALITY_DAYS, type SchedulerState } from "@starterkit/shared/imports";
 import { shiftDate } from "@starterkit/ui/lib/format";
-import { and, gte, lte } from "drizzle-orm";
+import { and, eq, gte, lte } from "drizzle-orm";
 import { db } from "../../kernel/db";
 import { type DbTarget, sameTarget } from "../../kernel/db-retry";
 import { notFound } from "../../kernel/errors";
@@ -30,7 +32,8 @@ import { hostTarget } from "./connections";
 import { byCategoryThenName, type Derived, derive, type FeedRecon } from "./derive";
 import { type FeedSnap, snapshot, type Snapshot } from "./monitor";
 import { attentionOrder, dueOf, hhmm, punctuality, refusedOften, stateRank, worstState } from "./rules";
-import { importRuns } from "./schema";
+import { runBlocked } from "./actions";
+import { importFeeds, importRuns } from "./schema";
 import { stagingSet, stagingTarget } from "./staging/pool";
 
 const HOUR = 3_600_000;
@@ -264,6 +267,63 @@ export async function reconFacets(ctx: Ctx, q: ImportMonitorReconQuery, now = ne
   };
 }
 
+// ---- By feed (DEC-067): every feed, flat.
+
+type FeedListRow = ImportMonitorFeedRowDto & { rank: number };
+type FeedFilters = Pick<ImportMonitorFeedQuery, "q" | "state" | "scheduler" | "category">;
+
+/** Every feed with its recons the caller may see (derive.ts) and, without one, why (`reach`). */
+async function feedListRows(ctx: Ctx, now: Date): Promise<FeedListRow[]> {
+  const snap = await snapshot(now);
+  const derived = await derive(ctx, snap.feeds);
+  return snap.feeds.map((f) => {
+    const dto = feedDto(snap, f);
+    const recons = derived.reconsOf.get(f.id) ?? [];
+    return {
+      ...dto, recons: recons.map((r) => ({ id: r.id, name: r.name, space: r.space, category: r.category })),
+      reach: recons.length ? "recons" : f.table && derived.readAnywhere.has(f.table) ? "hidden" : "unread",
+      rank: stateRank(dto.current.state),
+    } satisfies FeedListRow;
+  });
+}
+
+/** The feeds `q` keeps, each filter but `skip`: a feed's category is any of its recons' (none = in no category filter). */
+function feedsFiltered(rows: FeedListRow[], q: FeedFilters, skip?: "state" | "scheduler" | "category"): FeedListRow[] {
+  const text = like(q.q);
+  return rows.filter((f) => (!text || text(f.name) || f.recons.some((r) => text(r.name) || text(r.category?.name)))
+    && (skip === "category" || !q.category?.length || f.recons.some((r) => q.category!.includes(r.category?.id ?? UNCATEGORIZED)))
+    && (skip === "state" || has(q.state, f.current.state))
+    && (skip === "scheduler" || has(q.scheduler, f.scheduler.state)));
+}
+
+const byFeedName = (a: FeedListRow, b: FeedListRow) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+
+/** GET /v1/imports/monitoring/by-feed: one page of feeds; `worst` (default) = the worst D-1 first, then A–Z; `name` = A–Z. */
+export async function feedListPage(ctx: Ctx, q: ImportMonitorFeedQuery, now = new Date()): Promise<Page<ImportMonitorFeedRowDto>> {
+  const s = q.sort ?? "worst";
+  const dir = s.startsWith("-") ? -1 : 1;
+  // "-worst" = the best first, ties still A–Z; "-name" = Z–A
+  const rows = feedsFiltered(await feedListRows(ctx, now), q)
+    .sort(s.replace(/^-/, "") === "worst" ? (a, b) => dir * (a.rank - b.rank) || byFeedName(a, b) : (a, b) => dir * byFeedName(a, b));
+  const items = rows.slice((q.page - 1) * q.pageSize, q.page * q.pageSize).map(({ rank: _rank, ...r }) => r);
+  return { items, total: rows.length, page: q.page, pageSize: q.pageSize };
+}
+
+/** GET /v1/imports/monitoring/by-feed/facets: per filter value, how many feeds the list would show (its own filter left out). */
+export async function feedListFacets(ctx: Ctx, q: ImportMonitorFeedQuery, now = new Date()): Promise<FacetsDto> {
+  const rows = await feedListRows(ctx, now);
+  const count = (skip: "state" | "scheduler" | "category", values: (r: FeedListRow) => string[]) => {
+    const out: Record<string, number> = {};
+    for (const r of feedsFiltered(rows, q, skip)) for (const v of new Set(values(r))) out[v] = (out[v] ?? 0) + 1;
+    return out;
+  };
+  return {
+    category: count("category", (r) => r.recons.map((x) => x.category?.id ?? UNCATEGORIZED)),
+    state: count("state", (r) => (r.current.state ? [r.current.state] : [])),
+    scheduler: count("scheduler", (r) => [r.scheduler.state]),
+  };
+}
+
 /** GET /v1/imports/monitoring/feeds: the feeds no recon the caller may see reads, in two sections, by name. */
 export async function sections(ctx: Ctx, q: ImportMonitorSectionQuery, now = new Date()): Promise<ImportMonitorSectionsDto> {
   const snap = await snapshot(now);
@@ -299,10 +359,11 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
   });
   const derived = await derive(ctx, [f]);
   const recons = derived.reconsOf.get(f.id) ?? [];
+  const [row] = await db.select({ spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
   return {
     now: now.toISOString(), date: snap.to, feed: feedDto(snap, f),
     recons: recons.map((r) => ({ id: r.id, name: r.name, space: r.space, category: r.category })),
-    hidden: !recons.length && !!f.table && derived.readAnywhere.has(f.table), month, days,
+    hidden: !recons.length && !!f.table && derived.readAnywhere.has(f.table), runBlocked: row ? await runBlocked(db, row) : null, month, days,
   };
 }
 

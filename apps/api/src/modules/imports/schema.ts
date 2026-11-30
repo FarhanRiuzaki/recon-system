@@ -72,6 +72,8 @@ export const importRuns = pgTable("import_runs", {
    */
   refusedStaging: integer("refused_staging").notNull().default(0),
   refusedDwh: integer("refused_dwh").notNull().default(0),
+  /** The pg-boss job it ran (POST …/run answers it), so the screen that asked follows exactly this run; null before DEC-067. */
+  jobId: text("job_id"),
 }, (t) => [
   index("import_runs_feed_started").on(t.feedId, t.startedAt.desc()),
   index("import_runs_running").on(t.feedId).where(sql`${t.status} = 'running'`),

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ImportAttentionDto, ImportCalendarDayDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
 import { appDayStart } from "@starterkit/ui/lib/format";
 import { readyText, reconGroup } from "./monitor-recons";
-import { attentionAction, clockText, dayNote, MANAGE_REASON, monitorFeedHref, monthNav, monthWeeks, pathParts, punctualityText, runNowHref, shiftMonth, stripText, timelineLayout } from "./monitoring-model";
+import { attentionHref, clockText, datesLabel, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText, timelineLayout } from "./monitoring-model";
 
 const F = { id: "f1", name: "GL balances" };
 const item = (a: Partial<ImportAttentionDto>): ImportAttentionDto => ({
@@ -10,31 +10,52 @@ const item = (a: Partial<ImportAttentionDto>): ImportAttentionDto => ({
   dates: [], since: "2026-11-30T01:00:00.000Z", message: "m", action: "open", runId: null, target: null, ...a,
 });
 
-describe("attentionAction: what a Needs attention item's button does", () => {
-  it("run: Run now on the feed's Schedule tab with its dates, oldest to newest", () => {
-    expect(attentionAction(item({ action: "run", dates: ["2026-11-27", "2026-11-29"] }), true))
-      .toEqual({ kind: "link", label: "Run now", href: "/imports/feeds/f1?tab=schedule&from=2026-11-27&to=2026-11-29#run-now" });
+describe("attentionHref: where a Needs attention item leads (the panel only points)", () => {
+  it("missing, failed and late dates: the feed's page with them chosen on its calendar", () => {
+    expect(attentionHref(item({ action: "run", dates: ["2026-11-27", "2026-11-29"] }))).toBe("/imports/monitoring/f1?dates=2026-11-27%2C2026-11-29");
+    expect(attentionHref(item({ kind: "failed", action: "retry", dates: ["2026-11-29"] }))).toBe("/imports/monitoring/f1?dates=2026-11-29");
+    expect(attentionHref(item({ kind: "late", action: "open", dates: ["2026-11-29"] }))).toBe("/imports/monitoring/f1?dates=2026-11-29");
   });
-  it("retry: one confirm for each failed date; the label counts them", () => {
-    expect(attentionAction(item({ kind: "failed", action: "retry", dates: ["2026-11-29"] }), true)).toEqual({ kind: "retry", label: "Retry date", feedId: "f1", feedName: "GL balances", dates: ["2026-11-29"] });
-    expect(attentionAction(item({ kind: "failed", action: "retry", dates: ["2026-11-28", "2026-11-29"] }), true)?.label).toBe("Retry dates");
+  it("a stuck run: the feed's Runs log (Release is in its menu); a held lock or a scheduler issue: the feed's page", () => {
+    expect(attentionHref(item({ kind: "stuck", action: "release", runId: "r1" }))).toBe("/imports/monitoring/f1#logs");
+    expect(attentionHref(item({ kind: "lock_left", action: "release", dates: ["2026-11-29"] }))).toBe(monitorFeedHref("f1"));
+    expect(attentionHref(item({ kind: "connection_failing", action: "open" }))).toBe(monitorFeedHref("f1"));
   });
-  it("release: the stuck run by its id and start, else the lock by its date; neither = the feed's page", () => {
-    expect(attentionAction(item({ kind: "stuck", action: "release", runId: "r1", since: "2026-11-30T00:00:00.000Z" }), true))
-      .toEqual({ kind: "release", label: "Release run", target: { feedId: "f1", feedName: "GL balances", run: { id: "r1", startedAt: "2026-11-30T00:00:00.000Z" } } });
-    expect(attentionAction(item({ kind: "lock_left", action: "release", dates: ["2026-11-29"] }), true))
-      .toEqual({ kind: "release", label: "Release lock", target: { feedId: "f1", feedName: "GL balances", lockDate: "2026-11-29" } });
-    expect(attentionAction(item({ kind: "lock_left", action: "release" }), true)).toEqual({ kind: "link", label: "Open feed", href: monitorFeedHref("f1") });
+  it("a database's refusals: the Connections panel; the worker: nowhere (the item says what to check)", () => {
+    expect(attentionHref(item({ kind: "refusals", feed: null, action: "open", target: "staging" }))).toBe("#connections");
+    expect(attentionHref(item({ kind: "worker_down", feed: null, action: "open" }))).toBeNull();
   });
-  it("a manager's action is off for anyone else, with the reason", () => {
-    expect(attentionAction(item({ action: "run", dates: ["2026-11-29"] }), false)).toEqual({ kind: "blocked", label: "Run now", reason: MANAGE_REASON.run });
-    expect(attentionAction(item({ kind: "failed", action: "retry", dates: ["2026-11-29"] }), false)).toEqual({ kind: "blocked", label: "Retry date", reason: MANAGE_REASON.retry });
-    expect(attentionAction(item({ kind: "stuck", action: "release", runId: "r1" }), false)).toEqual({ kind: "blocked", label: "Release run", reason: MANAGE_REASON.release });
+  it("datesOf reads the page's ?dates= once: real-looking dates only, at most 62", () => {
+    expect(datesOf("2026-11-27,x,2026-11-29")).toEqual(["2026-11-27", "2026-11-29"]);
+    expect(datesOf(null)).toEqual([]);
   });
-  it("open: the feed's page for anyone; a database's refusals open the Connections panel; the worker has nothing to open", () => {
-    expect(attentionAction(item({ kind: "late", action: "open" }), false)).toEqual({ kind: "link", label: "Open feed", href: "/imports/monitoring/f1" });
-    expect(attentionAction(item({ kind: "refusals", feed: null, action: "open", target: "staging" }), true)).toEqual({ kind: "link", label: "Show connections", href: "#connections" });
-    expect(attentionAction(item({ kind: "worker_down", feed: null, action: "open" }), true)).toBeNull();
+});
+
+describe("running dates: each date's plan from its state, the choice on a feed's calendar", () => {
+  it("planOf: failed = retry; imported, late and rerun = read again; anything not loaded = load", () => {
+    expect(([null, "waiting", "not_ready", "missing", "failed", "imported", "late", "rerun"] as const).map(planOf))
+      .toEqual(["load", "load", "load", "load", "retry", "reread", "reread", "reread"]);
+    expect([datesLabel([{ date: "2026-11-29" }]), datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }])]).toEqual(["29 Nov", "2 MIS dates"]);
+  });
+  it("dayBlock: not due after yesterday, nothing before the first MIS date, a held batch released first", () => {
+    expect(dayBlock({ date: "2026-11-30", state: null }, "2026-11-29", null)).toBe("Not due yet: yesterday is the newest MIS date.");
+    expect(dayBlock({ date: "2026-11-01", state: null }, "2026-11-29", null)).toBe("Before the feed's first MIS date.");
+    expect(dayBlock({ date: "2026-11-20", state: "missing" }, "2026-11-29", "2026-11-20")).toContain("Release it");
+    expect(dayBlock({ date: "2026-11-20", state: "imported" }, "2026-11-29", null)).toBeNull();
+  });
+  it("pickDays: a press toggles a day; Shift chooses every choosable day from the last pressed; other months stay", () => {
+    const days = ["01", "02", "03", "04", "05"].map((d, i) => ({ date: `2026-11-${d}`, state: i === 0 ? null : ("missing" as const) }));
+    const ok = (x: { state: unknown }) => x.state !== null;
+    const keep = new Map([["2026-10-31", "failed" as const]]);
+    let s = pickDays(keep, days, "2026-11-02", null, false, ok);
+    expect([...s.keys()]).toEqual(["2026-10-31", "2026-11-02"]);
+    s = pickDays(s, days, "2026-11-05", "2026-11-02", true, ok);
+    expect([...s.keys()].sort()).toEqual(["2026-10-31", "2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]);
+    s = pickDays(s, days, "2026-11-03", "2026-11-05", false, ok);
+    expect(s.has("2026-11-03")).toBe(false);
+    // a range over a day that can't run leaves it out; a press on one does nothing
+    expect(pickDays(new Map(), days, "2026-11-01", null, false, ok).size).toBe(0);
+    expect([...pickDays(new Map(), days, "2026-11-01", "2026-11-03", true, ok).keys()]).toEqual(["2026-11-02", "2026-11-03"]);
   });
 });
 
@@ -146,6 +167,3 @@ describe("the recons table", () => {
   });
 });
 
-it("runNowHref without dates opens the form at its defaults", () => {
-  expect(runNowHref("f 1")).toBe("/imports/feeds/f%201?tab=schedule#run-now");
-});

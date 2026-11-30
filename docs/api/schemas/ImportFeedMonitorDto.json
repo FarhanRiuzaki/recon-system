@@ -149,6 +149,12 @@
                         "dwh"
                       ],
                       "additionalProperties": false
+                    },
+                    "jobId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
                     }
                   },
                   "required": [
@@ -163,7 +169,8 @@
                     "dates",
                     "message",
                     "by",
-                    "refused"
+                    "refused",
+                    "jobId"
                   ],
                   "additionalProperties": false
                 },
@@ -410,6 +417,12 @@
     "hidden": {
       "type": "boolean"
     },
+    "runBlocked": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "month": {
       "type": "string"
     },
@@ -482,6 +495,7 @@
     "feed",
     "recons",
     "hidden",
+    "runBlocked",
     "month",
     "days"
   ],

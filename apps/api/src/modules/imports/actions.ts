@@ -1,10 +1,10 @@
-// A feed's scheduler and its manual actions (spec §5, §8.2): turn the scheduler on or off, Run now (a range, a dry run,
-// a forced reread), Rerun and Retry a date, Release a stuck run or a lock left. Each writes its activity entry; history
+// A feed's scheduler and its manual actions (spec §5, §8.2, DEC-067): turn the scheduler on or off, run chosen dates now
+// (each loaded, retried or read again as its state asks, or a dry run) and its plan beforehand, Rerun and Retry a date,
+// Release a stuck run or a lock left. Each writes its activity entry; history
 // changes go to the staging database, the rest to ours.
 import { and, eq, sql } from "drizzle-orm";
-import type { ImportActionDto, ImportDateBody, ImportFeedDto, ImportFeedSpec, ImportReleaseBody, ImportRunBody, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
-import { HEARTBEAT_STALE_SECONDS } from "@starterkit/shared/imports";
-import { shiftDate } from "@starterkit/ui/lib/format";
+import type { ImportActionDto, ImportDateBody, ImportFeedDto, ImportFeedSpec, ImportReleaseBody, ImportRunBody, ImportRunPlanDto, ImportRunPlanQuery, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
+import { HEARTBEAT_STALE_SECONDS, type RunPlan } from "@starterkit/shared/imports";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
 import { enqueue, QUEUES, scheduleEvery, scheduleKeys, unschedule } from "../../kernel/jobs";
@@ -15,7 +15,7 @@ import type { RunJob } from "./engine";
 import { blockers, NO_SCHEDULE } from "./rules";
 import { importFeeds, importRuns } from "./schema";
 import { feedById } from "./service";
-import { releaseFailed, releaseLock, setRerun } from "./staging/history";
+import { releaseFailed, releaseLock, runPlans, setRerun, yesterday } from "./staging/history";
 import { staging } from "./staging/pool";
 
 type Row = typeof importFeeds.$inferSelect;
@@ -66,23 +66,57 @@ export async function setScheduler(ctx: Ctx, id: string, on: boolean): Promise<I
   return (await feedById(id))!;
 }
 
-/** A feed ready to load by hand: everything but the run times. */
-async function readyToRun(tx: Tx, r: Row): Promise<void> {
-  const missing = blockers(r.spec as ImportFeedSpec, r.tableState as ImportFeedDto["tableState"], await hasHostConnection(tx)).filter((m) => m !== NO_SCHEDULE);
-  if (missing.length) throw new ApiError("invalid_state", `The feed can't load yet: ${missing.join(" ")}`);
+/** Why a feed can't load by hand yet (everything but the run times: query, table, codes, host connection), or null. */
+export async function runBlocked(on: Tx, r: Pick<Row, "spec" | "tableState">): Promise<string | null> {
+  const missing = blockers(r.spec as ImportFeedSpec, r.tableState as ImportFeedDto["tableState"], await hasHostConnection(on)).filter((m) => m !== NO_SCHEDULE);
+  return missing.length ? `The feed can't load yet: ${missing.join(" ")}` : null;
 }
 
-/** POST /v1/imports/feeds/:id/run: queues one run of the dates from–to (a dry run, or `force` to reread imported ones). */
-export async function runNow(ctx: Ctx, id: string, b: ImportRunBody): Promise<ImportRunStartedDto> {
-  const dates: string[] = [];
-  for (let d = b.from; d <= b.to; d = shiftDate(d, 1)) dates.push(d);
+/**
+ * The dates of a run, oldest first, each with what the run does with it (runPlans, from staging's history); a date
+ * twice, before the feed's first MIS date or after yesterday (WIB) is 400.
+ */
+async function planDates(spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<ImportRunStartedDto["plan"]> {
+  const dates = [...asked].sort();
+  if (new Set(dates).size !== dates.length) throw new ApiError("bad_request", "Each MIS date once.");
+  const last = yesterday(now.getTime());
+  const outside = dates.filter((d) => d < spec.startDate || d > last);
+  if (outside.length) throw new ApiError("bad_request", `Run MIS dates from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
+  const plans = await runPlans(staging(), spec.historySource, spec.batchPrefix, dates);
+  return dates.map((date) => ({ date, plan: plans.get(date)! }));
+}
+
+/**
+ * GET /v1/imports/feeds/:id/run-plan?dates=…: what a run of these dates would do now (the Run dialog shows exactly it,
+ * the replace warning included) and why the feed can't run yet, if so. Reads only.
+ */
+export async function runPlan(id: string, q: ImportRunPlanQuery, now = new Date()): Promise<ImportRunPlanDto> {
+  const [r] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
+  if (!r) throw notFound("import feed");
+  const plan = await planDates(r.spec as ImportFeedSpec, q.dates.split(","), now);
+  return { dates: plan.map((p) => p.date), plan, blocked: await runBlocked(db, r) };
+}
+
+/**
+ * POST /v1/imports/feeds/:id/run: queues one run, now, of exactly the dates asked (oldest first), whatever their state
+ * (ImportRunBody): each date's plan read from history (planDates) and the job told to read every date (`force`): the
+ * engine loads a missing date, reads past a FAILED batch (its successful load supersedes it) and rereads an imported one;
+ * nothing is changed in staging here, so a request that fails leaves no trace there. 400 for a date outside the feed's
+ * dates, 409 while the feed can't load or a run of it is already waiting. One import.run entry names each date's plan;
+ * what the run did is its run row and its checks.
+ */
+export async function runNow(ctx: Ctx, id: string, b: ImportRunBody, now = new Date()): Promise<ImportRunStartedDto> {
   return db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
-    await readyToRun(tx, r);
-    const jobId = await enqueue(QUEUES.importsRun, { feedId: id, dates, dryRun: b.dryRun, force: b.force, userId: ctx.user.id } satisfies RunJob, { key: id, tx });
+    const plan = await planDates(r.spec as ImportFeedSpec, b.dates, now);
+    const blocked = await runBlocked(tx, r);
+    if (blocked) throw new ApiError("invalid_state", blocked);
+    const dates = plan.map((p) => p.date);
+    const jobId = await enqueue(QUEUES.importsRun, { feedId: id, dates, dryRun: b.dryRun, force: true, userId: ctx.user.id } satisfies RunJob, { key: id, tx });
     if (!jobId) throw new ApiError("invalid_state", "A run of this feed is already waiting. Try again once it has started.");
-    await recordActivity(tx, ctx, { action: "import.run", target: target(r), after: { jobId, dates, dryRun: b.dryRun, force: b.force } });
-    return { jobId, dates };
+    const of = (p: RunPlan) => plan.filter((x) => x.plan === p).map((x) => x.date);
+    await recordActivity(tx, ctx, { action: "import.run", target: target(r), after: { jobId, dates, dryRun: b.dryRun, load: of("load"), retry: of("retry"), reread: of("reread"), held: of("held") } });
+    return { jobId, dates, dryRun: b.dryRun, plan };
   });
 }
 

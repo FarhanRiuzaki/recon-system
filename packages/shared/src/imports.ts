@@ -69,6 +69,16 @@ export type AttentionKind = (typeof ATTENTION_KINDS)[number];
  */
 export const ATTENTION_ACTIONS = ["run", "retry", "release", "open"] as const;
 export type AttentionAction = (typeof ATTENTION_ACTIONS)[number];
+/** MIS dates one run takes at most (POST …/run). */
+export const RUN_DATES_MAX = 62;
+/**
+ * What a run does with one MIS date, from its history (POST …/run answers each date's): `load` = nothing loaded yet
+ * (missing, not ready, waiting); `retry` = its FAILED batch is released, then the date is read again; `reread` = IMPORTED
+ * or set to RERUN, read again and its rows replaced; `held` = a batch of it is still loading (the run skips it while
+ * that batch is live, and takes it over once it is stale).
+ */
+export const RUN_PLANS = ["load", "retry", "reread", "held"] as const;
+export type RunPlan = (typeof RUN_PLANS)[number];
 /** The databases an import touches: the staging database (stg_* tables, history) and the DWH (the host connection). */
 export const DB_TARGETS = ["staging", "dwh"] as const;
 export type DbTarget = (typeof DB_TARGETS)[number];

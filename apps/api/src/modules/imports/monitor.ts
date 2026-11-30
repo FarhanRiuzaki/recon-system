@@ -31,7 +31,7 @@ export const runDto = (r: RunRow): ImportRunDto => ({
   id: r.id, feedId: r.feedId, trigger: r.trigger as ImportRunDto["trigger"], scheduledFor: r.scheduledFor?.toISOString() ?? null,
   startedAt: r.startedAt.toISOString(), heartbeatAt: r.heartbeatAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
   status: r.status as ImportRunDto["status"], dates: r.dates, message: r.message, by: r.userId ? { id: r.userId, name: r.byName ?? "Deleted user" } : null,
-  refused: { staging: r.refusedStaging, dwh: r.refusedDwh },
+  refused: { staging: r.refusedStaging, dwh: r.refusedDwh }, jobId: r.jobId,
 });
 type CheckRow = typeof importChecks.$inferSelect & { byName: string | null };
 const checkDto = (r: CheckRow): ImportCheckDto => ({

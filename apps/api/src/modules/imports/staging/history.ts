@@ -5,7 +5,7 @@
 // the cross-process lock), IMPORTED (at most one), FAILED, SUPERSEDED, RERUN (set by hand or by Rerun: the next run
 // re-reads that date and replaces its rows). A PROCESSING row older than LOCK_STALE_MINUTES is a crashed run, reclaimed.
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
-import { LOCK_STALE_MINUTES } from "@starterkit/shared/imports";
+import { LOCK_STALE_MINUTES, type RunPlan } from "@starterkit/shared/imports";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import type { Tx } from "../../../kernel/db";
 import { history } from "./history-table";
@@ -92,6 +92,16 @@ export async function claim(on: Tx, b: { source: string; fileName: string; fileD
   return r?.id ?? null;
 }
 
+/**
+ * The batch's earlier versions a load replaces, newest first (decide()'s `replaceIds`), read again once this run holds
+ * the batch (`claimed`): another run may have finished a version between decide() and the claim.
+ */
+export async function replaceIdsAfterClaim(on: Tx, source: string, fileName: string, claimed: string): Promise<string[]> {
+  const h = history();
+  return (await on.select({ id: h.id }).from(h).where(and(eq(h.source, source), eq(h.fileName, fileName), ne(h.status, "PROCESSING"), ne(h.id, claimed)))
+    .orderBy(desc(h.createdAt), desc(h.id))).map((r) => r.id);
+}
+
 export type Counts = { totalRows: number; insertedRows: number; duplicateInFile: number; alreadyInDb: number; replacedRows: number };
 
 /** In the data transaction: older versions (IMPORTED, FAILED, RERUN) become SUPERSEDED, this one IMPORTED with its counts. */
@@ -112,6 +122,21 @@ export async function releaseFailed(on: Tx, source: string, fileName: string): P
   const h = history();
   return (await on.update(h).set({ status: "SUPERSEDED", updatedAt: sql`now()`, errorMessage: sql`concat_ws(' | ', ${h.errorMessage}, 'released by retry at ' || now()::text)` })
     .where(and(eq(h.source, source), eq(h.fileName, fileName), eq(h.status, "FAILED"))).returning({ id: h.id })).map((r) => r.id);
+}
+
+/**
+ * What a run of `dates` does with each, from history (RUN_PLANS): a live or stale PROCESSING row = `held`, a FAILED
+ * one = `retry` (released, then read again; also over an older IMPORTED), IMPORTED or RERUN = `reread`, nothing current =
+ * `load`. One read of the batches' current rows (SUPERSEDED ones aren't current).
+ */
+export async function runPlans(on: Tx, source: string, prefix: string, dates: readonly string[]): Promise<Map<string, RunPlan>> {
+  const h = history();
+  const rows = dates.length ? await on.select({ fileName: h.fileName, status: h.status }).from(h)
+    .where(and(eq(h.source, source), inArray(h.fileName, dates.map((d) => `${prefix}:${d}`)), ne(h.status, "SUPERSEDED"))) : [];
+  return new Map(dates.map((d) => {
+    const s = new Set(rows.filter((r) => r.fileName === `${prefix}:${d}`).map((r) => r.status));
+    return [d, s.has("PROCESSING") ? "held" : s.has("FAILED") ? "retry" : s.has("IMPORTED") || s.has("RERUN") ? "reread" : "load"];
+  }));
 }
 
 /** Rerun: the batch's IMPORTED and FAILED rows become RERUN (the hand-written UPDATE of import-host's README). */

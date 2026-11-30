@@ -92,23 +92,63 @@ describe("the scheduler", () => {
 });
 
 describe("manual actions", () => {
-  it("Run now queues one job of the dates asked (keyed by the feed); a second while it waits is 409", async () => {
-    const r = await post("/run", { from: "2026-11-01", to: "2026-11-03", dryRun: true });
+  it("a run of chosen dates queues one forced job of exactly those dates, oldest first, with each date's plan; a second while it waits is 409", async () => {
+    await historyRow({ source: "KAI_TLHIST", date: "2026-11-02", status: "IMPORTED" });
+    await historyRow({ source: "KAI_TLHIST", date: "2026-11-03", status: "FAILED" });
+    await historyRow({ source: "KAI_TLHIST", date: "2026-11-05", status: "PROCESSING" });
+    const r = await post("/run", { dates: ["2026-11-05", "2026-11-03", "2026-11-01", "2026-11-02"], dryRun: true });
     expect(r.status).toBe(202);
     const s = (await r.json()) as ImportRunStartedDto;
-    expect(s.dates).toEqual(["2026-11-01", "2026-11-02", "2026-11-03"]);
+    expect(s).toMatchObject({ dates: ["2026-11-01", "2026-11-02", "2026-11-03", "2026-11-05"], dryRun: true });
+    expect(s.plan).toEqual([{ date: "2026-11-01", plan: "load" }, { date: "2026-11-02", plan: "reread" }, { date: "2026-11-03", plan: "retry" }, { date: "2026-11-05", plan: "held" }]);
     const job = await (await boss()).getJobById(QUEUES.importsRun, s.jobId);
-    expect(job?.data).toMatchObject({ feedId: id, dates: s.dates, dryRun: true, force: false });
-    const again = await post("/run", { from: "2026-11-04", to: "2026-11-04" });
-    expect(again.status).toBe(409);
-    expect((await post("/run", { from: "2026-11-04", to: "2026-11-01" })).status).toBe(400);
-    expect((await post("/run", { from: "2026-01-01", to: "2026-12-31" })).status).toBe(400);
+    expect(job?.data).toMatchObject({ feedId: id, dates: s.dates, dryRun: true, force: true });
+    // nothing changes in staging when a run is asked for: the run itself reads past the failed batch
+    expect((await batchRows(staging(), "KAI_TLHIST", "HISTORY_TLHIST:2026-11-03")).map((h) => h.status)).toEqual(["FAILED"]);
+    expect((await post("/run", { dates: ["2026-11-04"] })).status).toBe(409);
     expect(await acts()).toEqual(["import.run"]);
+  });
+
+  it("a real run changes nothing in staging when asked for (a failed batch stays until the run loads the date); import.run names every date's plan", async () => {
+    await historyRow({ source: "KAI_TLHIST", date: "2026-11-03", status: "FAILED" });
+    const s = (await (await post("/run", { dates: ["2026-11-03", "2026-11-04"] })).json()) as ImportRunStartedDto;
+    expect(s.plan).toEqual([{ date: "2026-11-03", plan: "retry" }, { date: "2026-11-04", plan: "load" }]);
+    expect((await batchRows(staging(), "KAI_TLHIST", "HISTORY_TLHIST:2026-11-03")).map((h) => h.status)).toEqual(["FAILED"]);
+    const entries = await db.select({ action: activity.action, after: activity.after }).from(activity).orderBy(asc(activity.at), asc(activity.id));
+    expect(entries.map((e) => e.action)).toEqual(["import.run"]);
+    expect(entries[0]!.after).toEqual({ jobId: s.jobId, dates: ["2026-11-03", "2026-11-04"], dryRun: false, load: ["2026-11-04"], retry: ["2026-11-03"], reread: [], held: [] });
+  });
+
+  it("the plan of a run to come: each date's plan, and why the feed can't run yet; the same 400s; reads only", async () => {
+    await historyRow({ source: "KAI_TLHIST", date: "2026-11-02", status: "IMPORTED" });
+    const plan = (qs: string, token = sa) => call("GET", `/v1/imports/feeds/${id}/run-plan?${qs}`, { token });
+    const r = await plan("dates=2026-11-03,2026-11-02");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ dates: ["2026-11-02", "2026-11-03"], plan: [{ date: "2026-11-02", plan: "reread" }, { date: "2026-11-03", plan: "load" }], blocked: null });
+    await db.delete(importConnections);
+    expect(((await (await plan("dates=2026-11-03")).json()) as { blocked: string }).blocked).toBe("The feed can't load yet: Save the host connection (Feeds, Host connection).");
+    for (const qs of ["", "dates=2026-02-30", "dates=x", "dates=2026-11-01,2026-11-01", "dates=2026-10-30"]) expect([qs, (await plan(qs)).status]).toEqual([qs, 400]);
+    expect((await plan("dates=2026-11-03", await signIn("viewer"))).status).toBe(403);
+    expect((await call("GET", `/v1/imports/feeds/${Bun.randomUUIDv7()}/run-plan?dates=2026-11-03`, { token: sa })).status).toBe(404);
+    expect(await acts()).toEqual([]);
+  });
+
+  it("the dates: each once, 1 to 62, from the feed's first MIS date to yesterday (WIB); otherwise 400 and nothing queued", async () => {
+    const tomorrow = new Date(Date.now() + 7 * 3_600_000 + 86_400_000).toISOString().slice(0, 10);
+    const today = new Date(Date.now() + 7 * 3_600_000).toISOString().slice(0, 10);
+    for (const dates of [[], ["2026-11-01", "2026-11-01"], ["2026-10-30"], [today], [tomorrow], ["2026-02-30"],
+      Array.from({ length: 63 }, (_, i) => new Date(Date.UTC(2026, 9, 31) + i * 86_400_000).toISOString().slice(0, 10))]) {
+      expect([dates.length, (await post("/run", { dates })).status]).toEqual([dates.length, 400]);
+    }
+    expect(((await code(await post("/run", { dates: ["2026-10-30", "2026-11-01"] }))).message)).toContain("2026-10-30 is outside");
+    expect((await post("/run", { from: "2026-11-01", to: "2026-11-02" })).status).toBe(400);
+    expect(await acts()).toEqual([]);
+    expect((await post("/run", { dates: ["2026-11-01"] }, await signIn("viewer"))).status).toBe(403);
   });
 
   it("Run now needs a loadable feed (a schedule isn't needed)", async () => {
     await db.delete(importConnections);
-    const r = await post("/run", { from: "2026-11-01", to: "2026-11-01" });
+    const r = await post("/run", { dates: ["2026-11-01"] });
     expect((await code(r)).message).toBe("The feed can't load yet: Save the host connection (Feeds, Host connection).");
   });
 

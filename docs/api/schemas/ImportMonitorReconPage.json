@@ -222,6 +222,12 @@
                                 "dwh"
                               ],
                               "additionalProperties": false
+                            },
+                            "jobId": {
+                              "type": [
+                                "string",
+                                "null"
+                              ]
                             }
                           },
                           "required": [
@@ -236,7 +242,8 @@
                             "dates",
                             "message",
                             "by",
-                            "refused"
+                            "refused",
+                            "jobId"
                           ],
                           "additionalProperties": false
                         },

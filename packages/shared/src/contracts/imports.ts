@@ -1,15 +1,15 @@
 import { z } from "zod";
 import {
-  ATTENTION_ACTIONS, ATTENTION_KINDS, BATCH_PREFIX, CHECK_RESULTS, COLUMN_NAME, COLUMN_TYPES, DATE_STATES, DB_TARGETS, HISTORY_SOURCE, HISTORY_STATUSES,
+  ATTENTION_ACTIONS, ATTENTION_KINDS, BATCH_PREFIX, RUN_DATES_MAX, RUN_PLANS, CHECK_RESULTS, COLUMN_NAME, COLUMN_TYPES, DATE_STATES, DB_TARGETS, HISTORY_SOURCE, HISTORY_STATUSES,
   RUN_STATUSES, RUN_TIME, QUERY_CARD_ID, QUERY_CARD_NAME_MAX, QUERY_CARDS_MAX, SCHEDULER_STATES, STG_TABLE_NAME,
 } from "../imports";
 import { parseCron } from "../cron";
-import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
+import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
 import { filterSelection } from "./filter-selection";
 import { categorySelection, ReconCategoryRef } from "./recon-categories";
 
-export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS };
+export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS };
 
 const realDate = (d: string) => { const t = Date.parse(`${d}T00:00:00Z`); return !Number.isNaN(t) && new Date(t).toISOString().startsWith(d); };
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(realDate, "Not a real date");
@@ -161,6 +161,8 @@ export const ImportRunDto = z.object({
    * connection). 0 normally; the log shows "connected after N refused attempts".
    */
   refused: z.object({ staging: z.number().int(), dwh: z.number().int() }),
+  /** The job it ran (POST …/run answers it), so the screen that asked follows exactly this run; null for a run before it was kept. */
+  jobId: z.string().nullable(),
 });
 export type ImportRunDto = z.infer<typeof ImportRunDto>;
 
@@ -378,6 +380,14 @@ const monitorFilters = {
 export const ImportMonitorReconQuery = ListQuery.extend({ ...monitorFilters, sort: sortParam(IMPORT_MONITOR_RECON_SORTS), category: categorySelection().optional() });
 export type ImportMonitorReconQuery = z.infer<typeof ImportMonitorReconQuery>;
 
+/**
+ * GET /api/imports/monitoring/by-feed (and /facets): Monitoring by feed, one row per feed (every feed, also those in no
+ * recon the caller may see); `q` matches a feed, recon or category name; `category` = ids and/or "none": a feed matches
+ * when one of its recons the caller may see is in it (a feed in no such recon matches no category).
+ */
+export const ImportMonitorFeedQuery = ListQuery.extend({ ...monitorFilters, sort: sortParam(IMPORT_MONITOR_FEED_SORTS), category: categorySelection().optional() });
+export type ImportMonitorFeedQuery = z.infer<typeof ImportMonitorFeedQuery>;
+
 /** GET /api/imports/monitoring/feeds: the two sections outside the recons table, with the table's search and filters. */
 export const ImportMonitorSectionQuery = z.object(monitorFilters);
 export type ImportMonitorSectionQuery = z.infer<typeof ImportMonitorSectionQuery>;
@@ -389,6 +399,17 @@ export type ImportMonitorSectionQuery = z.infer<typeof ImportMonitorSectionQuery
  */
 export const ImportMonitorSectionsDto = z.object({ hidden: z.array(ImportMonitorFeedDto), unread: z.array(ImportMonitorFeedDto) });
 export type ImportMonitorSectionsDto = z.infer<typeof ImportMonitorSectionsDto>;
+
+/**
+ * A row of Monitoring by feed: the feed (ImportMonitorFeedDto), the recons the caller may see that read it (by category
+ * order, then name) and why there are none: `reach` = `recons` (it has some), `hidden` (a published source reads it but
+ * no recon the caller may see uses it), `unread` (no published source reads its table yet).
+ */
+export const ImportMonitorFeedRowDto = ImportMonitorFeedDto.extend({
+  recons: z.array(z.object({ id: z.string(), name: z.string(), space: z.object({ id: z.string(), name: z.string() }), category: ReconCategoryRef.nullable() })),
+  reach: z.enum(["recons", "hidden", "unread"]),
+});
+export type ImportMonitorFeedRowDto = z.infer<typeof ImportMonitorFeedRowDto>;
 
 /** GET /api/imports/monitoring/feeds/{feedId}: `month` YYYY-MM, default D-1's month. */
 export const ImportFeedMonitorQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() });
@@ -413,6 +434,8 @@ export const ImportFeedMonitorDto = z.object({
   recons: z.array(z.object({ id: z.string(), name: z.string(), space: z.object({ id: z.string(), name: z.string() }), category: ReconCategoryRef.nullable() })),
   /** A published source reads it but no recon above does ("Not in a recon you can see"). */
   hidden: z.boolean(),
+  /** Why its dates can't run by hand yet (setup not complete, no host connection), or null. */
+  runBlocked: z.string().nullable(),
   month: z.string(),
   /** Every day of `month`, first to last. */
   days: z.array(ImportCalendarDayDto),
@@ -526,13 +549,38 @@ export type ImportAddColumnBody = z.infer<typeof ImportAddColumnBody>;
 /** POST /api/imports/feeds/{feedId}/scheduler. */
 export const ImportSchedulerBody = z.strictObject({ on: z.boolean() });
 export type ImportSchedulerBody = z.infer<typeof ImportSchedulerBody>;
-/** POST …/run: the MIS dates from–to (at most 62), read again even when imported (`force`), or a dry run. */
-export const ImportRunBody = z.strictObject({ from: isoDate, to: isoDate, dryRun: z.boolean().default(false), force: z.boolean().default(false) })
-  .refine((b) => b.from <= b.to, "From must be on or before To.")
-  .refine((b) => (Date.parse(b.to) - Date.parse(b.from)) / 86_400_000 < 62, "Run at most 62 dates at a time.");
+/**
+ * POST …/run: one run, now, of exactly these MIS dates (any of them, in any order; at most RUN_DATES_MAX; each from the
+ * feed's first MIS date to yesterday, WIB). Whatever each date's state: not loaded = loaded, FAILED = released (its
+ * import.retry entry) and read again, IMPORTED or RERUN = read again and its rows replaced. `dryRun`: each date read and
+ * checked, nothing written (no release either).
+ */
+export const ImportRunBody = z.strictObject({
+  dates: z.array(isoDate).min(1).max(RUN_DATES_MAX).refine((d) => new Set(d).size === d.length, "Each MIS date once."),
+  dryRun: z.boolean().default(false),
+});
 export type ImportRunBody = z.infer<typeof ImportRunBody>;
-export const ImportRunStartedDto = z.object({ jobId: z.string(), dates: z.array(z.string()) });
+/** The run queued: its job, its dates (oldest first) and what it does with each (RUN_PLANS). */
+export const ImportRunStartedDto = z.object({
+  jobId: z.string(),
+  dates: z.array(z.string()),
+  dryRun: z.boolean(),
+  plan: z.array(z.object({ date: z.string(), plan: z.enum(RUN_PLANS) })),
+});
 export type ImportRunStartedDto = z.infer<typeof ImportRunStartedDto>;
+/** GET …/run-plan: the dates of a run to come, comma separated (as POST …/run takes them, 1 to RUN_DATES_MAX). */
+export const ImportRunPlanQuery = z.object({
+  dates: z.string().regex(new RegExp(`^\\d{4}-\\d{2}-\\d{2}(,\\d{4}-\\d{2}-\\d{2}){0,${RUN_DATES_MAX - 1}}$`), "MIS dates as YYYY-MM-DD, comma separated, at most 62.")
+    .refine((v) => v.split(",").every(realDate), "Not a real date"),
+});
+export type ImportRunPlanQuery = z.infer<typeof ImportRunPlanQuery>;
+/** What a run of these dates would do now (each date's plan from history, oldest first), and why the feed can't run yet, or null. */
+export const ImportRunPlanDto = z.object({
+  dates: z.array(z.string()),
+  plan: z.array(z.object({ date: z.string(), plan: z.enum(RUN_PLANS) })),
+  blocked: z.string().nullable(),
+});
+export type ImportRunPlanDto = z.infer<typeof ImportRunPlanDto>;
 /** POST …/rerun and …/retry: one MIS date. */
 export const ImportDateBody = z.strictObject({ date: isoDate });
 export type ImportDateBody = z.infer<typeof ImportDateBody>;

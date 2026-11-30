@@ -17,6 +17,6 @@ export async function beat(on: Tx): Promise<void> {
 export function importsHandlers(on: Tx): Partial<Record<QueueName, JobHandler>> {
   return {
     "imports.beat": () => beat(on),
-    "imports.run": async (job) => { await runJob(on, job.data as RunJob); },
+    "imports.run": async (job) => { await runJob(on, job.data as RunJob, Date.now(), { jobId: job.id }); },
   };
 }

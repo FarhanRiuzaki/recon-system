@@ -1,20 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { type ReactNode, useMemo } from "react";
-import { type Column, ColumnsMenu, DataTable, Failure, FilterChecks, FilterLayout, FilterSearch, Notice, Panel, RelativeTime, StatusChip, Toolbar, Truncate } from "@starterkit/ui/ds";
+import { type Column, ColumnsMenu, DataTable, Failure, FilterChecks, FilterLayout, FilterSearch, Notice, Panel, RelativeTime, Segmented, StatusChip, Toolbar, Truncate } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatNumber } from "@starterkit/ui/lib/format";
 import { CELL_TRUNCATE } from "@starterkit/ui/ui/table";
 import { NetworkIcon, UploadIcon } from "@starterkit/ui/ui/icons";
 import { BRAND } from "@starterkit/shared/brand";
-import type { ImportMonitorFeedDto, ImportMonitorReconDto, ImportMonitorSectionsDto } from "@starterkit/shared/contracts/imports";
+import type { ImportMonitorFeedDto, ImportMonitorFeedRowDto, ImportMonitorReconDto, ImportMonitorSectionsDto } from "@starterkit/shared/contracts/imports";
 import { ARRIVED_STATES, DATE_STATES_WORST_FIRST, type DateState, SCHEDULER_STATES } from "@starterkit/shared/imports";
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { errorText } from "@/lib/client/api";
 import { useReconCategories } from "@/lib/client/use-recon-categories";
 import { useTableQuery } from "@/lib/client/use-table-query";
-import { IMPORT_MONITOR_RECONS, type ImportMonitorFilters } from "@/lib/shared/queries-imports";
+import { IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, type ImportMonitorFilters, MONITOR_VIEWS, type MonitorView, monitorViewOf } from "@/lib/shared/queries-imports";
 import { categoryFilterOptions, categoryValueLabel, UNCATEGORIZED_LABEL } from "@/lib/shared/recon-categories";
 import { withCounts } from "@/lib/shared/table-state";
 import { FeedStrip, Punctuality, StripHelp, StripKey } from "./feed-strip";
@@ -23,9 +23,19 @@ import { monitorFeedHref } from "./monitoring-model";
 import { MONITOR_POLL_MS, useMonitorSections } from "./use-imports";
 
 const poll = () => MONITOR_POLL_MS;
-/** The recons table's query (URL state, rows, counts), read again every minute; the page holds it, so the summary card filters it too. */
-export const useMonitorRecons = () => useTableQuery<ImportMonitorReconDto, ImportMonitorFilters>(IMPORT_MONITOR_RECONS, true, poll);
-export type MonitorTable = ReturnType<typeof useMonitorRecons>;
+/**
+ * Monitoring's two tables (by recon, by feed: `?view=`), each read only while shown and again every minute; they share
+ * the URL's filters. The page holds them, so the summary card filters the one shown.
+ */
+export function useMonitorTables() {
+  const view = monitorViewOf(useSearchParams().get("view"));
+  const recons = useTableQuery<ImportMonitorReconDto, ImportMonitorFilters>(IMPORT_MONITOR_RECONS, view === "recon", poll);
+  const feeds = useTableQuery<ImportMonitorFeedRowDto, ImportMonitorFilters>(IMPORT_MONITOR_FEEDS, view === "feed", poll);
+  return { view, recons, feeds, shown: view === "feed" ? feeds : recons };
+}
+export type MonitorTables = ReturnType<typeof useMonitorTables>;
+/** The id of the shown table's region: a summary part scrolls and moves focus to it. */
+export const MONITOR_TABLE_ID = "monitor-table";
 
 const LINK = "font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 const NONE = <span className="text-fg-3">–</span>;
@@ -114,8 +124,12 @@ function columns(date: string | null): Column<ImportMonitorReconDto>[] {
  * feeds as lines across the feed columns (one block per feed on a phone). Then the feeds outside the table: those no
  * recon the viewer sees reads, and those no source reads yet. `t` is the page's table query (the summary card filters it too).
  */
-export function MonitorRecons({ t, date }: { t: MonitorTable; date: string | null }) {
+export function MonitorRecons({ tables, date }: { tables: MonitorTables; date: string | null }) {
+  const { view, recons, feeds } = tables;
+  const t = tables.shown;
   const f = t.state;
+  const pathname = usePathname();
+  const sp = useSearchParams();
   const categories = useReconCategories().data?.items;
   const categoryOptions = useMemo(() => categoryFilterOptions(categories ?? []), [categories]);
   const fields = useMemo(() => [
@@ -124,41 +138,105 @@ export function MonitorRecons({ t, date }: { t: MonitorTable; date: string | nul
     { key: "scheduler", label: "Scheduler", multiple: true, format: schedulerLabel },
     { key: "category", label: "Category", multiple: true, format: (v: string) => categoryValueLabel(categories, v) },
   ] as const, [categories]);
-  const cols = useMemo(() => columns(date), [date]);
+  const reconCols = useMemo(() => columns(date), [date]);
+  const feedCols = useMemo(() => feedColumns(date), [date]);
   const filtered = f.q !== "" || f.state !== "" || f.scheduler !== "" || f.category !== "";
+  /** Another view: the same filters and sort, from its first page (a history entry, as a filter: Back undoes it). */
+  const show = (next: MonitorView) => {
+    const q = new URLSearchParams(sp.toString());
+    q.delete("page");
+    if (next === "feed") q.set("view", "feed"); else q.delete("view");
+    window.history.pushState(null, "", q.size ? `${pathname}?${q}` : pathname);
+  };
+  const switcher = <Segmented label="Show" value={view} onChange={show} options={MONITOR_VIEWS} />;
   return (
     <>
-      {t.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the recons; showing the ones loaded before. {errorText(t.staleError)}</Notice>}
+      {t.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the {view === "feed" ? "feeds" : "recons"}; showing the ones loaded before. {errorText(t.staleError)}</Notice>}
       {t.viewNotRemembered && <Notice>This filter selection works at this URL, but is too long to remember in navigation. Save a named view to reopen it.</Notice>}
       <FilterLayout<ImportMonitorFilters> busy={t.paging.busy} values={{ q: f.q, state: f.state, scheduler: f.scheduler, category: f.category }} defaults={FILTER_DEFAULTS} fields={fields}
-        description="Narrow the recons to the ones you need. Search, state and scheduler also narrow the feeds outside them; category doesn't, since those feeds are in no recon you can see."
+        description={view === "feed"
+          ? "Narrow the feeds to the ones you need. Category keeps the feeds a recon of that category reads."
+          : "Narrow the recons to the ones you need. Search, state and scheduler also narrow the feeds outside them; category doesn't, since those feeds are in no recon you can see."}
         onApply={(values, options) => t.set(values, options)} filters={(draft, patch) => <>
-          <FilterSearch label="Search recons and feeds" value={draft.q} onChange={(q) => patch({ q })} placeholder="Recon, category or feed" />
+          <FilterSearch label={view === "feed" ? "Search feeds" : "Search recons and feeds"} value={draft.q} onChange={(q) => patch({ q })} placeholder="Recon, category or feed" />
           <FilterChecks label="State" value={draft.state} options={withCounts(STATE_OPTIONS, t.facets?.state)} onChange={(state) => patch({ state })} />
           <FilterChecks label="Scheduler" value={draft.scheduler} options={withCounts(SCHEDULER_OPTIONS, t.facets?.scheduler)} onChange={(scheduler) => patch({ scheduler })} />
           <FilterChecks label="Category" value={draft.category} options={withCounts(categoryOptions, t.facets?.category)} onChange={(category) => patch({ category })} />
         </>}>
         {({ summary }) => (
           <div className="grid gap-section">
-            <section id="monitor-recons" aria-label="Recons" tabIndex={-1} className="grid min-w-0 scroll-mt-20 outline-none">
-              <Panel flush icon={NetworkIcon} title="Recons by category" count={t.count} legend={DATE_LEGEND}
-                description={`Each recon that reads a feed, with its feeds' ${misName(date)}, the worst first.`}
-                toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={cols} hidden={t.hidden} onChange={t.setHidden} /></>}>{null}</Toolbar>}>
-                {summary}
-                <DataTable label="Recons" columns={cols} hidden={t.hidden} rows={t.rows} rowKey={(r) => r.id} loading={t.loading} group={reconGroup}
-                  sort={t.sort} onSortChange={t.onSortChange} paging={t.paging}
-                  error={t.loadError ? { title: "Couldn't load recons", cause: errorText(t.loadError), onRetry: () => void t.query.refetch() } : null}
-                  empty={filtered
-                    ? { icon: NetworkIcon, title: "No recons match", description: "Change the search or filters, or clear them to see every recon." }
-                    : { icon: NetworkIcon, title: "No recon reads a feed yet", description: "A recon appears here once it is published with a source that reads a feed's table." }} />
-              </Panel>
+            <section id={MONITOR_TABLE_ID} aria-label={view === "feed" ? "Feeds" : "Recons"} tabIndex={-1} className="grid min-w-0 scroll-mt-20 outline-none">
+              {view === "feed" ? (
+                <Panel flush icon={UploadIcon} title="All feeds" count={feeds.count} legend={DATE_LEGEND}
+                  description={`Every feed with its ${misName(date)} and the recons that read it, the worst first.`}
+                  toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={feedCols} hidden={feeds.hidden} onChange={feeds.setHidden} /></>}>{switcher}</Toolbar>}>
+                  {summary}
+                  <DataTable label="Feeds" rowHeight="identity" columns={feedCols} hidden={feeds.hidden} rows={feeds.rows} rowKey={(r) => r.id} loading={feeds.loading}
+                    sort={feeds.sort} onSortChange={feeds.onSortChange} paging={feeds.paging}
+                    error={feeds.loadError ? { title: "Couldn't load feeds", cause: errorText(feeds.loadError), onRetry: () => void feeds.query.refetch() } : null}
+                    empty={filtered
+                      ? { icon: UploadIcon, title: "No feeds match", description: "Change the search or filters, or clear them to see every feed." }
+                      : { icon: UploadIcon, title: "No feeds yet", description: "Feeds appear here once one is created." }} />
+                </Panel>
+              ) : (
+                <Panel flush icon={NetworkIcon} title="Recons by category" count={recons.count} legend={DATE_LEGEND}
+                  description={`Each recon that reads a feed, with its feeds' ${misName(date)}, the worst first.`}
+                  toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={reconCols} hidden={recons.hidden} onChange={recons.setHidden} /></>}>{switcher}</Toolbar>}>
+                  {summary}
+                  <DataTable label="Recons" columns={reconCols} hidden={recons.hidden} rows={recons.rows} rowKey={(r) => r.id} loading={recons.loading} group={reconGroup}
+                    sort={recons.sort} onSortChange={recons.onSortChange} paging={recons.paging}
+                    error={recons.loadError ? { title: "Couldn't load recons", cause: errorText(recons.loadError), onRetry: () => void recons.query.refetch() } : null}
+                    empty={filtered
+                      ? { icon: NetworkIcon, title: "No recons match", description: "Change the search or filters, or clear them to see every recon." }
+                      : { icon: NetworkIcon, title: "No recon reads a feed yet", description: "A recon appears here once it is published with a source that reads a feed's table." }} />
+                </Panel>
+              )}
             </section>
-            <MonitorSections filtered={f.q !== "" || f.state !== "" || f.scheduler !== ""} />
+            {/* by feed, every feed is in the table: the sections would repeat it */}
+            {view === "recon" && <MonitorSections filtered={f.q !== "" || f.state !== "" || f.scheduler !== ""} />}
           </div>
         )}
       </FilterLayout>
     </>
   );
+}
+
+/** Where a feed is read, by feed: "Category › Recon" a line each, or why none. */
+function ReconsOf({ f }: { f: ImportMonitorFeedRowDto }) {
+  if (!f.recons.length) return <span className="text-fg-3">{f.reach === "hidden" ? "Not in a recon you can see" : "No source reads it yet"}</span>;
+  return (
+    <ul className="grid gap-0.5">
+      {f.recons.map((r) => (
+        <li key={r.id} className="min-w-0">
+          <Truncate title={`${r.category?.name ?? UNCATEGORIZED_LABEL} › ${r.name}`}>
+            <span className="text-fg-3">{r.category?.name ?? UNCATEGORIZED_LABEL} › </span>
+            <Link href={`/spaces/${encodeURIComponent(r.space.id)}/recons/${encodeURIComponent(r.id)}`} className={LINK}>{r.name}</Link>
+          </Truncate>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+/** Monitoring by feed: one row per feed, its name the way to its page. */
+function feedColumns(date: string | null): Column<ImportMonitorFeedRowDto>[] {
+  return [
+    { key: "name", header: "Feed", sortable: true, mobile: "title", className: "min-w-48", cell: (f) => (
+      <span className="grid min-w-0 max-w-80">
+        <Truncate title={f.name}><Link href={monitorFeedHref(f.id)} className={LINK}>{f.name}</Link></Truncate>
+        {f.table && <span className="truncate font-mono text-caption text-fg-3">{f.table}</span>}
+      </span>
+    ) },
+    { key: "recons", header: "Recons", mobile: "meta", className: "min-w-48 max-w-80", cell: (f) => <ReconsOf f={f} /> },
+    { key: "worst", header: "State", sortable: true, mobile: "meta", help: `The feed's ${misName(date)}.`, cell: (f) => <FeedState f={f} /> },
+    { key: "strip", header: "Last 14 MIS dates", mobile: "hidden", help: <StripKey />, cell: (f) => <FeedStrip strip={f.strip} /> },
+    { key: "arrival", header: "Last arrival", mobile: "hidden", className: "whitespace-nowrap", cell: (f) => <Arrived f={f} /> },
+    { key: "scheduler", header: "Scheduler", mobile: "meta", cell: (f) => <Scheduler f={f} /> },
+    { key: "nextRun", header: "Next run", mobile: "hidden", defaultHidden: true, className: "whitespace-nowrap", cell: (f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE) },
+    { key: "punctuality", header: "On time", mobile: "meta", className: "whitespace-nowrap",
+      help: `The share of the last 30 MIS dates that arrived by their due time, and their median arrival (${APP_TIME_ZONE_LABEL}, the day after the MIS date).`,
+      cell: (f) => <Punctuality p={f.punctuality} inline /> },
+  ];
 }
 
 /**

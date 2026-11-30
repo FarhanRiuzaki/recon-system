@@ -20,7 +20,8 @@ import { ArrivalsTimeline } from "./arrivals-timeline";
 import { AttentionPanel } from "./attention-panel";
 import { ConnectionsPanel } from "./connections-panel";
 import { dateChip, markColor, NEW_FEED_REASON } from "./import-model";
-import { MonitorRecons, type MonitorTable, useMonitorRecons } from "./monitor-recons";
+import { MONITOR_TABLE_ID, MonitorRecons, type MonitorTables, useMonitorTables } from "./monitor-recons";
+import { RunWatchers } from "./run-watch";
 import { MONITORING_SHAPE } from "./shapes";
 import { NOT_SET_UP_NOTE, notSetUp, useMonitoring } from "./use-imports";
 
@@ -38,7 +39,7 @@ const day = (d: string) => formatDate(appDayStart(d));
  */
 export function MonitoringPage() {
   const q = useMonitoring();
-  const t = useMonitorRecons();
+  const tables = useMonitorTables();
   const skeleton = useDelayedFlag(!q.data && !q.error);
   if (q.error && !q.data && notSetUp(q.error)) {
     return <div className="grid gap-section">
@@ -55,7 +56,7 @@ export function MonitoringPage() {
       {m && q.error ? <Notice tone="warn" live>Couldn&apos;t refresh monitoring; showing what was loaded at {formatTime(Date.parse(m.now))}. {errorText(q.error)}</Notice> : null}
       {m ? <>
         <div className="grid gap-section md:grid-cols-2">
-          <Summary m={m} t={t} />
+          <Summary m={m} t={tables.shown} />
           <AttentionPanel m={m} />
         </div>
         <ConnectionsPanel connections={m.connections} />
@@ -63,9 +64,10 @@ export function MonitoringPage() {
         <Panel><Failure title="Couldn't load monitoring" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel>
       )}
       <FilterSurface>
-        <MonitorRecons t={t} date={m?.date ?? null} />
+        <MonitorRecons tables={tables} date={m?.date ?? null} />
       </FilterSurface>
       <ArrivalsTimeline />
+      <RunWatchers />
     </div>
   );
 }
@@ -75,7 +77,7 @@ export function MonitoringPage() {
  * Failed, is the one to act on): a part shows the recons with a feed in that state (the table's State filter); a state
  * selected that now counts none keeps its pressed row at 0.
  */
-function Summary({ m, t }: { m: ImportMonitoringDto; t: MonitorTable }) {
+function Summary({ m, t }: { m: ImportMonitoringDto; t: MonitorTables["shown"] }) {
   const selected = selectionValues(t.state.state);
   const parts = SUMMARY_STATES.filter((s) => s !== "rerun" || m.summary.rerun || selected.includes(s)).map((s) => {
     const chip = dateChip(s);
@@ -87,14 +89,14 @@ function Summary({ m, t }: { m: ImportMonitoringDto; t: MonitorTable }) {
     t.set({ state: selectionState(DATE_STATES.filter((s) => next.includes(s))) });
     // a state added: the recons it shows, with focus there; one removed leaves focus on the card
     if (adding) {
-      const table = document.getElementById("monitor-recons");
+      const table = document.getElementById(MONITOR_TABLE_ID);
       table?.scrollIntoView({ block: "start" });
       table?.focus({ preventScroll: true });
     }
   }
   return (
     <BreakdownCard className="h-full" icon={CalendarIcon} title={`MIS date ${day(m.date)}`} unit="feeds" order="given" otherLabel="Other states"
-      description="Every feed by the state of yesterday's MIS date. Select a state to show the recons with a feed in it."
+      description="Every feed by the state of yesterday's MIS date. Select a state to show only the recons, or feeds, in it."
       parts={parts} onSelect={pick} selected={selected}
       empty={{ title: "No feed is due yet", description: "Feeds appear here once their first MIS date has passed." }} />
   );

@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportRunPlanDto",
+  "type": "object",
+  "properties": {
+    "dates": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "plan": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "plan": {
+            "type": "string",
+            "enum": [
+              "load",
+              "retry",
+              "reread",
+              "held"
+            ]
+          }
+        },
+        "required": [
+          "date",
+          "plan"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "blocked": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "dates",
+    "plan",
+    "blocked"
+  ],
+  "additionalProperties": false
+}

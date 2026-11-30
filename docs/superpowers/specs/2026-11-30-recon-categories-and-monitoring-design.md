@@ -100,6 +100,21 @@ Management by exception: the first screen answers "is there anything to do?".
 
 The old date grid leaves the main page. Every region keeps the five states; lists are server-side.
 
+10. **One action to run dates** (owner, 30 Nov): a feed's calendar chooses MIS dates (a press toggles a day, Shift
+   extends from the last one; days not due, before the first MIS date or held by a stopped run can't be chosen and say
+   why) and "Run N dates…" opens one dialog: per date what happens from its state (not loaded = load, Failed = released
+   then read again, Imported / Late / Rerun = read again, rows replaced), a Dry run switch, Start = one run now of exactly
+   those dates (`POST …/run { dates, dryRun }`; the dialog first asks `GET …/run-plan` what the run would do, and
+   replacing rows is confirmed). Needs attention only points (owner, 30 Nov): each item is one link to its feed's page,
+   its missing, failed or late dates chosen on the calendar (`?dates=`, read once); a stuck run leads to the Runs log
+   and a held lock to the feed's page, where Release lives. The run is followed by its job until it ends (the page
+   refreshes as it moves, its result a toast). Runs of one feed never work at once: a scheduled one meeting a live run
+   is recorded as skipped, a manual one waits. Rerun and Retry leave the date's details (Release stays); the Schedule
+   tab's Run now becomes a pointer to the calendar.
+11. **By recon | By feed** (owner, 30 Nov): the table panel switches between the recons by category and every feed flat
+   (`GET /api/imports/monitoring/by-feed` + facets, each feed with the recons the viewer may see, or why none); the view
+   is in the URL and saved views, the filters are shared.
+
 E2E coverage (web, 30 Nov): the E2E stack has no staging database, so every Monitoring read answers 409 "staging isn't
 set up". `responsive.spec.ts` and `a11y.spec.ts` cover /imports/monitoring and /imports/monitoring/[feedId] in that
 state; `no-flicker.spec.ts` leaves them out (a non-200 read isn't prefetched, so the browser reads it after hydration)

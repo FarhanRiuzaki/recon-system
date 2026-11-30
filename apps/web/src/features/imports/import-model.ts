@@ -23,7 +23,7 @@ export const DATE_DESCRIPTION: Record<DateState, string> = {
   imported: "Loaded into the staging table before its due time.",
   late: "Loaded, but after its due time.",
   missing: "Past its due time and still not loaded. Check the source and the scheduler.",
-  failed: "The load failed. Open the date for the error, fix the cause, then retry it.",
+  failed: "The load failed. Open the date for the error, fix the cause, then run the date again.",
   rerun: "Set to load again: the next run reads it from the source and replaces its rows.",
 };
 export const DATE_LEGEND = (Object.keys(DATE_DESCRIPTION) as DateState[]).map((s) => ({ ...dateChip(s), description: DATE_DESCRIPTION[s] }));
