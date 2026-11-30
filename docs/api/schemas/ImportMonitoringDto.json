@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportMonitoringDto",
+  "type": "object",
+  "properties": {
+    "now": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string"
+    },
+    "workerAlive": {
+      "type": "boolean"
+    },
+    "feeds": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "summary": {
+      "type": "object",
+      "propertyNames": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "not_ready",
+          "imported",
+          "late",
+          "missing",
+          "failed",
+          "rerun"
+        ]
+      },
+      "additionalProperties": {
+        "type": "integer",
+        "minimum": -9007199254740991,
+        "maximum": 9007199254740991
+      },
+      "required": [
+        "waiting",
+        "not_ready",
+        "imported",
+        "late",
+        "missing",
+        "failed",
+        "rerun"
+      ]
+    },
+    "attention": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "worker_down",
+              "missing",
+              "failed",
+              "stuck",
+              "lock_left",
+              "connection_failing",
+              "last_run_failed",
+              "missed",
+              "late",
+              "refusals"
+            ]
+          },
+          "feed": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "path": {
+            "type": "object",
+            "properties": {
+              "category": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "recon": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "moreRecons": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "feed": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "category",
+              "recon",
+              "moreRecons",
+              "feed"
+            ],
+            "additionalProperties": false
+          },
+          "dates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "since": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string",
+            "enum": [
+              "run",
+              "retry",
+              "release",
+              "open"
+            ]
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "staging",
+                  "dwh"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "feed",
+          "path",
+          "dates",
+          "since",
+          "message",
+          "action",
+          "runId",
+          "target"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "connections": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "target": {
+            "type": "string",
+            "enum": [
+              "staging",
+              "dwh"
+            ]
+          },
+          "host": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lastHour": {
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "refused": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "attempts",
+              "refused"
+            ],
+            "additionalProperties": false
+          },
+          "day": {
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "refused": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "attempts",
+              "refused"
+            ],
+            "additionalProperties": false
+          },
+          "week": {
+            "type": "object",
+            "properties": {
+              "attempts": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "refused": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "attempts",
+              "refused"
+            ],
+            "additionalProperties": false
+          },
+          "lastRefusedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "often": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "target",
+          "host",
+          "database",
+          "lastHour",
+          "day",
+          "week",
+          "lastRefusedAt",
+          "often"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "now",
+    "date",
+    "workerAlive",
+    "feeds",
+    "summary",
+    "attention",
+    "connections"
+  ],
+  "additionalProperties": false
+}

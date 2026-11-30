@@ -4,7 +4,7 @@
 // the sources shared to it; the queries also filter by space themselves, so an answer never depends on the role the
 // pool connects as. A change locks the source row first, so changes to one source run one after the other.
 import { isSuperadmin } from "@starterkit/shared/permissions";
-import type { Page } from "@starterkit/shared/contracts/common";
+import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type { ActivityDto, TargetActivityQuery } from "@starterkit/shared/contracts/audit";
 import type {
   ConnectionTestDto, CreateSourceBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceColumnsDto, SourceConnectionDto,
@@ -27,7 +27,7 @@ import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
 import { CATALOG_COUNT_CAP, type Column, type Connector, ConnectorError, connectorFor, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
-import { reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources } from "../recon";
+import { reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -129,26 +129,38 @@ const ofSource = (s: SourceRow) => and(eq(sourceVersions.spaceId, s.spaceId), eq
 const stateOf = (s: SourceRow, published: number | null, health: { state: string } | null | undefined): SourceStateFilter =>
   published === null ? "draft" : s.status === "paused" ? "paused" : health?.state === "healthy" ? "healthy" : "attention";
 
+// at most one published version per source (source_versions_published_key)
+const publishedOf = and(eq(sourceVersions.spaceId, sources.spaceId), eq(sourceVersions.sourceId, sources.id), eq(sourceVersions.status, "published"));
+/**
+ * The sources of the list's search and filters, with their published version: `where` keeps those the space may read
+ * that `q`, the column part of `state` and `category` (sources a published recon of the space reads, by its Recon
+ * category) keep. Healthy and attention are judged after (the health judged now): `judged` says to.
+ */
+function sourceQuery(tx: InTx, spaceId: string, q: Pick<SourceListQuery, "q" | "state" | "category">) {
+  const like = q.q?.trim() ? `%${likeEscape(q.q.trim())}%` : null;
+  const hasPublished = exists(tx.select(one).from(sourceVersions).where(publishedOf));
+  const byState: Record<SourceStateFilter, SQL | undefined> = {
+    draft: not(hasPublished), paused: and(hasPublished, eq(sources.status, "paused")),
+    healthy: and(hasPublished, ne(sources.status, "paused")), attention: and(hasPublished, ne(sources.status, "paused")),
+  };
+  const where = and(visibleIn(tx, spaceId), like ? or(ilike(sources.code, like), ilike(sources.name, like)) : undefined, q.state ? byState[q.state] : undefined,
+    sourceCategoryFilter(tx, spaceId, sources.id, q.category));
+  const rows = tx.select({ s: sources, published: sourceVersions.version, spec: sourceVersions.spec }).from(sources).leftJoin(sourceVersions, publishedOf).where(where).$dynamic();
+  return { where, rows, judged: q.state === "healthy" || q.state === "attention" };
+}
+
 /**
  * One page of the sources the space may read (its own and those shared to it), name A–Z unless `sort` says otherwise;
  * `state` keeps those of one SOURCE_STATE_FILTERS state. Draft and paused are columns; healthy and attention are the
  * health judged now, so for them every candidate is judged and the page cut after. ponytail: fine for the tens of
  * sources a space reads; a stored health column if a space grows to thousands.
+ * `category` keeps the sources a published recon of the space reads, by its Recon category.
  */
 export function sourcePage(ctx: Ctx, q: SourceListQuery): Promise<Page<SourceRowDto>> {
   return inSpace(ctx, async (tx, spaceId) => {
-    const like = q.q?.trim() ? `%${likeEscape(q.q.trim())}%` : null;
-    // at most one published version per source (source_versions_published_key)
-    const published = and(eq(sourceVersions.spaceId, sources.spaceId), eq(sourceVersions.sourceId, sources.id), eq(sourceVersions.status, "published"));
-    const hasPublished = exists(tx.select(one).from(sourceVersions).where(published));
-    const byState: Record<SourceStateFilter, SQL | undefined> = {
-      draft: not(hasPublished), paused: and(hasPublished, eq(sources.status, "paused")),
-      healthy: and(hasPublished, ne(sources.status, "paused")), attention: and(hasPublished, ne(sources.status, "paused")),
-    };
-    const where = and(visibleIn(tx, spaceId), like ? or(ilike(sources.code, like), ilike(sources.name, like)) : undefined, q.state ? byState[q.state] : undefined);
-    const rows = tx.select({ s: sources, published: sourceVersions.version, spec: sourceVersions.spec }).from(sources).leftJoin(sourceVersions, published).where(where).$dynamic();
+    const { where, rows, judged } = sourceQuery(tx, spaceId, q);
     const orderBy = sortSql(q.sort, { name: sql`lower(${sources.name})`, createdAt: sources.createdAt }, "name", sources.id);
-    if (q.state === "healthy" || q.state === "attention") {
+    if (judged) {
       const all = await rows.orderBy(...orderBy);
       const { states, owners } = await readModel(tx, all, spaceId);
       const kept = all.filter((r) => stateOf(r.s, r.published, states.get(r.s.id)?.health) === q.state);
@@ -160,6 +172,22 @@ export function sourcePage(ctx: Ctx, q: SourceListQuery): Promise<Page<SourceRow
     const { states, owners } = await readModel(tx, page.items, spaceId);
     const extras = await rowExtras(tx, page.items, spaceId, isSourceAdmin(ctx), states);
     return { ...page, items: page.items.map((r) => rowDto(r.s, r.published, spaceId, owners, states.get(r.s.id), extras.get(r.s.id))) };
+  });
+}
+
+/**
+ * GET …/sources/facets: per Recon category of the space's published recons ("none" = Uncategorized), how many of the
+ * sources the list's other filters keep they read.
+ */
+export function sourceFacets(ctx: Ctx, q: SourceListQuery): Promise<FacetsDto> {
+  return inSpace(ctx, async (tx, spaceId) => {
+    const { rows, judged } = sourceQuery(tx, spaceId, { ...q, category: undefined });
+    let kept = await rows;
+    if (judged) {
+      const { states } = await readModel(tx, kept, spaceId);
+      kept = kept.filter((r) => stateOf(r.s, r.published, states.get(r.s.id)?.health) === q.state);
+    }
+    return { category: await sourceCategoryCounts(tx, spaceId, kept.map((r) => r.s.id)) };
   });
 }
 

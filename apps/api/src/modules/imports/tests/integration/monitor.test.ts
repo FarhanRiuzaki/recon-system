@@ -8,7 +8,8 @@ import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { historyRow, resetStaging } from "../../../../../test/helpers/staging";
 import { db } from "../../../../kernel/db";
 import { users } from "../../../users";
-import { issues, monitor } from "../../monitor";
+import { monitor } from "../../monitor";
+import { issues } from "../../monitoring";
 import { jakartaAt } from "../../rules";
 import { importChecks, importFeeds, importHeartbeat, importRuns } from "../../schema";
 import { beat } from "../../worker";
@@ -89,12 +90,12 @@ describe("monitor", () => {
     expect((await monitor({}, NOW)).workerAlive).toBe(false);
   });
 
-  it("the badge counts missing and failed cells, bad schedulers and a down worker while a scheduler is on", async () => {
-    // KAI: 5 missing (31 Oct – 4 Nov) + missed; Garuda: 2 missing (3–4 Nov); worker down (KAI is on)
-    expect(await issues(NOW)).toEqual({ count: 5 + 1 + 2 + 1 });
+  it("the badge counts Needs attention's items: one per feed and kind (its dates together), bad schedulers, a down worker while a scheduler is on", async () => {
+    // KAI: missing (31 Oct – 4 Nov, one item) + missed; Garuda: missing (3–4 Nov); worker down (KAI is on)
+    expect(await issues(NOW)).toEqual({ count: 1 + 1 + 1 + 1 });
     await historyRow({ source: "GARUDA_TLHIST", date: "2026-11-03", status: "IMPORTED", createdAt: "2026-11-03T23:00:00Z" });
     await db.update(importFeeds).set({ schedulerOn: false }).where(eq(importFeeds.id, kai));
-    expect(await issues(NOW)).toEqual({ count: 5 + 1 });
+    expect(await issues(NOW)).toEqual({ count: 2 });
   });
 
   it("the route: import.view, staging dates, a feed's date opened, and a bad date is 404", async () => {

@@ -17,6 +17,9 @@ vi.mock("next/navigation", () => ({
   usePathname: () => "/spaces/sp/recons/new",
 }));
 
+// the new recon asks whether the viewer manages recon categories (Create category)
+vi.mock("@/lib/client/auth-context", () => ({ useAuth: () => ({ can: () => false }) }));
+
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 // nothing answers: what isn't seeded below stays pending
 globalThis.fetch = () => new Promise<Response>(() => {});
@@ -50,8 +53,8 @@ async function render(node: ReactNode) {
   await act(() => new Promise((r) => setTimeout(r, 0)));
 }
 afterEach(() => { act(() => root?.unmount()); root = null; localStorage.clear(); });
-/** The step's field labels, in order (a label or a legend each), without the Name and Code a new recon has on top. */
-const labels = () => [...document.querySelectorAll("form label, form legend")].map((x) => x.textContent!.trim()).filter((t) => !/^(Name|Code)\*?$/.test(t));
+/** The step's field labels, in order (a label or a legend each), without the Name, Code and Category a new recon has on top. */
+const labels = () => [...document.querySelectorAll("form label, form legend")].map((x) => x.textContent!.trim()).filter((t) => !/^(Name|Code|Category)\*?$/.test(t));
 
 describe("step 1 is the same screen for a new recon and an existing one (owner 24 Nov: harus sama)", () => {
   it("both render the same fields, in the same order, and the sources at a glance", async () => {

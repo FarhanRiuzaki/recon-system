@@ -955,3 +955,16 @@ Reference implementation: `/root/apps/import-engine/import-host` (Python, cron),
 - No maker-checker on feeds. Rollback of data is wanted later, not now.
 - Switch: every feed's scheduler starts off; import-host's cron keeps running. The owner turns the schedulers on and
   disables the cron line when they choose. No formal parallel run.
+
+## DEC-067 — Recon categories; Import Monitoring by exception, grouped by category and recon
+
+30 November 2026 — pemilik: "kedepan bakal ada 30 an rekon tampilan card dates ga efektif", "di kelompokan per rekon",
+"halaman sendiri", "atasnya rekon nanti bakal ada pengelompokan lagi … masuk kelompok rekon biller", "recon category
+saja", "akan digunakan juga di menu source, rekon dan operation result". Keputusan: tingkat di atas rekon bernama
+**Recon category** (katalog global, permission `recon_category.manage`); kategori adalah field config rekon, diisi sekali
+di menu Recon (wajib untuk rekon baru, tanpa approval, tercatat di activity log), dipakai sebagai filter/kelompok di
+Recon, Sources, Operation result dan Import. Import tidak menyimpan nama rekon: rekon sebuah feed diturunkan dari tabel
+feed → source yang membacanya → rekon yang memakai source itu, dibaca hanya dalam space milik viewer (akses space tidak
+melebar). Monitoring Import didesain ulang: ringkasan MIS date D-1, Needs attention, tabel rekon per kategori dengan
+strip 14 hari, halaman feed sendiri (kalender, runs, checks, history), ketepatan waktu dan timeline hari ini.
+Spec: `docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md`.

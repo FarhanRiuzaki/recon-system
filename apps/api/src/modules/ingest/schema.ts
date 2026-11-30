@@ -99,8 +99,17 @@ export const sourcePulls = pgTable("source_pulls", {
   error: text("error"),
   startedFrom: jsonb("started_from"),
   rolledBackAt: timestamp("rolled_back_at", { withTimezone: true }),
+  /**
+   * Connection attempts the source database refused before the pull got in (spec 2026-11-30 §6.9), kept even when a
+   * retry succeeded; and where it connected (host and database names only, never the login), so Import Monitoring's
+   * Connections panel counts the pulls of the staging database and the DWH (recon_pull_refusals, drizzle/0088).
+   */
+  refused: integer("refused").notNull().default(0),
+  targetHost: text("target_host"),
+  targetDatabase: text("target_database"),
 }, (t) => [
   index("source_pulls_source_started").on(t.spaceId, t.sourceId, t.startedAt.desc()),
+  index("source_pulls_target_started").on(t.targetDatabase, t.startedAt),
   foreignKey({ name: "source_pulls_source_fkey", columns: [t.spaceId, t.sourceId], foreignColumns: [sources.spaceId, sources.id] }).onDelete("cascade"),
 ]);
 

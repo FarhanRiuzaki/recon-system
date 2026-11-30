@@ -26,6 +26,7 @@ import * as approvals from "@starterkit/shared/contracts/approvals";
 import * as breaks from "@starterkit/shared/contracts/breaks";
 import * as workflows from "@starterkit/shared/contracts/workflows";
 import * as recon from "@starterkit/shared/contracts/recon";
+import * as reconCategories from "@starterkit/shared/contracts/recon-categories";
 import * as results from "@starterkit/shared/contracts/results";
 import * as sources from "@starterkit/shared/contracts/sources";
 import * as spaces from "@starterkit/shared/contracts/spaces";
@@ -58,6 +59,7 @@ const COMPOSED = {
   ImportRunPage: pageOf(imports.ImportRunDto),
   ImportCheckPage: pageOf(imports.ImportCheckDto),
   ImportHistoryPage: pageOf(imports.ImportHistoryDto),
+  ImportMonitorReconPage: pageOf(imports.ImportMonitorReconDto),
   ReportTemplatePage: pageOf(reports.ReportTemplateDto),
   ReportVersionPage: pageOf(reports.ReportVersionDto),
   ReportFilePage: pageOf(reports.ReportFileDto),
@@ -80,6 +82,7 @@ const COMPOSED = {
   BreakItemPage: pageOf(breaks.BreakItemDto),
   SignoffPage: pageOf(recon.SignoffRowDto),
   ReconPage: pageOf(recon.ReconRowDto),
+  ReconCategoryPage: pageOf(reconCategories.ReconCategoryDto),
   ConnectorPage: pageOf(integrations.ConnectorRowDto),
   ConnectorCallPage: pageOf(integrations.ConnectorCallRowDto),
   ActionRunPage: pageOf(breaks.ActionRunRowDto),
@@ -95,13 +98,13 @@ const COMPOSED = {
 
 /** File name → file text, for every zod schema the contract modules export plus the composed ones. */
 export function apiSchemas(): Record<string, string> {
-  const named = [approvals, audit, auth, breaks, workflows, integrations, common, dashboard, imports, inbox, me, reports, projects, rbac, recon, results, sources, spaces, users, COMPOSED].flatMap((m) => Object.entries(m));
+  const named = [approvals, audit, auth, breaks, workflows, integrations, common, dashboard, imports, inbox, me, reports, projects, rbac, recon, reconCategories, results, sources, spaces, users, COMPOSED].flatMap((m) => Object.entries(m));
   const out: Record<string, string> = {};
   for (const [name, schema] of named) {
     if (!(schema instanceof z.ZodType)) continue;
     const file = `${name}.json`;
     if (file in out) throw new Error(`two contracts are named ${name}`);
-    const { $schema, ...json } = z.toJSONSchema(schema, { io: /(Body|Query)$/.test(name) || name === "BulkUserFilter" ? "input" : "output" });
+    const { $schema, ...json } = z.toJSONSchema(schema, { io: /(Body|Query)$/.test(name) || name === "BulkUserFilter" || name === "BulkReconFilter" ? "input" : "output" });
     out[file] = `${JSON.stringify({ $schema, title: name, ...json }, null, 2)}\n`;
   }
   return out;
@@ -164,7 +167,12 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "report.template.retire": ["report", "–", "`{ name }`"],
   "report.make": ["report", "–", "`{ fileId, version, from, to, format, masking, runId }`"],
   "report.download": ["report", "–", "`{ fileId, version, from, to, format, masking, sha256 }`"],
-  "recon.create": ["recon", "–", "`{ code, name, version, specHash }` (the recon and its draft version 1)"],
+  "recon.create": ["recon", "–", "`{ code, name, categoryId, categoryName, version, specHash }` (the recon with its Recon category and its draft version 1)"],
+  "recon.category_set": ["recon", "`{ categoryId, categoryName }` (null = Uncategorized)", "`{ categoryId, categoryName }` (null = Uncategorized)"],
+  "recon_category.create": ["recon_category", "–", "`{ name, description, position }`"],
+  "recon_category.update": ["recon_category", "changed fields only, of `name`, `description`", "the same fields, new values"],
+  "recon_category.reorder": ["recon_category", "`{ order }` (every category's name, in the order before; one entry for the whole catalog, target id `order`)", "`{ order }` (the same names, in the new order)"],
+  "recon_category.delete": ["recon_category", "`{ name, description, position }`", "–"],
   "recon.version_create": ["recon", "–", "`{ version, from }` (`from` = the published version copied)"],
   "recon.version_update": ["recon", "`{ version, specHash }`", "`{ version, specHash }`"],
   "recon.version_submit": ["recon", "–", "`{ version, specHash }`"],

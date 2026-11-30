@@ -81,6 +81,26 @@
                 "type": "null"
               }
             ]
+          },
+          "refused": {
+            "type": "object",
+            "properties": {
+              "staging": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              "dwh": {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "staging",
+              "dwh"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -94,7 +114,8 @@
           "status",
           "dates",
           "message",
-          "by"
+          "by",
+          "refused"
         ],
         "additionalProperties": false
       }

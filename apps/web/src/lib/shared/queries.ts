@@ -131,11 +131,16 @@ export const spaceCandidates = (id: string, q = "") => ({
 });
 
 export const SOURCES_KEY = ["sources"] as const;
-export type SourceFilters = { q: string; state: "" | SourceStateFilter };
-const SOURCES_SPEC: TableSpec<SourceFilters> = { sorts: SOURCE_SORTS, defaultSort: "name", search: ["q"], filters: { q: text(200), state: oneOf(["", ...SOURCE_STATE_FILTERS], "") } };
+export type SourceFilters = { q: string; state: "" | SourceStateFilter; category: string };
+const SOURCES_SPEC: TableSpec<SourceFilters> = {
+  sorts: SOURCE_SORTS, defaultSort: "name", search: ["q"], filters: { q: text(200), state: oneOf(["", ...SOURCE_STATE_FILTERS], ""), category: multiChoice() },
+};
 const sourcesPath = (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/sources` as const;
-/** A space's sources and those shared to it; `q` matches the code or the name, `state` keeps one summary state. */
-export const SOURCES = (spaceId: string): TableDef<SourceFilters> => ({ key: SOURCES_KEY[0], path: sourcesPath(spaceId), spec: SOURCES_SPEC });
+/**
+ * A space's sources and those shared to it; `q` matches the code or the name, `state` keeps one summary state,
+ * `category` the sources read by a published recon of a Recon category (ids, "none" = Uncategorized), with counts.
+ */
+export const SOURCES = (spaceId: string): TableDef<SourceFilters> => ({ key: SOURCES_KEY[0], path: sourcesPath(spaceId), spec: SOURCES_SPEC, facets: true });
 /** How many of them are in each state (the list's summary tiles). */
 export const sourceSummary = (spaceId: string) => ({ key: [...SOURCES_KEY, "summary", spaceId] as const, url: `${sourcesPath(spaceId)}/summary` });
 export const sourceDetail = (spaceId: string, id: string) => ({
@@ -212,6 +217,12 @@ export const connectorDetail = (id: string) => ({ key: [...INTEGRATIONS_KEY, "co
 export const RECON_KEY = ["recon"] as const;
 export const ENGINE_KEY = ["engine"] as const;
 export const APPROVALS_KEY = ["approvals"] as const;
+/**
+ * The Recon categories catalog in its order (DEC-067; the recon module's, any session reads it), first 100 (a catalog
+ * keeps far fewer): the category pickers and filters of Recons, Sources and Operation result. Here, not in
+ * queries-recon, so the sources screens don't carry the recon reads.
+ */
+export const reconCategoryOptions = { key: [...RECON_KEY, "categories", "options"] as const, url: "/api/recon-categories?pageSize=100&sort=position" as const };
 /**
  * The sidebar's counts for a space (GET …/nav-counts), in every route's shell, so here and not in queries-recon. Under
  * ENGINE_KEY (taking, resolving a break refreshes it); useNavCounts also refetches it when APPROVALS_KEY is invalidated.

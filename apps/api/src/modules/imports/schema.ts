@@ -66,6 +66,12 @@ export const importRuns = pgTable("import_runs", {
   dates: integer("dates").notNull().default(0),
   message: text("message"),
   userId: uuid("user_id"),
+  /**
+   * Connection attempts refused before the run got in (spec 2026-11-30 §6.9), kept even when a retry succeeded: by the
+   * staging database (pg_hba, retried per statement) and by the DWH (a refused login, retried on a fresh connection).
+   */
+  refusedStaging: integer("refused_staging").notNull().default(0),
+  refusedDwh: integer("refused_dwh").notNull().default(0),
 }, (t) => [
   index("import_runs_feed_started").on(t.feedId, t.startedAt.desc()),
   index("import_runs_running").on(t.feedId).where(sql`${t.status} = 'running'`),

@@ -16,15 +16,16 @@ import { ActivityQuery, AuthLogQuery, TargetActivityQuery } from "@starterkit/sh
 import { BreakCandidateQuery, BreakListQuery } from "@starterkit/shared/contracts/breaks";
 import { SessionListQuery } from "@starterkit/shared/contracts/me";
 import { ProjectListQuery } from "@starterkit/shared/contracts/projects";
+import { ReconCategoryListQuery } from "@starterkit/shared/contracts/recon-categories";
 import { ReconActivityQuery, ReconListQuery, ReconRunItemQuery, ReconVersionListQuery, SignoffListQuery } from "@starterkit/shared/contracts/recon";
 import { IngestListQuery, RecordListQuery, SourceListQuery, SourceVersionListQuery } from "@starterkit/shared/contracts/sources";
 import { ReportFileListQuery, ReportTemplateListQuery } from "@starterkit/shared/contracts/reports";
 import { SpaceMemberListQuery } from "@starterkit/shared/contracts/spaces";
 import { PermissionListQuery, RoleListQuery } from "@starterkit/shared/contracts/rbac";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
-import { ACTION_RUNS, ACTIVITY, AUTH_LOG, activityEntry, CONNECTOR_CALLS, CONNECTOR_OPTIONS, connectorDetail, CONNECTORS, dashboardRead, ME_KEY, reconDashboardRead, MY_DEVICES, MY_SESSIONS, PERMISSIONS_TABLE, POSTING_GROUPS, postingGroup, projectDetail, PROJECTS, SPACE_MEMBERS, spaceDetail, spaceOptions, roleKey, roleOptions, roleUrl, ROLES, SUPERADMINS, sideSourceOptions, sourceActivity, sourceDetail, sourceFiles, sourcePullsFirst, sourceQuarantine, sourceRecords, SOURCES, sourceSnapshots, sourceSummary, sourceVersion, sourceVersions, type TableDef, userDetail as userDetailQuery, userDevices as userDevicesQuery, USERS, userSessions as userSessionsTable, userSpaces as userSpacesQuery, INBOX_FILES, inboxFolders, REPORT_FILES, REPORT_TEMPLATES, reportTemplate, reportVersions } from "@/lib/shared/queries";
+import { ACTION_RUNS, ACTIVITY, AUTH_LOG, activityEntry, CONNECTOR_CALLS, CONNECTOR_OPTIONS, connectorDetail, CONNECTORS, dashboardRead, ME_KEY, reconDashboardRead, MY_DEVICES, MY_SESSIONS, PERMISSIONS_TABLE, POSTING_GROUPS, postingGroup, projectDetail, PROJECTS, SPACE_MEMBERS, spaceDetail, spaceOptions, roleKey, roleOptions, reconCategoryOptions, roleUrl, ROLES, SUPERADMINS, sideSourceOptions, sourceActivity, sourceDetail, sourceFiles, sourcePullsFirst, sourceQuarantine, sourceRecords, SOURCES, sourceSnapshots, sourceSummary, sourceVersion, sourceVersions, type TableDef, userDetail as userDetailQuery, userDevices as userDevicesQuery, USERS, userSessions as userSessionsTable, userSpaces as userSpacesQuery, INBOX_FILES, inboxFolders, REPORT_FILES, REPORT_TEMPLATES, reportTemplate, reportVersions } from "@/lib/shared/queries";
 import { hostConnection, IMPORT_FEEDS, importChecks, importFeed, importHistory, type ImportLog, importLogOf, importMonitor, importRuns } from "@/lib/shared/queries-imports";
-import { APPROVALS, BREAKS, breakActivity, breakSummaryUrl, myApprovals, reconOpenSummary, reconReasons, breakCandidates, breakDetail, draftSimulations, reconActivity, reconDetail, reconRun, reconLastTick, reconLive, reconRunItems, reconRunsFirst, reconSignoffs, reconTrend, RECONS, spaceWorkflow, WORKFLOWS, reconVersion, reconVersions, spaceToday, RESULTS, resultColumns, resultCountsUrl, reconOptions } from "@/lib/shared/queries-recon";
+import { APPROVALS, BREAKS, breakActivity, breakSummaryUrl, myApprovals, reconOpenSummary, reconReasons, breakCandidates, breakDetail, draftSimulations, reconActivity, reconDetail, reconRun, reconLastTick, reconLive, reconRunItems, reconRunsFirst, reconSignoffs, reconTrend, RECONS, spaceWorkflow, WORKFLOWS, reconVersion, reconVersions, spaceToday, RESULTS, resultColumns, resultCountsUrl, reconOptions, RECON_CATEGORIES } from "@/lib/shared/queries-recon";
 import { facetsRequest, readTable, tableRequest } from "@/lib/shared/table-state";
 import { backendJson, v1Path } from "./backend";
 import { getSession } from "./session";
@@ -121,6 +122,10 @@ export const reads = {
   breakCandidates: (spaceId: string, id: string, sp: URLSearchParams) => table(breakCandidates(spaceId, id), sp, BreakCandidateQuery),
   breakActivity: (spaceId: string, id: string, sp: URLSearchParams) => table(breakActivity(spaceId, id), sp, TargetActivityQuery),
   recons: (spaceId: string, sp: URLSearchParams) => table(RECONS(spaceId), sp, ReconListQuery),
+  /** The Recon categories page's list (DEC-067). */
+  reconCategories: (sp: URLSearchParams) => table(RECON_CATEGORIES, sp, ReconCategoryListQuery),
+  /** The catalog in its order: the category pickers and filters (recons, sources, Operation result, the new recon wizard). */
+  reconCategoryOptions: (): Read => ({ key: reconCategoryOptions.key, path: reconCategoryOptions.url }),
   recon: (spaceId: string, id: string): Read => ({ key: reconDetail(spaceId, id).key, path: reconDetail(spaceId, id).url }),
   reconVersions: (spaceId: string, id: string, sp: URLSearchParams) => table(reconVersions(spaceId, id), sp, ReconVersionListQuery),
   reconActivity: (spaceId: string, id: string, sp: URLSearchParams) => table(reconActivity(spaceId, id), sp, ReconActivityQuery),

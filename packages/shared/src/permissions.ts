@@ -1,6 +1,6 @@
 export type Action = "view" | "create" | "edit" | "delete" | "manage" | "debug";
 
-export const MODULES: { key: "user" | "role" | "permission" | "audit" | "project" | "space" | "workflow" | "integration" | "import"; actions: Action[] }[] = [
+export const MODULES: { key: "user" | "role" | "permission" | "audit" | "project" | "space" | "workflow" | "integration" | "import" | "recon_category"; actions: Action[] }[] = [
   { key: "user", actions: ["view", "create", "edit", "delete"] },
   { key: "role", actions: ["view", "create", "edit", "delete"] },
   { key: "permission", actions: ["view", "create"] },
@@ -20,6 +20,11 @@ export const MODULES: { key: "user" | "role" | "permission" | "audit" | "project
    * connection and staging tables and starts runs (DEC-066).
    */
   { key: "import", actions: ["view", "manage"] },
+  /**
+   * `recon_category.manage` creates, renames, reorders and deletes the global Recon categories (DEC-067). No `view`:
+   * every session reads the catalog, so a view permission would gate nothing.
+   */
+  { key: "recon_category", actions: ["manage"] },
 ];
 
 export type PermissionName =
@@ -31,13 +36,17 @@ export type PermissionName =
   | "space.view" | "space.manage"
   | "workflow.view" | "workflow.manage"
   | "integration.view" | "integration.manage" | "integration.debug"
-  | "import.view" | "import.manage";
+  | "import.view" | "import.manage"
+  | "recon_category.manage";
 
-/** A permission name: `<module>.<action>`, an action of lowercase letters, digits or underscores (the module is checked against MODULES separately). */
-export const PERMISSION_KEY = /^[a-z]+\.[a-z][a-z0-9_]{0,31}$/;
+/**
+ * A permission name: `<module>.<action>`, a module of lowercase letters and underscores (`recon_category`), an action of
+ * lowercase letters, digits or underscores (the module is checked against MODULES separately).
+ */
+export const PERMISSION_KEY = /^[a-z][a-z_]*\.[a-z][a-z0-9_]{0,31}$/;
 
-/** UI label of a module key or an action: "user" → "User", "view" → "View". */
-export const permissionLabel = (part: string): string => part.charAt(0).toUpperCase() + part.slice(1);
+/** UI label of a module key or an action: "user" → "User", "view" → "View", "recon_category" → "Recon category". */
+export const permissionLabel = (part: string): string => (part.charAt(0).toUpperCase() + part.slice(1)).replaceAll("_", " ");
 
 export const PERMISSIONS: readonly PermissionName[] = MODULES.flatMap((m) =>
   m.actions.map((a) => `${m.key}.${a}` as PermissionName),

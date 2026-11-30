@@ -8,7 +8,7 @@ import { axeSerious, pending2faState, withIds } from "./helpers";
  * global-setup; /login/2fa needs a sign-in waiting for its second factor (helpers.ts pending2faState).
  */
 /** `{name}` = a demo id (helpers.ts demoIds). */
-const SIGNED_IN = ["/", "/users", "/users/{admin}", "/roles", "/roles/{superadminRole}", "/roles/{adminRole}", "/permissions", "/projects", "/projects/{project}", "/audit/activity", "/audit/auth", "/me", "/me/security", "/me/sessions", "/spaces/{treasury}/members",
+const SIGNED_IN = ["/", "/users", "/users/{admin}", "/roles", "/roles/{superadminRole}", "/roles/{adminRole}", "/permissions", "/projects", "/projects/{project}", "/audit/activity", "/audit/auth", "/me", "/me/security", "/me/sessions", "/recon-categories", "/spaces/{treasury}/members",
   "/spaces/{treasury}/sources", "/spaces/{treasury}/sources/{biSettlement}", "/spaces/{treasury}/sources/{biSettlement}?tab=quarantine", "/spaces/{treasury}/sources/{coreRtgs}",
   "/spaces/{treasury}/sources/{coreSknbi}", "/spaces/{treasury}/sources/{glNostro}", "/spaces/{treasury}/sources/{bifastIn}",
   "/spaces/{treasury}/sources/new", "/spaces/{treasury}/sources/{biSettlement}?tab=versions", "/spaces/{treasury}/sources/{biSettlement}?tab=activity",

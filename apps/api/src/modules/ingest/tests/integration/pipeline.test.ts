@@ -408,6 +408,8 @@ describe("Review Focus 3: tied timestamps and late commits (BI-FAST synthetic, s
     expect([await statusOf(s), (await cursorOf(s))?.lastError]).toEqual(["active", said]);
     const pulls = await db.select().from(sourcePulls).where(eq(sourcePulls.sourceId, s.sourceId)).orderBy(asc(sourcePulls.startedAt), asc(sourcePulls.id));
     expect(pulls.map((p) => [p.status, p.rows, p.error])).toEqual([["new", 3, null], ["failed", 0, said]]);
+    // each pull keeps the refusals it met, the one a retry got past too, and where it connected (Import Monitoring)
+    expect(pulls.map((p) => [p.refused, p.targetHost, p.targetDatabase])).toEqual([[2, secret.host, secret.database], [3, secret.host, secret.database]]);
   });
 
   it("a page the connector sends twice before it gives up (\"did not move\") is stored once; the source pauses with the reason", async () => {

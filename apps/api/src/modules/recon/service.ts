@@ -4,7 +4,8 @@
 // by space themselves. A change locks the config row first, so changes to one config run one after the other. A side's
 // source is one the space may read: its own or shared to it (DEC-042, readableSources in the sources module).
 import { isSuperadmin } from "@starterkit/shared/permissions";
-import type { Page } from "@starterkit/shared/contracts/common";
+import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
+import type { ReconCategoryRef } from "@starterkit/shared/contracts/recon-categories";
 import type { ActivityDto } from "@starterkit/shared/contracts/audit";
 import type { PreviewDto } from "@starterkit/shared/contracts/workflows";
 import type {
@@ -14,16 +15,16 @@ import type {
   ReconApprovalSpec, ReconVersionRowDto, ReconWarning, RejectReconVersionBody, UpdateReconVersionBody,
 } from "@starterkit/shared/contracts/recon";
 import { TRIGGERS } from "@starterkit/shared/workflows";
-import { isOneWay, recordFields, type ReconStatus } from "@starterkit/shared/recon";
+import { isOneWay, recordFields, type ReconStatus, UNCATEGORIZED } from "@starterkit/shared/recon";
 import { buildCatalog } from "@starterkit/shared/conditions";
 import type { VersionStatus } from "@starterkit/shared/sources";
-import { and, desc, eq, ilike, inArray, isNull, max, min, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, isNull, max, min, or, type SQL, sql } from "drizzle-orm";
 import { alias } from "drizzle-orm/pg-core";
 import type { InTx } from "../../kernel/db";
 import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { reconItems, reopenNotRequired } from "../engine";
 import { sourceFieldsLock } from "../../kernel/locks";
-import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
+import { countN, likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { canStep, matchingHash, specHash } from "../../kernel/versions";
 import { recordActivity, targetActivityPage } from "../audit";
 import type { Ctx } from "../auth";
@@ -34,7 +35,7 @@ import { readableSources } from "../sources";
 import { withSpace } from "../spaces";
 import { users } from "../users";
 import { checkActions, checkApprovals, checkReconSpec, firstItemReads, placeOf, type ReconCheck, reconIssue, type SideSource, usedFields } from "./rules";
-import { reconConfigs, reconConfigVersions, reconSourceUses } from "./schema";
+import { reconCategories, reconConfigs, reconConfigVersions, reconSourceUses } from "./schema";
 
 type ConfigRow = typeof reconConfigs.$inferSelect;
 type VersionRow = typeof reconConfigVersions.$inferSelect;
@@ -137,19 +138,37 @@ const versionDto = (v: VersionRow, warnings: ReconWarning[]): ReconVersionDto =>
   createdAt: v.createdAt.toISOString(), updatedAt: v.updatedAt.toISOString(),
 });
 const withWarnings = async (tx: InTx, spaceId: string, v: VersionRow) => versionDto(v, await warningsOf(tx, spaceId, v.spec as ReconSpec));
-const rowDto = (c: ConfigRow, publishedVersion: number | null, draftStatus: string | null): ReconRowDto => ({
+const rowDto = (c: ConfigRow, publishedVersion: number | null, draftStatus: string | null, category: ReconCategoryRef | null): ReconRowDto => ({
   id: c.id, spaceId: c.spaceId, code: c.code, name: c.name, status: c.status as ReconStatus, publishedVersion,
-  draftStatus: draftStatus === "draft" || draftStatus === "in_review" ? draftStatus : null, createdAt: c.createdAt.toISOString(),
+  draftStatus: draftStatus === "draft" || draftStatus === "in_review" ? draftStatus : null, category, createdAt: c.createdAt.toISOString(),
 });
 const ofConfig = (c: ConfigRow) => and(eq(reconConfigVersions.spaceId, c.spaceId), eq(reconConfigVersions.configId, c.id));
 
+/**
+ * Category `id` as a recon may take it (null = Uncategorized), key-share locked until `tx` ends so a delete of the
+ * category waits for this change; 400 when there is no such category.
+ */
+export async function categoryToSet(tx: InTx, id: string | null): Promise<ReconCategoryRef | null> {
+  if (id === null) return null;
+  const [c] = await tx.select({ id: reconCategories.id, name: reconCategories.name }).from(reconCategories).where(eq(reconCategories.id, id)).for("key share");
+  if (!c) throw new ApiError("bad_request", "This recon category doesn't exist or was deleted. Pick one from the list.");
+  return c;
+}
+
+/** Category `id` as a recon row shows it (null: none, or Uncategorized). */
+export async function categoryRefOf(tx: InTx, id: string | null): Promise<ReconCategoryRef | null> {
+  if (!id) return null;
+  const [r] = await tx.select({ id: reconCategories.id, name: reconCategories.name }).from(reconCategories).where(eq(reconCategories.id, id));
+  return r ?? null;
+}
+
 /** The config with its published version and open draft (draft or in review), each with what its check says now. */
-async function detailDto(tx: InTx, c: ConfigRow): Promise<ReconDto> {
+export async function detailDto(tx: InTx, c: ConfigRow): Promise<ReconDto> {
   const vs = await tx.select().from(reconConfigVersions).where(and(ofConfig(c), inArray(reconConfigVersions.status, ["published", "draft", "in_review"])));
   const published = vs.find((v) => v.status === "published");
   const open = vs.find((v) => v.status !== "published");
   return {
-    ...rowDto(c, published?.version ?? null, open?.status ?? null),
+    ...rowDto(c, published?.version ?? null, open?.status ?? null, await categoryRefOf(tx, c.categoryId)),
     published: published ? await withWarnings(tx, c.spaceId, published) : null,
     draft: open ? await withWarnings(tx, c.spaceId, open) : null,
   };
@@ -170,25 +189,56 @@ async function versionOf(tx: InTx, c: ConfigRow, versionId: string): Promise<Ver
 /** The version's contributors plus the caller, once each, in order (the config row lock serializes writers). */
 const withCaller = (ctx: Ctx, v: VersionRow): string[] => (v.contributorIds.includes(ctx.user.id) ? v.contributorIds : [...v.contributorIds, ctx.user.id]);
 
-/** One page of the space's recons, name A–Z unless `sort` says otherwise. */
+/** Recons whose category is in `selection`: category ids and/or UNCATEGORIZED ("none"); undefined for none selected. */
+export function categoryIn(selection: readonly string[] | undefined) {
+  if (!selection?.length) return undefined;
+  const ids = selection.filter((v) => v !== UNCATEGORIZED);
+  return or(ids.length ? inArray(reconConfigs.categoryId, ids) : undefined, selection.includes(UNCATEGORIZED) ? isNull(reconConfigs.categoryId) : undefined);
+}
+
+/** The space's recons the list's search and filters keep (`q` matches the code or the name, `category` any of its values). */
+export function reconWhere(spaceId: string, q: { q?: string; category?: string[] }) {
+  const like = q.q?.trim() ? `%${likeEscape(q.q.trim())}%` : null;
+  return and(eq(reconConfigs.spaceId, spaceId), like ? or(ilike(reconConfigs.code, like), ilike(reconConfigs.name, like)) : undefined, categoryIn(q.category));
+}
+
+/**
+ * One page of the space's recons, name A–Z unless `sort` says otherwise; `category` sorts by the catalog's order with
+ * Uncategorized last either way, and inside a category by name A–Z (then id) whichever way the categories run.
+ */
 export function reconPage(ctx: Ctx, q: ReconListQuery): Promise<Page<ReconRowDto>> {
   return inSpace(ctx, async (tx, spaceId) => {
-    const like = q.q?.trim() ? `%${likeEscape(q.q.trim())}%` : null;
-    const where = and(eq(reconConfigs.spaceId, spaceId), like ? or(ilike(reconConfigs.code, like), ilike(reconConfigs.name, like)) : undefined);
+    const where = reconWhere(spaceId, q);
     // at most one published version per config (recon_config_versions_published_key)
     const published = and(eq(reconConfigVersions.spaceId, reconConfigs.spaceId), eq(reconConfigVersions.configId, reconConfigs.id), eq(reconConfigVersions.status, "published"));
     // and at most one open (draft or in review: recon_config_versions_open_key)
     const open = alias(reconConfigVersions, "open");
     const isOpen = and(eq(open.spaceId, reconConfigs.spaceId), eq(open.configId, reconConfigs.id), inArray(open.status, ["draft", "in_review"]));
     return pageQuery({
-      rows: tx.select({ c: reconConfigs, published: reconConfigVersions.version, draft: open.status }).from(reconConfigs)
-        .leftJoin(reconConfigVersions, published).leftJoin(open, isOpen).where(where).$dynamic(),
+      rows: tx.select({ c: reconConfigs, published: reconConfigVersions.version, draft: open.status, categoryName: reconCategories.name }).from(reconConfigs)
+        .leftJoin(reconConfigVersions, published).leftJoin(open, isOpen).leftJoin(reconCategories, eq(reconCategories.id, reconConfigs.categoryId)).where(where).$dynamic(),
       count: tx.select(one).from(reconConfigs).where(where).$dynamic(),
-      orderBy: sortSql(q.sort, { name: sql`lower(${reconConfigs.name})`, createdAt: reconConfigs.createdAt }, "name", reconConfigs.id),
+      orderBy: byCategory(sortSql(q.sort, {
+        name: sql`lower(${reconConfigs.name})`, createdAt: reconConfigs.createdAt,
+        category: sql`(${reconCategories.position} is null), ${reconCategories.position}`,
+      }, "name", reconConfigs.id), q.sort),
       query: q,
-      map: (r) => rowDto(r.c, r.published, r.draft),
+      map: (r) => rowDto(r.c, r.published, r.draft, r.c.categoryId && r.categoryName !== null ? { id: r.c.categoryId, name: r.categoryName } : null),
       on: tx,
     });
+  });
+}
+
+/** The `category` sort's keys (`by` from sortSql: the category, then id) with name A–Z between them, in either direction. */
+function byCategory(by: SQL[], sort: string | undefined): SQL[] {
+  return sort?.replace(/^-/, "") === "category" ? [by[0]!, asc(sql`lower(${reconConfigs.name})`), asc(reconConfigs.id)] : by;
+}
+
+/** GET …/recons/facets: the space's recons per category ("none" = Uncategorized), with the search applied. */
+export function reconFacets(ctx: Ctx, q: ReconListQuery): Promise<FacetsDto> {
+  return inSpace(ctx, async (tx, spaceId) => {
+    const rows = await tx.select({ v: reconConfigs.categoryId, n: countN }).from(reconConfigs).where(reconWhere(spaceId, { ...q, category: undefined })).groupBy(reconConfigs.categoryId);
+    return { category: Object.fromEntries(rows.map((r) => [r.v ?? UNCATEGORIZED, r.n])) };
   });
 }
 
@@ -198,16 +248,17 @@ export function reconDetail(ctx: Ctx, id: string): Promise<ReconDto> {
 }
 
 /**
- * The first save (Plan 3 README row): the config and its draft version 1 with the spec, in one transaction, one
- * `recon.create` entry. 409 `duplicate` for a code the space already has (any case), 400 for a spec its sides refuse;
- * nothing is made either way.
+ * The first save (Plan 3 README row): the config with its Recon category (DEC-067) and its draft version 1 with the
+ * spec, in one transaction, one `recon.create` entry. 409 `duplicate` for a code the space already has (any case), 400
+ * for a category that doesn't exist or a spec its sides refuse; nothing is made either way.
  */
 export function createRecon(ctx: Ctx, b: CreateReconBody): Promise<ReconDto> {
   return inSpace(ctx, async (tx, spaceId) => {
+    const category = (await categoryToSet(tx, b.categoryId))!;
     await checked(tx, spaceId, b.spec);
     let c: ConfigRow;
     try {
-      [c] = await tx.insert(reconConfigs).values({ id: Bun.randomUUIDv7(), spaceId, code: b.code, name: b.name }).returning() as [ConfigRow];
+      [c] = await tx.insert(reconConfigs).values({ id: Bun.randomUUIDv7(), spaceId, code: b.code, name: b.name, categoryId: category.id }).returning() as [ConfigRow];
     } catch (e) {
       // the only unique key a new id can hit is (space_id, code)
       throw isUniqueViolation(e) ? new ApiError("duplicate", "Another recon in this space already has this code. Use a different one.") : e;
@@ -216,7 +267,7 @@ export function createRecon(ctx: Ctx, b: CreateReconBody): Promise<ReconDto> {
     await tx.insert(reconConfigVersions).values({
       id: Bun.randomUUIDv7(), configId: c.id, spaceId, version: 1, status: "draft", spec: b.spec, specHash: hash, matchingHash: matchingHash(b.spec), makerId: ctx.user.id, contributorIds: [ctx.user.id],
     });
-    await recordActivity(tx, ctx, { action: "recon.create", target: target(c), after: { code: c.code, name: c.name, version: 1, specHash: hash } });
+    await recordActivity(tx, ctx, { action: "recon.create", target: target(c), after: { code: c.code, name: c.name, categoryId: category.id, categoryName: category.name, version: 1, specHash: hash } });
     return detailDto(tx, c);
   });
 }

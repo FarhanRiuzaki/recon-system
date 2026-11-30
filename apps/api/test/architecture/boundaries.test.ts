@@ -28,6 +28,9 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/imports/tests/integration/engine.test.ts": "reads the staging table the engine wrote, and drops it to show a run without its table fails",
   "src/modules/imports/tests/integration/table.test.ts": "import-host's own stg_kai_host DDL, to check Adopt against the real thing",
   "src/modules/imports/tests/integration/preview.test.ts": "a host feed's queries sent to the HISTORY_TLHIST stand-in (a source database, not ours) and the refused ones the SELECT check must stop",
+  "src/modules/imports/tests/unit/monitor.test.ts": "source specs' SELECTs (text a source database runs, stored in a spec, never sent to ours) that Import Monitoring's readsTable matches against a feed's table",
+  "src/modules/imports/tests/integration/monitoring.test.ts": "a snapshot source's SELECT in its spec (text a source database runs, never sent to ours), matched by Import Monitoring",
+  "src/modules/sources/tests/integration/tables.test.ts": "source specs' SELECTs (text a source database runs, never sent to ours) that recon_tables_read matches against table names",
   "src/modules/ingest/tests/unit/dialect.test.ts": "the expected per-dialect SQL of the connectors' query builder",
   "src/modules/ingest/tests/unit/catalog.test.ts": "the expected per-dialect catalog SQL the wizard's pickers send to a source database (REC-F2a)",
   "src/modules/ingest/tests/integration/catalog.test.ts": "builds the schemas, tables, view and grants the catalog reads in <test database>_src, a source database, not the app's",
@@ -255,6 +258,9 @@ const SECURITY_DEFINER: Record<string, string> = {
   recon_analyze_table: "ANALYZE of match tables a run wrote: only the owner may (drizzle/0033)",
   recon_source_day_closed: "whether any space signed off a source's date: a boolean, no other space's data (drizzle/0042, 0078)",
   recon_connector_used_by: "how many recons of active spaces call a connector: (connector_id, count) only, no recon or space data (drizzle/0058)",
+  recon_category_used_by: "how many recons of any space use a global Recon category: (category_id, count) only, no recon or space data (drizzle/0086)",
+  recon_tables_read: "which of the given staging table names a published source of any space reads: the names only, no source, space or spec (drizzle/0088)",
+  recon_pull_refusals: "source pulls of every space to one host and database over the last hour, day and week: counts and the latest refused pull's start only (drizzle/0088)",
   recon_source_due: "when a source's dates are due by the recons reading it in every space: (source_id, min grace, min deadline, min last scheduled run) only, no recon or space data (drizzle/0068, 0078)",
 };
 

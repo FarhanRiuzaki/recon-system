@@ -16,7 +16,7 @@ import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import {
   approveVersion, createDraft, createSource, detectInbox, detectPicked, discardSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
-  sourceCatalog, sourcePage, sourceSummary, submitVersion, testConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
+  sourceCatalog, sourceFacets, sourcePage, sourceSummary, submitVersion, testConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
 } from "./service";
 
 
@@ -26,6 +26,8 @@ export const sourcesController = () =>
     .use(guard)
     /** The space's sources and those shared to it. */
     .get("/v1/spaces/:spaceId/sources", ({ ctx, query }) => sourcePage(ctx, query), { query: SourceListQuery, guard: { space: SPACE_ROLES } })
+    /** Per Recon category, how many of the sources the list's other filters keep the space's published recons of it read. */
+    .get("/v1/spaces/:spaceId/sources/facets", ({ ctx, query }) => sourceFacets(ctx, query), { query: SourceListQuery, guard: { space: SPACE_ROLES } })
     /** How many of them are healthy, need attention, are paused or are drafts (the list's summary tiles). */
     .get("/v1/spaces/:spaceId/sources/summary", ({ ctx }) => sourceSummary(ctx), { guard: { space: SPACE_ROLES } })
     .post("/v1/spaces/:spaceId/sources", async (c) => {

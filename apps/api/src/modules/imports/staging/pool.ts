@@ -8,7 +8,7 @@
 import { SQL } from "bun";
 import { drizzle } from "drizzle-orm/bun-sql";
 import { loadStagingConfig } from "../../../kernel/config";
-import { retryingClient, targetOf } from "../../../kernel/db-retry";
+import { type DbTarget, retryingClient, targetOf } from "../../../kernel/db-retry";
 import type { Tx } from "../../../kernel/db";
 import { ApiError } from "../../../kernel/errors";
 
@@ -16,6 +16,12 @@ export const NOT_SET_UP = "The staging database isn't set up on this server.";
 /** Why a staging operation failed when the server kept refusing this host (after the retries); follows CONNECTION_FAILED. */
 export const STAGING_REFUSED = "The staging database's access rules (pg_hba.conf) refused this host, so it couldn't connect (28000). "
   + "The next run tries again; if it keeps happening, ask the database administrator to allow this host.";
+
+/**
+ * Why a staging operation failed when the server couldn't be reached on the network (refused, reset, timed out: its
+ * code follows); follows CONNECTION_FAILED.
+ */
+export const STAGING_UNREACHABLE = "The staging database couldn't be reached";
 
 type Pool = { client: SQL; db: Tx };
 /** How a pool's client is made: Bun.SQL; a test puts a client that refuses connections in its place. */
@@ -41,6 +47,9 @@ function open(statementTimeoutMs: number): Pool {
   });
   return { client, db: drizzle({ client: retryingClient(client, targetOf(url)) }) };
 }
+
+/** Where staging is (host and database names only); nulls when it isn't set up. */
+export const stagingTarget = (): DbTarget => targetOf(settings().STAGING_DATABASE_URL);
 
 /** Whether a staging database is configured. */
 export const stagingSet = (): boolean => !!settings().STAGING_DATABASE_URL;

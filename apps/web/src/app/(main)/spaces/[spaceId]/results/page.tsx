@@ -36,6 +36,6 @@ export default async function Page({ params, searchParams }: { params: Params; s
     sp.set("recon", configId);
     redirect(`/spaces/${encodeURIComponent(spaceId)}/results?${sp}`);
   }
-  const rs = [reads.space(spaceId), reads.reconOptions(spaceId), ...(configId ? [reads.recon(spaceId, configId), reads.resultColumns(spaceId, configId), reads.results(spaceId, configId, sp)] : [])];
+  const rs = [reads.space(spaceId), reads.reconOptions(spaceId), reads.reconCategoryOptions(), ...(configId ? [reads.recon(spaceId, configId), reads.resultColumns(spaceId, configId), reads.results(spaceId, configId, sp)] : [])];
   return <Prefetch reads={rs}><ResultsPage spaceId={spaceId} /></Prefetch>;
 }

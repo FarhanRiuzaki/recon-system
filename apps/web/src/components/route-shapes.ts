@@ -1,4 +1,4 @@
-import { NEW_RECON_SHAPE, RECON_RUN_SHAPE, RECON_SETUP_SHAPE, RECON_SHAPE, RECON_VERSION_SHAPE, RECONS_SHAPE, TODAY_SHAPE } from "@/features/recon/shapes";
+import { NEW_RECON_SHAPE, RECON_CATEGORIES_SHAPE, RECON_RUN_SHAPE, RECON_SETUP_SHAPE, RECON_SHAPE, RECON_VERSION_SHAPE, RECONS_SHAPE, TODAY_SHAPE } from "@/features/recon/shapes";
 import { SOURCE_DETAIL_SHAPE, SOURCES_SHAPE, VERSION_SHAPE, WIZARD_SHAPE } from "@/features/sources/shapes";
 import { MEMBERS_SHAPE } from "@/features/spaces/shapes";
 import { APPROVALS_SHAPE, LIBRARY_EDITOR_SHAPE, LIBRARY_SHAPE } from "@/features/approvals/shapes";
@@ -21,6 +21,7 @@ import type { Section } from "./route-skeleton";
 export const ROUTE_SHAPES: Record<string, readonly Section[]> = {
   "/sources": SOURCES_SHAPE,
   "/recons": RECONS_SHAPE,
+  "/recon-categories": RECON_CATEGORIES_SHAPE,
   "/today": TODAY_SHAPE,
   "/approvals": APPROVALS_SHAPE,
   "/breaks": BREAKS_SHAPE,

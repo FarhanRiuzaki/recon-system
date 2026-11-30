@@ -1,12 +1,13 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportMonitorQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { release, rerunDate, retryDate, runNow, setScheduler } from "./actions";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
-import { checkPage, feedDate, historyPage, issues, monitor, runPage } from "./monitor";
+import { checkPage, feedDate, historyPage, monitor, runPage } from "./monitor";
+import { feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
 import { preview } from "./preview";
 import { addFeedColumn, adoptFeedTable, createFeed, createFeedTable, deleteFeed, feedById, feedPage, tableDdl, updateFeed } from "./service";
 import { checkSpec } from "./spec-check";
@@ -23,9 +24,20 @@ function dateParam(d: string): string {
 export const importsController = () =>
   new Elysia()
     .use(guard)
-    /** Monitoring: every feed's scheduler and its last MONITOR_DAYS MIS dates (409 when staging isn't set up). */
+    /** The grid Monitoring showed before DEC-067 (kept until the web switches): every feed by its last MONITOR_DAYS MIS dates. */
     .get("/v1/imports/monitor", ({ query }) => monitor(query), { query: ImportMonitorQuery, guard: "import.view" })
-    /** The Monitoring badge: how many issues are open. */
+    /** Monitoring by exception (DEC-067): D-1 at a glance, Needs attention, Connections (409 when staging isn't set up). */
+    .get("/v1/imports/monitoring", ({ ctx }) => monitoring(ctx), { guard: "import.view" })
+    /** The recons the caller may see that read a feed, grouped by Recon category, paged over recons; and their filter counts. */
+    .get("/v1/imports/monitoring/recons", ({ ctx, query }) => reconPage(ctx, query), { query: ImportMonitorReconQuery, guard: "import.view" })
+    .get("/v1/imports/monitoring/recons/facets", ({ ctx, query }) => reconFacets(ctx, query), { query: ImportMonitorReconQuery, guard: "import.view" })
+    /** The feeds outside those recons: Not in a recon you can see, No source reads it yet. */
+    .get("/v1/imports/monitoring/feeds", ({ ctx, query }) => sections(ctx, query), { query: ImportMonitorSectionQuery, guard: "import.view" })
+    /** D-1's arrivals against their due times. */
+    .get("/v1/imports/monitoring/timeline", () => timeline(), { guard: "import.view" })
+    /** One feed's page: its month calendar, punctuality and recons. */
+    .get("/v1/imports/monitoring/feeds/:id", ({ ctx, params, query }) => feedMonitor(ctx, idParam(params.id, "import feed"), query), { query: ImportFeedMonitorQuery, guard: "import.view" })
+    /** The Monitoring badge: how many Needs attention items there are. */
     .get("/v1/imports/issues", () => issues(), { guard: "import.view" })
     /** The host connection every host feed reads the DWH through (never its password). */
     .get("/v1/imports/connections/host", () => hostConnection(), { guard: "import.view" })

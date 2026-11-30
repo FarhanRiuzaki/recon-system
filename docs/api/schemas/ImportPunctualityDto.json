@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportPunctualityDto",
+  "type": "object",
+  "properties": {
+    "counted": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "onTime": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "share": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "medianMinutes": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "counted",
+    "onTime",
+    "share",
+    "medianMinutes"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,299 @@
+// Import Monitoring by exception (DEC-067, spec 2026-11-30 §6): D-1 at a glance, Needs attention worst first and the
+// badge, the recons table grouped by Recon category (derived: feed table → published source → recon, only in the
+// caller's spaces), its two sections, a feed's page, today's timeline and the Connections panel.
+import { beforeEach, describe, expect, it } from "bun:test";
+import type { Page } from "@starterkit/shared/contracts/common";
+import {
+  ImportFeedMonitorQuery, type ImportIssuesDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, type ImportMonitorSectionsDto, type ImportMonitoringDto,
+} from "@starterkit/shared/contracts/imports";
+import type { ReconCategoryDto } from "@starterkit/shared/contracts/recon-categories";
+import { CONNECTION_FAILED } from "@starterkit/shared/imports";
+import { eq } from "drizzle-orm";
+import { call, platformAdmin, resetData, signIn } from "../../../../../test/helpers/app";
+import { historyRow, resetStaging } from "../../../../../test/helpers/staging";
+import { encryptSecret } from "../../../../kernel/crypto";
+import { db } from "../../../../kernel/db";
+import { sourcePulls } from "../../../ingest";
+import { reconConfigs, reconSourceUses } from "../../../recon";
+import { sources, sourceVersions } from "../../../sources";
+import { spaceMembers, spaces } from "../../../spaces";
+import { users } from "../../../users";
+import type { Ctx } from "../../../auth";
+import { connectionHealth, feedMonitor, issues, monitoring, reconFacets, reconPage, sections as sectionsOf, timeline } from "../../monitoring";
+import { jakartaAt } from "../../rules";
+import { importConnections, importFeeds, importHeartbeat, importRuns } from "../../schema";
+
+// 2026-11-05 10:00 WIB: D-1 = 2026-11-04, due 2026-11-05 07:00 WIB (06:30 + 30 min) = 00:00Z
+const NOW = new Date("2026-11-05T03:00:00Z");
+const SLOT = jakartaAt("2026-11-05", "06:30");
+const json = async <T>(r: Response | Promise<Response>) => (await (await r).json()) as T;
+const table = (name: string) => ({ name, columns: [{ name: "x", type: "varchar", required: false }], dedupe: [{ column: "x", normalize: false }] });
+const spec = (historySource: string, more: object = {}) => ({
+  kind: "db_host", historySource, batchPrefix: "HISTORY_TLHIST", startDate: "2026-11-04", due: { time: "06:30", graceMinutes: 30 },
+  schedule: { crons: ["30 6 * * *"], maxMinutes: 30 }, ...more,
+});
+
+let A: string, B: string;
+/** Session tokens (the routes: guard, 400, 404, what a response never names) and the same users as a ctx at NOW. */
+let sa: string, inA: string, none: string;
+let as: Record<"sa" | "inA" | "none", Ctx>;
+const ctxOf = async (username: string, roles: string[] = []) =>
+  ({ user: { id: (await db.select({ id: users.id }).from(users).where(eq(users.username, username)))[0]!.id, roles } }) as unknown as Ctx;
+const feed: Record<"kai" | "garuda" | "indo" | "orphan" | "notable", string> = { kai: "", garuda: "", indo: "", orphan: "", notable: "" };
+let biller: string;
+const recon: Record<"kai" | "misc" | "indo", string> = { kai: "", misc: "", indo: "" };
+
+beforeEach(async () => {
+  await resetData();
+  await resetStaging();
+  await db.delete(importFeeds);
+  await db.delete(importConnections);
+  await db.delete(spaces); // the demo seed's spaces, sources and recons go with them
+  A = Bun.randomUUIDv7();
+  B = Bun.randomUUIDv7();
+  await db.insert(spaces).values([{ id: A, code: "treasury", name: "Treasury" }, { id: B, code: "ctop", name: "CTOP" }]);
+  const [admin] = await db.select({ id: users.id }).from(users).where(eq(users.username, "admin"));
+  await db.insert(spaceMembers).values({ spaceId: A, userId: admin!.id, role: "operator" });
+  sa = await signIn("superadmin");
+  inA = await signIn("admin"); // import.view, a member of A only
+  none = await platformAdmin(); // Admin's permissions (import.view), no space
+  as = { sa: await ctxOf("superadmin", ["Superadmin"]), inA: await ctxOf("admin"), none: await ctxOf("platform") };
+
+  for (const k of Object.keys(feed) as (keyof typeof feed)[]) feed[k] = Bun.randomUUIDv7();
+  const on = { schedulerOn: true, schedulerChangedAt: new Date("2026-11-01T00:00:00Z") };
+  await db.insert(importFeeds).values([
+    { id: feed.kai, name: "KAI host", spec: spec("KAI_TLHIST", { startDate: "2026-11-03", table: table("stg_kai_host") }), ...on },
+    { id: feed.garuda, name: "Garuda host", spec: spec("GARUDA_TLHIST", { table: table("stg_garuda_host") }), ...on },
+    { id: feed.indo, name: "Indovision host", spec: spec("INDOVISION_TLHIST", { table: table("stg_indovision_host") }), ...on },
+    { id: feed.orphan, name: "Orphan host", spec: spec("ORPHAN_TLHIST", { table: table("stg_orphan_host") }) },
+    { id: feed.notable, name: "Notable host", spec: spec("NOTABLE_TLHIST") },
+  ]);
+  // KAI on time both days (06:10 and 06:00 WIB); Garuda late (08:30 WIB); Indovision failed; Orphan, Notable missing
+  await historyRow({ source: "KAI_TLHIST", date: "2026-11-03", status: "IMPORTED", rows: 2, createdAt: "2026-11-03T23:10:00Z" });
+  await historyRow({ source: "KAI_TLHIST", date: "2026-11-04", status: "IMPORTED", rows: 3, createdAt: "2026-11-04T23:00:00Z" });
+  await historyRow({ source: "GARUDA_TLHIST", date: "2026-11-04", status: "IMPORTED", rows: 1, createdAt: "2026-11-05T01:30:00Z" });
+  await historyRow({ source: "INDOVISION_TLHIST", date: "2026-11-04", status: "FAILED", error: "Validation failed: 1 of 3 rows invalid.", createdAt: "2026-11-04T23:30:00Z" });
+  // the 06:30 runs: KAI done, Garuda couldn't reach staging, Indovision failed otherwise
+  const run = (feedId: string, status: string, message: string | null) => ({
+    id: Bun.randomUUIDv7(), feedId, trigger: "schedule", status, scheduledFor: SLOT, startedAt: SLOT, heartbeatAt: SLOT, finishedAt: SLOT, message,
+  });
+  await db.insert(importRuns).values([
+    run(feed.kai, "done", "No date to do."),
+    run(feed.garuda, "failed", `${CONNECTION_FAILED} The staging database's access rules (pg_hba.conf) refused this host, so it couldn't connect (28000).`),
+    run(feed.indo, "failed", "The target table stg_indovision_host doesn't exist in the staging database: create or adopt it."),
+  ]);
+  await db.delete(importHeartbeat);
+  await db.insert(importHeartbeat).values({ key: "worker", at: new Date(NOW.getTime() - 60_000) });
+
+  // sources: A reads KAI (a table, schema-qualified) and Garuda (a snapshot query); B reads Indovision
+  const source = async (spaceId: string, code: string, kind: string, input: object) => {
+    const id = Bun.randomUUIDv7();
+    await db.insert(sources).values({ id, spaceId, code, name: code.toUpperCase(), kind });
+    await db.insert(sourceVersions).values({ id: Bun.randomUUIDv7(), spaceId, sourceId: id, version: 1, status: "published", spec: { input: { kind, ...input } } });
+    return id;
+  };
+  const sKai = await source(A, "kai", "db_watermark", { table: "public.stg_kai_host" });
+  const sGaruda = await source(A, "garuda", "db_snapshot", { query: "SELECT * FROM stg_garuda_host WHERE business_date = :business_date" });
+  const sIndo = await source(B, "indo", "db_watermark", { table: '"STG_INDOVISION_HOST"' });
+  await source(A, "draft_only", "db_watermark", { table: "stg_orphan_host" }).then((id) => db.update(sourceVersions).set({ status: "draft" }).where(eq(sourceVersions.sourceId, id)));
+
+  biller = (await json<ReconCategoryDto>(call("POST", "/v1/recon-categories", { token: sa, body: { name: "Biller" } }))).id;
+  const mk = async (spaceId: string, code: string, categoryId: string | null, reads: [string, string][]) => {
+    const id = Bun.randomUUIDv7();
+    await db.insert(reconConfigs).values({ id, spaceId, code, name: code.toUpperCase(), categoryId });
+    for (const [sourceSpaceId, sourceId] of reads) await db.insert(reconSourceUses).values({ spaceId, configId: id, sourceSpaceId, sourceId, field: "amount_minor", configName: code });
+    return id;
+  };
+  recon.kai = await mk(A, "kai", biller, [[A, sKai], [A, sGaruda]]);
+  recon.misc = await mk(A, "misc", null, [[A, sGaruda]]);
+  recon.indo = await mk(B, "paytv", biller, [[B, sIndo]]);
+});
+
+describe("GET /v1/imports/monitoring", () => {
+  it("D-1 at a glance over every feed, and Needs attention worst first with each item's path as the caller may see it", async () => {
+    const m = await monitoring(as.sa, NOW);
+    expect([m.date, m.feeds, m.workerAlive]).toEqual(["2026-11-04", 5, true]);
+    expect(m.summary).toEqual({ waiting: 0, not_ready: 0, imported: 1, late: 1, missing: 2, failed: 1, rerun: 0 });
+    expect(m.attention.map((i) => [i.kind, i.feed?.name ?? null, i.action])).toEqual([
+      ["missing", "Notable host", "run"], ["missing", "Orphan host", "run"], ["failed", "Indovision host", "retry"],
+      ["connection_failing", "Garuda host", "open"], ["last_run_failed", "Indovision host", "open"], ["late", "Garuda host", "open"],
+    ]);
+    const item = (kind: string, name: string) => m.attention.find((i) => i.kind === kind && i.feed?.name === name)!;
+    expect(item("missing", "Orphan host")).toMatchObject({ dates: ["2026-11-04"], since: "2026-11-05T00:00:00.000Z", path: { category: null, recon: null, moreRecons: 0, feed: "Orphan host" } });
+    expect(item("failed", "Indovision host")).toMatchObject({ dates: ["2026-11-04"], message: "1 date failed. Validation failed: 1 of 3 rows invalid.", path: { category: "Biller", recon: "PAYTV" } });
+    expect(item("connection_failing", "Garuda host")).toMatchObject({ since: SLOT.toISOString(), path: { category: "Biller", recon: "KAI", moreRecons: 1 } });
+    expect(item("connection_failing", "Garuda host").message).toContain("staging database");
+    expect(item("last_run_failed", "Indovision host").message).toBe("The last run failed: The target table stg_indovision_host doesn't exist in the staging database: create or adopt it.");
+    expect(item("late", "Garuda host")).toMatchObject({ dates: ["2026-11-04"], message: "2026-11-04 arrived at 08:30, after its due time 07:00." });
+    expect(m.connections.map((c) => c.target)).toEqual(["staging", "dwh"]);
+  });
+
+  it("the route: import.view; a viewer of space A only never sees B's recon or its name; the badge is the list's length for anyone", async () => {
+    expect((await call("GET", "/v1/imports/monitoring")).status).toBe(401);
+    expect((await call("GET", "/v1/imports/monitoring", { token: await signIn("viewer") })).status).toBe(403);
+    const r = await call("GET", "/v1/imports/monitoring", { token: inA });
+    expect(r.status).toBe(200);
+    expect(await r.text()).not.toContain("PAYTV");
+    const m: ImportMonitoringDto = await monitoring(as.inA, NOW);
+    expect(JSON.stringify(m)).not.toContain("PAYTV");
+    expect(m.attention.find((i) => i.kind === "failed")!.path).toEqual({ category: null, recon: null, moreRecons: 0, feed: "Indovision host" });
+    expect(m.attention.find((i) => i.kind === "late")!.path).toEqual({ category: "Biller", recon: "KAI", moreRecons: 1, feed: "Garuda host" });
+    for (const token of [sa, inA, none]) expect((await json<ImportIssuesDto>(call("GET", "/v1/imports/issues", { token }))).count).toBeGreaterThan(0);
+    expect(await issues(NOW)).toEqual({ count: 6 });
+    // the next successful run clears connection failing and last run failed
+    const later = new Date(SLOT.getTime() + 60_000);
+    await db.insert(importRuns).values([feed.garuda, feed.indo].map((feedId) => ({ id: Bun.randomUUIDv7(), feedId, trigger: "manual", status: "done", startedAt: later, heartbeatAt: later, finishedAt: later })));
+    expect(await issues(NOW)).toEqual({ count: 4 });
+  });
+});
+
+describe("GET /v1/imports/monitoring/recons", () => {
+  const page = (who: keyof typeof as, q: object = {}) => reconPage(as[who], ImportMonitorReconQuery.parse(q), NOW);
+  const names = async (who: keyof typeof as, q: object = {}) => (await page(who, q)).items.map((r) => r.name);
+
+  it("one row per recon the caller may see, grouped by category, the group and recon with the worst D-1 first; each with all its feeds", async () => {
+    const p = await page("sa");
+    expect([p.total, p.page, p.pageSize]).toEqual([3, 1, 15]);
+    expect(p.items.map((r) => [r.name, r.category?.name ?? null, r.state, r.ready, r.feeds.map((f) => f.name)])).toEqual([
+      ["PAYTV", "Biller", "failed", false, ["Indovision host"]],
+      ["KAI", "Biller", "late", true, ["Garuda host", "KAI host"]],
+      ["MISC", null, "late", true, ["Garuda host"]],
+    ]);
+    expect(p.items[1]!.space).toEqual({ id: A, name: "Treasury" });
+    const kai = p.items[1]!.feeds.find((f) => f.name === "KAI host")!;
+    expect(kai).toMatchObject({ table: "stg_kai_host", current: { date: "2026-11-04", state: "imported", at: "2026-11-04T23:00:00.000Z", due: "2026-11-05T00:00:00.000Z" } });
+    expect(kai.strip).toHaveLength(14);
+    expect(kai.strip.slice(-3)).toEqual([{ date: "2026-11-02", state: null }, { date: "2026-11-03", state: "imported" }, { date: "2026-11-04", state: "imported" }]);
+    // punctuality: two dates on time, at 06:10 and 06:00 WIB on D + 1
+    expect([kai.lastArrivalAt, kai.punctuality]).toEqual(["2026-11-04T23:00:00.000Z", { counted: 2, onTime: 2, share: 1, medianMinutes: 365 }]);
+    expect(kai.scheduler).toMatchObject({ state: "ok", lastRun: { status: "done", message: "No date to do.", refused: { staging: 0, dwh: 0 } } });
+    expect(await names("sa", { sort: "-name" })).toEqual(["MISC", "PAYTV", "KAI"]);
+    expect(await names("sa", { sort: "name" })).toEqual(["KAI", "PAYTV", "MISC"]);
+    expect((await page("sa", { page: 2 })).items).toEqual([]);
+  });
+
+  it("only the caller's spaces: A's member sees A's recons; a session without a space sees none; the route never names B's recon to A", async () => {
+    expect(await names("inA")).toEqual(["KAI", "MISC"]);
+    expect(await names("none")).toEqual([]);
+    expect((await call("GET", "/v1/imports/monitoring/recons")).status).toBe(401);
+    expect((await call("GET", "/v1/imports/monitoring/recons", { token: await signIn("viewer") })).status).toBe(403);
+    const r = await call("GET", "/v1/imports/monitoring/recons", { token: inA });
+    expect(r.status).toBe(200);
+    expect(await r.text()).not.toContain("PAYTV");
+    expect(await (await call("GET", "/v1/imports/monitoring/recons/facets", { token: inA })).text()).not.toContain(recon.indo);
+  });
+
+  it("filters: category (none = Uncategorized), state and scheduler on any of the recon's feeds, q on recon, category or feed name; facets", async () => {
+    expect(await names("sa", { category: "none" })).toEqual(["MISC"]);
+    expect(await names("sa", { category: [biller, "none"] })).toEqual(["PAYTV", "KAI", "MISC"]);
+    expect(await names("sa", { state: "failed" })).toEqual(["PAYTV"]);
+    expect(await names("sa", { state: "imported" })).toEqual(["KAI"]);
+    expect(await names("sa", { scheduler: "connection_failing" })).toEqual(["KAI", "MISC"]);
+    expect(await names("sa", { q: "garuda" })).toEqual(["KAI", "MISC"]);
+    expect(await names("sa", { q: "bill" })).toEqual(["PAYTV", "KAI"]);
+    expect(await reconFacets(as.sa, ImportMonitorReconQuery.parse({}), NOW)).toEqual({
+      category: { [biller]: 2, none: 1 },
+      state: { failed: 1, imported: 1, late: 2 },
+      scheduler: { last_run_failed: 1, ok: 1, connection_failing: 2 },
+    });
+    expect((await reconFacets(as.sa, ImportMonitorReconQuery.parse({ state: "failed" }), NOW)).category).toEqual({ [biller]: 1 });
+    for (const qs of ["state=x", "scheduler=x", "category=x", "sort=code", "pageSize=7"]) expect([qs, (await call("GET", `/v1/imports/monitoring/recons?${qs}`)).status]).toEqual([qs, 400]);
+    expect((await call("GET", "/v1/imports/monitoring/recons?state=failed&state=late&scheduler=ok&scheduler=stuck", { token: sa })).status).toBe(200);
+  });
+});
+
+describe("GET /v1/imports/monitoring/feeds (the sections)", () => {
+  const sections = (who: keyof typeof as, q: object = {}) => sectionsOf(as[who], ImportMonitorSectionQuery.parse(q), NOW);
+  const named = (s: ImportMonitorSectionsDto) => ({ hidden: s.hidden.map((f) => f.name), unread: s.unread.map((f) => f.name) });
+
+  it("a feed no recon of the caller reads is Not in a recon you can see when some source reads it, else No source reads it yet", async () => {
+    expect(named(await sections("sa"))).toEqual({ hidden: [], unread: ["Notable host", "Orphan host"] }); // a draft source reads nothing
+    expect(named(await sections("inA"))).toEqual({ hidden: ["Indovision host"], unread: ["Notable host", "Orphan host"] });
+    expect(named(await sections("none"))).toEqual({ hidden: ["Garuda host", "Indovision host", "KAI host"], unread: ["Notable host", "Orphan host"] });
+    expect(named(await sections("none", { state: "late" }))).toEqual({ hidden: ["Garuda host"], unread: [] });
+    expect(named(await sections("none", { q: "orph" }))).toEqual({ hidden: [], unread: ["Orphan host"] });
+    const r = await call("GET", "/v1/imports/monitoring/feeds?state=missing", { token: inA });
+    expect(r.status).toBe(200);
+    expect(await r.text()).not.toContain("PAYTV");
+    expect((await call("GET", "/v1/imports/monitoring/feeds?scheduler=nope", { token: sa })).status).toBe(400);
+  });
+});
+
+describe("GET /v1/imports/monitoring/feeds/{id} and the timeline", () => {
+  const feedPage = (token: string, id: string, qs = "") => call("GET", `/v1/imports/monitoring/feeds/${id}?${qs}`, { token });
+  const feedAt = (who: keyof typeof as, id: string, q: object = {}) => feedMonitor(as[who], id, ImportFeedMonitorQuery.parse(q), NOW);
+
+  it("a feed's month calendar (null before its start and after D-1), its recons the caller may see, or that it is hidden", async () => {
+    const r = await feedAt("sa", feed.garuda, { month: "2026-11" });
+    expect(r.recons.map((x) => [x.name, x.category?.name ?? null, x.space.name])).toEqual([["KAI", "Biller", "Treasury"], ["MISC", null, "Treasury"]]);
+    expect(r.days).toHaveLength(30);
+    expect(r.days.filter((d) => d.state !== null).map((d) => [d.date, d.state, d.rows])).toEqual([["2026-11-04", "late", 1]]);
+    const kai = await feedAt("sa", feed.kai);
+    expect([kai.month, kai.days.slice(1, 5).map((d) => d.state)]).toEqual(["2026-11", [null, "imported", "imported", null]]);
+    expect((await feedAt("sa", feed.kai, { month: "2026-10" })).days.every((d) => d.state === null)).toBe(true);
+    expect((await feedAt("sa", feed.kai, { month: "2026-12" })).days).toHaveLength(31);
+    expect(await feedAt("inA", feed.indo)).toMatchObject({ recons: [], hidden: true });
+    const hidden = await feedPage(inA, feed.indo);
+    expect(hidden.status).toBe(200);
+    expect(await hidden.text()).not.toContain("PAYTV");
+    expect((await feedAt("sa", feed.orphan)).hidden).toBe(false);
+    expect((await feedPage(sa, feed.kai, "month=2026-13")).status).toBe(400);
+    expect((await feedPage(sa, "x")).status).toBe(404);
+    expect((await feedPage(sa, Bun.randomUUIDv7())).status).toBe(404);
+    expect((await feedPage(await signIn("viewer"), feed.kai)).status).toBe(403);
+  });
+
+  it("the timeline: D-1 of every feed against its due time, by due then name", async () => {
+    expect((await call("GET", "/v1/imports/monitoring/timeline", { token: sa })).status).toBe(200);
+    const t = await timeline(NOW);
+    expect(t.feeds.map((f) => [f.name, f.state, f.arrivedAt])).toEqual([
+      ["Garuda host", "late", "2026-11-05T01:30:00.000Z"], ["Indovision host", "failed", null], ["KAI host", "imported", "2026-11-04T23:00:00.000Z"],
+      ["Notable host", "missing", null], ["Orphan host", "missing", null],
+    ]);
+  });
+});
+
+describe("Connections (spec §6.9): refused attempts persisted by runs and pulls", () => {
+  it("per database, the last hour, day and week from the runs and the pulls that connected there; often when ≥ 20 % of ≥ 5 attempts", async () => {
+    await db.delete(importRuns);
+    await db.insert(importConnections).values({
+      id: Bun.randomUUIDv7(), scope: "host", engine: "mssql", secretEnc: encryptSecret("p"),
+      options: { engine: "mssql", host: "dwh01", port: 1433, database: "HISTORY", user: "u", tls: false, connectTimeoutSeconds: 5, statementTimeoutSeconds: 60 },
+    });
+    const ago = (ms: number) => new Date(NOW.getTime() - ms);
+    const MIN = 60_000;
+    const run = (startedAt: Date, dates: number, refusedStaging: number, refusedDwh: number) => ({
+      id: Bun.randomUUIDv7(), feedId: feed.kai, trigger: "schedule", status: "done", startedAt, heartbeatAt: startedAt, finishedAt: startedAt, dates, refusedStaging, refusedDwh,
+    });
+    await db.insert(importRuns).values([run(ago(10 * MIN), 2, 2, 1), run(ago(30 * MIN), 0, 0, 0), run(ago(180 * MIN), 1, 1, 0), run(ago(3 * 1440 * MIN), 0, 0, 0)]);
+    const staging = new URL(process.env.STAGING_DATABASE_URL!);
+    const [src] = await db.select({ id: sources.id, spaceId: sources.spaceId }).from(sources).limit(1);
+    const pull = (startedAt: Date, refused: number, targetHost: string, targetDatabase: string) => ({
+      id: Bun.randomUUIDv7(), spaceId: src!.spaceId, sourceId: src!.id, startedAt, finishedAt: startedAt, status: "new", refused, targetHost, targetDatabase,
+    });
+    await db.insert(sourcePulls).values([
+      pull(ago(20 * MIN), 1, staging.hostname.toUpperCase(), staging.pathname.slice(1)), // the host in any case
+      pull(ago(2 * 1440 * MIN), 2, "dwh01", "HISTORY"),
+      pull(ago(5 * MIN), 5, "elsewhere", "other"), // another database: not counted
+    ]);
+    const c = await connectionHealth(NOW);
+    expect(c).toEqual([
+      {
+        target: "staging", host: staging.hostname, database: staging.pathname.slice(1),
+        lastHour: { attempts: 6, refused: 3 }, day: { attempts: 8, refused: 4 }, week: { attempts: 9, refused: 4 }, lastRefusedAt: ago(10 * MIN).toISOString(), often: true,
+      },
+      {
+        target: "dwh", host: "dwh01", database: "HISTORY",
+        lastHour: { attempts: 3, refused: 1 }, day: { attempts: 4, refused: 1 }, week: { attempts: 7, refused: 3 }, lastRefusedAt: ago(10 * MIN).toISOString(), often: false,
+      },
+    ]);
+    const m = await monitoring(as.sa, NOW);
+    expect(m.attention.filter((i) => i.kind === "refusals")).toEqual([{
+      kind: "refusals", feed: null, path: { category: null, recon: null, moreRecons: 0, feed: null }, dates: [], since: ago(10 * MIN).toISOString(),
+      message: "The staging database refuses connections often: 3 of 6 attempts in the last hour.", action: "open", runId: null, target: "staging",
+    }]);
+    // the runs log shows them
+    const runs = await json<Page<{ refused: { staging: number; dwh: number } }>>(call("GET", `/v1/imports/feeds/${feed.kai}/runs`, { token: sa }));
+    expect(runs.items.map((r) => r.refused)).toEqual([{ staging: 2, dwh: 1 }, { staging: 0, dwh: 0 }, { staging: 1, dwh: 0 }, { staging: 0, dwh: 0 }]);
+  });
+});

@@ -40,6 +40,13 @@ export async function hostConnection(): Promise<ImportConnectionDto> {
   return dto(r);
 }
 
+/** Where the host connection goes (the DWH), host and database names only; nulls before one is saved. */
+export async function hostTarget(on: Tx = db): Promise<{ host: string | null; database: string | null }> {
+  const r = await hostRow(on);
+  const o = r?.options as ConnectionOptions | undefined;
+  return { host: o?.host ?? null, database: o?.database ?? null };
+}
+
 /** Whether a host connection is saved (a host feed's scheduler needs one). */
 export const hasHostConnection = async (on: Tx = db): Promise<boolean> => !!(await hostRow(on));
 

@@ -59,6 +59,16 @@ export const sideRef = (f: FieldPair, i: 0 | 1): string => (typeof f === "string
 /** A recon code: as a source code (2–64 of a-z, 0-9, "_" and "-"; sent in any case, stored lower case). */
 export const RECON_CODE = /^[a-z0-9][a-z0-9_-]{1,63}$/;
 export const RECON_NAME_MAX = 100;
+/** A Recon category's name (unique ignoring letter case) and description (DEC-067). */
+export const RECON_CATEGORY_NAME_MAX = 60;
+export const RECON_CATEGORY_DESCRIPTION_MAX = 300;
+/**
+ * At most this many Recon categories (a create past it is 400): every picker and filter reads the catalog in one page
+ * of 100, so the list it shows is always the whole catalog.
+ */
+export const RECON_CATEGORIES_MAX = 100;
+/** The category filter's value for a recon without a category (shown as Uncategorized). */
+export const UNCATEGORIZED = "none";
 export const PASSES_MAX = 20;
 /** At most this many recons on Today (a space has tens); more answer `capped` (TodayDto). */
 export const TODAY_RECONS_MAX = 200;

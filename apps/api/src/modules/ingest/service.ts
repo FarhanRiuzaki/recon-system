@@ -23,6 +23,7 @@ import { type DbEngine, readCron, type SourceKind, type SourceStatus } from "@st
 import { type AnyColumn, and, count, desc, eq, exists, gt, gte, inArray, isNull, lte, max, or, sql } from "drizzle-orm";
 import { loadWorkerConfig } from "../../kernel/config";
 import { decryptSecret } from "../../kernel/crypto";
+import { type DbTarget, refusalTally } from "../../kernel/db-retry";
 import type { InTx, Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
 import { enqueue, type JobHandler, type QueueName, QUEUES, scheduleEvery } from "../../kernel/jobs";
@@ -302,60 +303,80 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
   let reached: string | null = l.cursor?.watermark ?? null;
   let outcome: { status: "new" | "nothing_new" | "failed" | "paused"; error: string | null } = { status: "failed", error: "The pull stopped on an unexpected error." };
   let c: Connector | null = null;
+  // refusals of the source database before the pull got in, kept on its history row even when a retry succeeded, with
+  // where it connected (host and database only): Import Monitoring's Connections panel (spec 2026-11-30 §6.9)
+  const tally = refusalTally();
+  const target = targetOfConnection(l.conn);
+  const conn = l.conn;
   try {
-    c = ingestHooks.connect(l.conn);
-    const { drift, cols } = await checkColumns(s, on, l, c, from, [wm.column, ...wm.id_columns]);
-    if (drift) {
-      await inScope(s, on, (tx) => pause(tx, s, drift.message, drift.columns));
-      outcome = { status: "paused", error: drift.message };
-      return "paused";
-    }
-    const wmField = l.spec.fields.find((f) => f.name === wm.column);
-    // the look back the pull uses (a date-only watermark: a day when none is set), so completeness never runs ahead of it;
-    // one that doesn't fit is the connector's spec error below
-    const lb = lookbackOf(l.conn.engine as DbEngine, cols.find((x) => x.name === wm.column)!, { seconds: input.lookback_seconds, ids: input.lookback_ids });
-    const lookbackSeconds = "by" in lb && lb.by === "seconds" ? lb.n : 0;
-    const after = l.cursor?.watermark != null && l.cursor.watermarkId != null ? { wm: l.cursor.watermark, ids: cursorIds(l.cursor.watermarkId, wm.id_columns) } : null;
-    const origin: Origin = { origin: "pull", originId: id, snapshotId: null, text: (cells) => JSON.stringify(cells) };
-    // a source's first pull (no complete_through before this run) is its baseline: no page of it completes a date
-    const baseline = !l.cursor?.completeThrough;
-    let n = 0;
-    for await (const page of c.pullWatermark({ from, columns: l.spec.fields.map((f) => f.name), watermark: wm, after, lookback: { seconds: input.lookback_seconds, ids: input.lookback_ids }, chunk: input.chunk })) {
-      const last = page[page.length - 1]!;
-      const mark = { watermark: last[wm.column]!, watermarkId: idText(wm.id_columns, wm.id_columns.map((c) => last[c]!)) };
-      const lines = page.map((raw) => ({ line: ++n, ok: true as const, raw }));
-      await withPartitions(on, () => inScope(s, on, async (tx) => {
-        await sourceLock(tx, s.sourceId);
-        await writeLines(tx, s, l, origin, lines, counts);
-        const [was] = baseline ? [] : await tx.select({ ct: sourceCursors.completeThrough }).from(sourceCursors).where(and(eq(sourceCursors.spaceId, s.spaceId), eq(sourceCursors.sourceId, s.sourceId)));
-        const ct = completeThroughOf(mark.watermark, lookbackSeconds, wmField);
-        await setCursor(tx, s, { ...mark, lastSuccessAt: new Date(), lastError: null }, ct);
-        if (was) await delivered(tx, s, l, completedDates(was.ct, ct));
-      }));
-      reached = mark.watermark;
-    }
-    if (!n) await inScope(s, on, (tx) => setCursor(tx, s, { lastSuccessAt: new Date(), lastError: null }));
-    outcome = { status: counts.added ? "new" : "nothing_new", error: null };
-    return "pulled";
+    return await tally.run(async () => {
+      c = ingestHooks.connect(conn);
+      const { drift, cols } = await checkColumns(s, on, l, c, from, [wm.column, ...wm.id_columns]);
+      if (drift) {
+        await inScope(s, on, (tx) => pause(tx, s, drift.message, drift.columns));
+        outcome = { status: "paused", error: drift.message };
+        return "paused" as const;
+      }
+      const wmField = l.spec.fields.find((f) => f.name === wm.column);
+      // the look back the pull uses (a date-only watermark: a day when none is set), so completeness never runs ahead of it;
+      // one that doesn't fit is the connector's spec error below
+      const lb = lookbackOf(conn.engine as DbEngine, cols.find((x) => x.name === wm.column)!, { seconds: input.lookback_seconds, ids: input.lookback_ids });
+      const lookbackSeconds = "by" in lb && lb.by === "seconds" ? lb.n : 0;
+      const after = l.cursor?.watermark != null && l.cursor.watermarkId != null ? { wm: l.cursor.watermark, ids: cursorIds(l.cursor.watermarkId, wm.id_columns) } : null;
+      const origin: Origin = { origin: "pull", originId: id, snapshotId: null, text: (cells) => JSON.stringify(cells) };
+      // a source's first pull (no complete_through before this run) is its baseline: no page of it completes a date
+      const baseline = !l.cursor?.completeThrough;
+      let n = 0;
+      for await (const page of c.pullWatermark({ from, columns: l.spec.fields.map((f) => f.name), watermark: wm, after, lookback: { seconds: input.lookback_seconds, ids: input.lookback_ids }, chunk: input.chunk })) {
+        const last = page[page.length - 1]!;
+        const mark = { watermark: last[wm.column]!, watermarkId: idText(wm.id_columns, wm.id_columns.map((c) => last[c]!)) };
+        const lines = page.map((raw) => ({ line: ++n, ok: true as const, raw }));
+        await withPartitions(on, () => inScope(s, on, async (tx) => {
+          await sourceLock(tx, s.sourceId);
+          await writeLines(tx, s, l, origin, lines, counts);
+          const [was] = baseline ? [] : await tx.select({ ct: sourceCursors.completeThrough }).from(sourceCursors).where(and(eq(sourceCursors.spaceId, s.spaceId), eq(sourceCursors.sourceId, s.sourceId)));
+          const ct = completeThroughOf(mark.watermark, lookbackSeconds, wmField);
+          await setCursor(tx, s, { ...mark, lastSuccessAt: new Date(), lastError: null }, ct);
+          if (was) await delivered(tx, s, l, completedDates(was.ct, ct));
+        }));
+        reached = mark.watermark;
+      }
+      if (!n) await inScope(s, on, (tx) => setCursor(tx, s, { lastSuccessAt: new Date(), lastError: null }));
+      outcome = { status: counts.added ? "new" : "nothing_new", error: null };
+      return "pulled" as const;
+    });
   } catch (e) {
     const r = await connectorFailed(s, on, e);
     outcome = { status: r, error: e instanceof ConnectorError ? e.message : null };
     return r;
   } finally {
-    await c?.close();
-    await recordPull(s, on, { id, started, from: startedFrom, counts, reached, ...outcome }).catch(() => {}); // the history never fails the pull
+    await (c as Connector | null)?.close();
+    // the history never fails the pull
+    await recordPull(s, on, { id, started, from: startedFrom, counts, reached, ...outcome, refused: tally.refused(), target }).catch(() => {});
+  }
+}
+
+/** Where a stored connection goes, as a pull's history row names it: host and database only; nulls when unreadable. */
+function targetOfConnection(c: StoredConnection): DbTarget {
+  try {
+    const x = JSON.parse(decryptSecret(c.secretEnc)) as Partial<Secret>;
+    return { host: typeof x.host === "string" ? x.host : null, database: typeof x.database === "string" ? x.database : null };
+  } catch {
+    return { host: null, database: null };
   }
 }
 
 /** How long a source's pull history is kept (source_pulls). */
 export const PULL_DAYS = 30;
 /** Writes one pull's history row and drops this source's rows older than PULL_DAYS (a few per pull at most). */
-async function recordPull(s: Scope, on: Tx, p: { id: string; started: Date; from: StartedFrom; counts: Counts; reached: string | null; status: string; error: string | null }): Promise<void> {
+async function recordPull(s: Scope, on: Tx, p: {
+  id: string; started: Date; from: StartedFrom; counts: Counts; reached: string | null; status: string; error: string | null; refused?: number; target?: DbTarget;
+}): Promise<void> {
   await inScope(s, on, async (tx) => {
     await tx.insert(sourcePulls).values({
       id: p.id, ...s, startedAt: p.started, finishedAt: new Date(), status: p.status, rows: p.counts.total, added: p.counts.added,
       quarantined: p.counts.quarantined, leftOut: Math.max(0, p.counts.total - p.counts.ok - p.counts.quarantined), watermark: p.reached, error: p.error,
-      startedFrom: p.from,
+      startedFrom: p.from, refused: p.refused ?? 0, targetHost: p.target?.host ?? null, targetDatabase: p.target?.database ?? null,
     });
     await tx.delete(sourcePulls).where(and(eq(sourcePulls.spaceId, s.spaceId), eq(sourcePulls.sourceId, s.sourceId),
       sql`${sourcePulls.startedAt} < now() - make_interval(days => ${PULL_DAYS})`));
@@ -920,7 +941,7 @@ export function pullPage(ctx: Ctx, id: string, q: IngestListQuery): Promise<Page
       map: (p) => ({
         id: p.id, startedAt: p.startedAt.toISOString(), finishedAt: p.finishedAt.toISOString(), status: p.status as SourcePullDto["status"],
         rows: p.rows, added: p.added, quarantined: p.quarantined, leftOut: p.leftOut, watermark: p.watermark, error: p.error,
-        rolledBackAt: iso(p.rolledBackAt), rollback: pullRollback(p, w ?? null),
+        rolledBackAt: iso(p.rolledBackAt), rollback: pullRollback(p, w ?? null), refused: p.refused,
       }),
     });
   });

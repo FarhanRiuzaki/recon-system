@@ -1,6 +1,7 @@
 // Demo recon data of Treasury for a trial (db:seed:demo after seedDemo; owner, 24 Nov: "langsung jalan"): two BI-FAST
 // file sources with generated records over the last five business days, a two-way and a one-way (a_to_b) recon over
-// them, a write-off workflow, an Open API connector without credentials, and the recons run through the engine's own
+// them (the two-way one in the Recon category Payments, the one-way one left Uncategorized for Set category; the
+// catalog Biller, Payments, Securities is made when empty), a write-off workflow, an Open API connector without credentials, and the recons run through the engine's own
 // job (runAndRefresh: the run, which leaves what stays unpaired unmatch, its days and the dashboard rollup), so Operation result, Unmatch,
 // Today, the dashboard and the sidebar counts show data. Then a few unmatch items are assigned and one write-off waits
 // for approval, through the breaks' own functions. Fake data only (generated references and amounts). Deterministic
@@ -20,7 +21,7 @@ import { type Ctx, permsOf, providersOf, rolesOf, toUserRow } from "../../module
 import { assignBreaks, createRun, reconItems, reconRuns, requestChange, runAndRefresh, statsJob } from "../../modules/engine";
 import { makeCalendar, previousBusinessDay, recountDays, records, sourceCursors, sourceFiles, todayIn } from "../../modules/ingest";
 import { connectors, connectorVersions } from "../../modules/integrations";
-import { reconConfigs, reconConfigVersions, reconSourceUses, usedFields } from "../../modules/recon";
+import { reconCategories, reconConfigs, reconConfigVersions, reconSourceUses, usedFields } from "../../modules/recon";
 import { sources, sourceVersions } from "../../modules/sources";
 import { spaceMembers, spaces, withSpace } from "../../modules/spaces";
 import { users } from "../../modules/users";
@@ -32,6 +33,21 @@ export const DEMO_DAYS = 5;
 const PER_DAY = 60;
 export const DEMO_RECONS = { twoWay: "bifast-switch-core", oneWay: "bifast-switch-core-oneway" } as const;
 const CONNECTOR = "Demo bank sandbox";
+/** The demo's Recon categories (DEC-067), in the catalog's order; the two-way recon is in DEMO_CATEGORY. */
+export const DEMO_CATEGORIES = [
+  { name: "Biller", description: "Recons of biller collections (utilities, airlines, pay TV)." },
+  { name: "Payments", description: "Recons of payment rails such as BI-FAST and RTGS." },
+  { name: "Securities", description: "Recons of securities settlement and custody." },
+] as const;
+const DEMO_CATEGORY = "Payments";
+
+/** The demo catalog when no category exists yet (a catalog someone edited stays); the id of DEMO_CATEGORY, if there is one. */
+async function demoCategory(db: Tx): Promise<string | null> {
+  const [any] = await db.select({ id: reconCategories.id }).from(reconCategories).limit(1);
+  if (!any) await db.insert(reconCategories).values(DEMO_CATEGORIES.map((c, i) => ({ id: Bun.randomUUIDv7(), name: c.name, description: c.description, position: i + 1 }))).onConflictDoNothing();
+  const [c] = await db.select({ id: reconCategories.id }).from(reconCategories).where(eq(reconCategories.name, DEMO_CATEGORY));
+  return c?.id ?? null;
+}
 
 const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * DAY).toISOString().slice(0, 10);
 const compact = (d: string) => d.replaceAll("-", "");
@@ -127,7 +143,8 @@ export async function seedDemoRecon(db: Tx, now = Date.now()): Promise<void> {
 
   const exists = await withSpace(scope, (tx) => tx.select({ id: reconConfigs.id }).from(reconConfigs)
     .where(and(eq(reconConfigs.spaceId, T.id), eq(reconConfigs.code, DEMO_RECONS.twoWay))), db);
-  if (!exists.length) await setup(db, { spaceId: T.id, maker: operator, checker, superadmin, dates, now, cal });
+  const category = await demoCategory(db);
+  if (!exists.length) await setup(db, { spaceId: T.id, maker: operator, checker, superadmin, dates, now, cal, category });
 
   const configs = await withSpace(scope, (tx) => tx.select({ id: reconConfigs.id, versionId: reconConfigVersions.id, code: reconConfigs.code }).from(reconConfigs)
     .innerJoin(reconConfigVersions, and(eq(reconConfigVersions.configId, reconConfigs.id), eq(reconConfigVersions.status, "published")))
@@ -159,7 +176,7 @@ export async function seedDemoRecon(db: Tx, now = Date.now()): Promise<void> {
 }
 
 /** The sources, their files and records, the workflow, both recons (published) and the connector, in one transaction. */
-async function setup(db: Tx, o: { spaceId: string; maker: string; checker: string; superadmin: string; dates: string[]; now: number; cal: ReturnType<typeof makeCalendar> }) {
+async function setup(db: Tx, o: { spaceId: string; maker: string; checker: string; superadmin: string; dates: string[]; now: number; cal: ReturnType<typeof makeCalendar>; category: string | null }) {
   const S = o.spaceId;
   const id = () => Bun.randomUUIDv7();
   const published = new Date(o.now - 30 * DAY);
@@ -176,8 +193,8 @@ async function setup(db: Tx, o: { spaceId: string; maker: string; checker: strin
     passes: PASSES, carry_over_days: 1, direction, schedule: { business_date_offset: 1, from: "07:00", to: "16:00", every_minutes: 60 }, approvals,
   });
   const recons = [
-    { id: id(), versionId: id(), code: DEMO_RECONS.twoWay, name: "BI-FAST outgoing · switch vs core", spec: recon("two_way") },
-    { id: id(), versionId: id(), code: DEMO_RECONS.oneWay, name: "BI-FAST outgoing · switch to core (one-way)", spec: recon("a_to_b") },
+    { id: id(), versionId: id(), code: DEMO_RECONS.twoWay, name: "BI-FAST outgoing · switch vs core", spec: recon("two_way"), categoryId: o.category },
+    { id: id(), versionId: id(), code: DEMO_RECONS.oneWay, name: "BI-FAST outgoing · switch to core (one-way)", spec: recon("a_to_b"), categoryId: null },
   ];
 
   await withSpace({ spaceIds: [S], userId: null }, async (tx: InTx) => {
@@ -213,7 +230,7 @@ async function setup(db: Tx, o: { spaceId: string; maker: string; checker: strin
       submittedAt: published, decidedBy: o.superadmin, decidedAt: published, createdAt: published, updatedAt: published });
 
     for (const r of recons) {
-      await tx.insert(reconConfigs).values({ id: r.id, spaceId: S, code: r.code, name: r.name, createdAt: published });
+      await tx.insert(reconConfigs).values({ id: r.id, spaceId: S, code: r.code, name: r.name, categoryId: r.categoryId, createdAt: published });
       await tx.insert(reconConfigVersions).values({
         id: r.versionId, configId: r.id, spaceId: S, version: 1, status: "published", spec: r.spec, specHash: specHash(r.spec), matchingHash: matchingHash(r.spec),
         makerId: o.maker, contributorIds: [o.maker], submittedBy: o.maker, submittedAt: published, checkerId: o.checker, publishedAt: published, createdAt: published, updatedAt: published,

@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportTimelineDto",
+  "type": "object",
+  "properties": {
+    "now": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string"
+    },
+    "feeds": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "not_ready",
+              "imported",
+              "late",
+              "missing",
+              "failed",
+              "rerun"
+            ]
+          },
+          "due": {
+            "type": "string"
+          },
+          "arrivedAt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "state",
+          "due",
+          "arrivedAt"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "now",
+    "date",
+    "feeds"
+  ],
+  "additionalProperties": false
+}

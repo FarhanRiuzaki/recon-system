@@ -60,3 +60,9 @@ export const LIVE_DAY_SHAPE: readonly Section[] = [
   { kind: "panels", panels: [[12, 220]] },
   { kind: "panels", panels: [[12, 320]] },
 ];
+
+/** /recon-categories: the header and the catalog's table. */
+export const RECON_CATEGORIES_SHAPE: readonly Section[] = [
+  { kind: "header", h: 68 },
+  { kind: "table", chrome: 144, rows: "page", max: 6, rowHeight: 48 },
+];

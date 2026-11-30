@@ -3,8 +3,8 @@ import type { ImportFeedPatchBody, ImportFeedSpec } from "@starterkit/shared/con
 import { nextRuns, parseCron, runsBetween } from "@starterkit/shared/cron";
 import { shiftDate } from "@starterkit/ui/lib/format";
 import {
-  canonicalJson, CONNECTION_FAILED, type CheckResult, type DateState, HEARTBEAT_STALE_SECONDS, type HistoryStatus, LOCK_STALE_MINUTES, type RunStatus,
-  type SchedulerState, START_GRACE_MINUTES,
+  ATTENTION_KINDS, type AttentionKind, canonicalJson, CONNECTION_FAILED, type CheckResult, DATE_STATES_WORST_FIRST, type DateState, HEARTBEAT_STALE_SECONDS,
+  type HistoryStatus, LOCK_STALE_MINUTES, REFUSAL_ALERT_MIN_ATTEMPTS, REFUSAL_ALERT_SHARE, type RunStatus, type SchedulerState, START_GRACE_MINUTES,
 } from "@starterkit/shared/imports";
 
 /** The blocker of a feed without a schedule; Run now doesn't need one. */
@@ -50,7 +50,7 @@ export const renamesHistory = (cur: ImportFeedSpec, next: ImportFeedSpec): boole
 const MIN = 60_000;
 
 /** HH:MM of `at` in Asia/Jakarta. */
-const hhmm = (at: Date) => new Date(at.getTime() + 7 * 60 * MIN).toISOString().slice(11, 16);
+export const hhmm = (at: Date) => new Date(at.getTime() + 7 * 60 * MIN).toISOString().slice(11, 16);
 
 /** `hhmm` on `date` in Asia/Jakarta (no daylight saving), as an instant. */
 export const jakartaAt = (date: string, hhmm: string): Date => new Date(`${date}T${hhmm}:00+07:00`);
@@ -105,39 +105,142 @@ export function slotsBetween(crons: readonly string[], from: Date, to: Date): Da
   return [...all].sort((a, b) => a - b).map((at) => new Date(at));
 }
 
-export type RunSeen = { status: RunStatus; scheduledFor: Date | null; startedAt: Date; heartbeatAt: Date };
+export type RunSeen = { status: RunStatus; scheduledFor: Date | null; startedAt: Date; heartbeatAt: Date; id?: string };
 export type LockSeen = { fileDate: string | null; updatedAt: Date };
+/**
+ * A run that ended (done, failed, crashed) and, when it failed a date, its latest failed check: the check's message
+ * and the history row it failed (a failed check with one is a date history keeps FAILED: Monitoring's Failed date).
+ */
+export type RunEnded = {
+  status: Exclude<RunStatus, "running">; message: string | null; startedAt: Date; finishedAt: Date | null;
+  failedCheck: { message: string | null; historyId: string | null } | null;
+};
+
+/** How a run's summary lists the dates history still keeps FAILED ("…; still failed: 2026-11-04."). */
+export const STILL_FAILED = "still failed:";
+
+/**
+ * Why an ended run counts against its scheduler (spec 2026-11-30 §6.7), or null: a run that couldn't reach the DWH or
+ * the staging database (its message, or its failed check's, starts with CONNECTION_FAILED and names which and why) is
+ * `connection_failing`; any other failure is `last_run_failed` with its message, except a run whose only failures are
+ * dates history keeps FAILED (a failed check on a history row, or "still failed" alone): those are Failed dates already.
+ */
+export function runFailure(r: RunEnded): { state: "connection_failing" | "last_run_failed"; message: string } | null {
+  if (r.status === "done") return null;
+  if (r.message?.startsWith(CONNECTION_FAILED)) return { state: "connection_failing", message: r.message };
+  const check = r.failedCheck;
+  if (check?.message?.startsWith(CONNECTION_FAILED)) return { state: "connection_failing", message: check.message };
+  if (r.status === "failed" && check?.historyId) return null;
+  if (r.status === "failed" && !check && r.message?.includes(STILL_FAILED)) return null;
+  return { state: "last_run_failed", message: `The last run failed: ${check?.message ?? r.message ?? "no message"}` };
+}
 
 /**
  * A feed's scheduler, the first that applies: a lock left in history (a PROCESSING row past LOCK_STALE_MINUTES, also
  * import-host's), a stuck run (heartbeat older than HEARTBEAT_STALE_SECONDS or longer than `maxMinutes`), off, a missed
  * run time (no run scheduled for it START_GRACE_MINUTES later, within the last day and since the scheduler last
- * changed), the source unreachable at the last check, else ok.
+ * changed), the latest ended run failing (`runFailure`: connection failing, else last run failed; the next run that
+ * succeeds clears it), else ok. Without any ended run, the source unreachable at the last check is connection failing.
+ * `ended`: the runs that ended, newest first (the latest one at least); `since` = when the bad state began (for a failing
+ * run, the start of the first of the failed runs in a row among `ended`).
  */
 export function schedulerState(o: {
   on: boolean; changedAt: Date | null; crons: readonly string[]; maxMinutes: number;
-  runs: RunSeen[]; locks: LockSeen[]; lastCheck: CheckSeen | null; now: Date;
-}): { state: SchedulerState; message: string | null; nextRun: Date | null; lockDate?: string | null } {
+  runs: RunSeen[]; locks: LockSeen[]; lastCheck: CheckSeen | null; now: Date; ended?: RunEnded[];
+}): { state: SchedulerState; message: string | null; nextRun: Date | null; lockDate?: string | null; since: Date | null; runId?: string | null } {
   const now = o.now.getTime();
   const next = o.crons.map((t) => parseCron(t)).flatMap((c) => (typeof c === "string" ? [] : nextRuns(c, now, 1)));
   const nextRun = o.on && next.length ? new Date(Math.min(...next)) : null;
   const lock = o.locks.find((l) => now - l.updatedAt.getTime() > LOCK_STALE_MINUTES * MIN);
-  if (lock) return { state: "lock_left", message: `The batch of ${lock.fileDate ?? "a date"} is still held by a run that stopped.`, nextRun, lockDate: lock.fileDate };
+  if (lock) return { state: "lock_left", message: `The batch of ${lock.fileDate ?? "a date"} is still held by a run that stopped.`, nextRun, lockDate: lock.fileDate, since: lock.updatedAt };
   const stuck = o.runs.find((r) => r.status === "running"
     && (now - r.heartbeatAt.getTime() > HEARTBEAT_STALE_SECONDS * 1000 || now - r.startedAt.getTime() > o.maxMinutes * MIN));
-  if (stuck) return { state: "stuck", message: "A run stopped answering, or is taking longer than the feed allows.", nextRun };
-  if (!o.on) return { state: "off", message: null, nextRun };
+  if (stuck) return { state: "stuck", message: "A run stopped answering, or is taking longer than the feed allows.", nextRun, since: stuck.startedAt, runId: stuck.id ?? null };
+  if (!o.on) return { state: "off", message: null, nextRun, since: null };
   const since = Math.max(o.changedAt?.getTime() ?? 0, now - 24 * 60 * MIN);
   // a slot is covered by a run that stands for it, or by any run alive at it (a run longer than the gap to the next
   // slot absorbs that one: runs of a feed never overlap)
   const covered = (s: Date) => o.runs.some((r) => r.scheduledFor?.getTime() === s.getTime()
     || (r.startedAt.getTime() <= s.getTime() + START_GRACE_MINUTES * MIN && r.heartbeatAt.getTime() >= s.getTime()));
   const missed = slotsBetween(o.crons, new Date(since), new Date(now - START_GRACE_MINUTES * MIN)).filter((s) => !covered(s)).at(-1);
-  if (missed) return { state: "missed", message: `The ${hhmm(missed)} run didn't start.`, nextRun };
-  if (o.lastCheck?.result === "failed" && o.lastCheck.message?.startsWith(CONNECTION_FAILED)) {
-    return { state: "connection_failing", message: o.lastCheck.message, nextRun };
+  if (missed) return { state: "missed", message: `The ${hhmm(missed)} run didn't start.`, nextRun, since: missed };
+  const ended = o.ended ?? [];
+  if (ended.length) {
+    const f = runFailure(ended[0]!);
+    if (!f) return { state: "ok", message: null, nextRun, since: null };
+    let first = ended[0]!;
+    for (const r of ended.slice(1)) {
+      if (runFailure(r)?.state !== f.state) break;
+      first = r;
+    }
+    return { state: f.state, message: f.message, nextRun, since: first.startedAt };
   }
-  return { state: "ok", message: null, nextRun };
+  if (o.lastCheck?.result === "failed" && o.lastCheck.message?.startsWith(CONNECTION_FAILED)) {
+    return { state: "connection_failing", message: o.lastCheck.message, nextRun, since: o.lastCheck.at };
+  }
+  return { state: "ok", message: null, nextRun, since: null };
+}
+
+// ---- Monitoring by exception (DEC-067, spec 2026-11-30 §6).
+
+/** One identifier as SQL may spell it: quotes, brackets and surrounding spaces dropped, lower case. */
+const bare = (s: string) => s.trim().replace(/^["[\s]+|["\]\s]+$/g, "").toLowerCase();
+
+/**
+ * Whether a database source's input reads staging table `table` (lower case): its `table` names it, in any schema, quoted
+ * or bracketed, any case (`stg_kai_host`, `public.stg_kai_host`, `"imports"."STG_KAI_HOST"`); or its `query` selects
+ * FROM or JOINs it, the same way (a snapshot source's SELECT, a watermark source's query). Comments and string literals
+ * aren't parsed: a table named only in them would count. The same rule as recon_tables_read (drizzle/0088).
+ */
+export function readsTable(input: { table: string | null; query: string | null }, table: string): boolean {
+  if (!/^[a-z0-9_]+$/.test(table)) return false;
+  if (input.table !== null && bare(input.table.replace(/^.*\./, "")) === table) return true;
+  return input.query !== null && new RegExp(String.raw`\b(from|join)\s+(\S+\.)?["[]?${table}["\]]?(\s|$|;|\)|,)`, "i").test(input.query);
+}
+
+/** When a MIS date first arrived (its first import, also of a version replaced since); null when it never did. */
+export function arrivalOf(versions: readonly HistoryVersion[]): Date | null {
+  const at = versions.filter((v) => (v.status === "IMPORTED" || ((v.status === "SUPERSEDED" || v.status === "RERUN") && v.totalRows !== null)))
+    .map((v) => (v.finishedAt ?? v.updatedAt).getTime());
+  return at.length ? new Date(Math.min(...at)) : null;
+}
+
+export type Punctuality = { counted: number; onTime: number; share: number | null; medianMinutes: number | null };
+
+/**
+ * Punctuality over MIS dates (spec §6.5): `counted` = dates that arrived or are past due; `onTime` = arrived by the due
+ * time; `medianMinutes` = the median arrival in minutes after 00:00 Asia/Jakarta on D + 1 (the mean of the two middle
+ * ones, rounded, for an even count).
+ */
+export function punctuality(dates: readonly { date: string; arrival: Date | null; due: Date }[], now: Date): Punctuality {
+  const judged = dates.filter((d) => d.arrival !== null || now >= d.due);
+  const onTime = judged.filter((d) => d.arrival !== null && d.arrival <= d.due).length;
+  const minutes = judged.filter((d) => d.arrival !== null)
+    .map((d) => Math.round((d.arrival!.getTime() - jakartaAt(shiftDate(d.date, 1), "00:00").getTime()) / MIN)).sort((a, b) => a - b);
+  const mid = minutes.length >> 1;
+  const median = !minutes.length ? null : minutes.length % 2 ? minutes[mid]! : Math.round((minutes[mid - 1]! + minutes[mid]!) / 2);
+  return { counted: judged.length, onTime, share: judged.length ? onTime / judged.length : null, medianMinutes: median };
+}
+
+/** The worst of some date states (DATE_STATES_WORST_FIRST); null when none. */
+export function worstState(states: readonly (DateState | null)[]): DateState | null {
+  const present = states.filter((s): s is DateState => s !== null);
+  return present.length ? DATE_STATES_WORST_FIRST.find((s) => present.includes(s))! : null;
+}
+
+/** 0 = worst (DATE_STATES_WORST_FIRST order); a missing state ranks last. */
+export const stateRank = (s: DateState | null): number => (s === null ? DATE_STATES_WORST_FIRST.length : DATE_STATES_WORST_FIRST.indexOf(s));
+
+/** A database refuses connections often: over the window, ≥ REFUSAL_ALERT_SHARE refused of ≥ REFUSAL_ALERT_MIN_ATTEMPTS attempts. */
+export const refusedOften = (w: { attempts: number; refused: number }): boolean =>
+  w.attempts >= REFUSAL_ALERT_MIN_ATTEMPTS && w.refused / w.attempts >= REFUSAL_ALERT_SHARE;
+
+/** Needs attention's order: worst kind first (ATTENTION_KINDS), then the oldest `since` (unknown last), then the feed's name. */
+export function attentionOrder(a: { kind: AttentionKind; since: string | null; feedName: string | null }, b: typeof a): number {
+  const k = ATTENTION_KINDS.indexOf(a.kind) - ATTENTION_KINDS.indexOf(b.kind);
+  if (k) return k;
+  if (a.since !== b.since) return a.since === null ? 1 : b.since === null ? -1 : a.since < b.since ? -1 : 1;
+  return (a.feedName ?? "").toLowerCase().localeCompare((b.feedName ?? "").toLowerCase());
 }
 
 // ---- Query cards (owner 27 Nov): a code belongs to one card, or its rows load twice.

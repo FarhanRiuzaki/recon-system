@@ -1,0 +1,340 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportMonitorFeedDto",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "historySource": {
+      "type": "string"
+    },
+    "table": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schedulerOn": {
+      "type": "boolean"
+    },
+    "scheduler": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "type": "string",
+          "enum": [
+            "ok",
+            "missed",
+            "stuck",
+            "lock_left",
+            "connection_failing",
+            "last_run_failed",
+            "off"
+          ]
+        },
+        "lockDate": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "lastRun": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "feedId": {
+                  "type": "string"
+                },
+                "trigger": {
+                  "type": "string",
+                  "enum": [
+                    "schedule",
+                    "manual"
+                  ]
+                },
+                "scheduledFor": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "startedAt": {
+                  "type": "string"
+                },
+                "heartbeatAt": {
+                  "type": "string"
+                },
+                "finishedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "running",
+                    "done",
+                    "failed",
+                    "crashed"
+                  ]
+                },
+                "dates": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "by": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "properties": {
+                        "id": {
+                          "type": "string"
+                        },
+                        "name": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "id",
+                        "name"
+                      ],
+                      "additionalProperties": false
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "refused": {
+                  "type": "object",
+                  "properties": {
+                    "staging": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    },
+                    "dwh": {
+                      "type": "integer",
+                      "minimum": -9007199254740991,
+                      "maximum": 9007199254740991
+                    }
+                  },
+                  "required": [
+                    "staging",
+                    "dwh"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "required": [
+                "id",
+                "feedId",
+                "trigger",
+                "scheduledFor",
+                "startedAt",
+                "heartbeatAt",
+                "finishedAt",
+                "status",
+                "dates",
+                "message",
+                "by",
+                "refused"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "nextRun": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "message": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "since": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "runId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "lockDate",
+        "lastRun",
+        "nextRun",
+        "message",
+        "since",
+        "runId"
+      ],
+      "additionalProperties": false
+    },
+    "current": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "type": "string",
+              "enum": [
+                "waiting",
+                "not_ready",
+                "imported",
+                "late",
+                "missing",
+                "failed",
+                "rerun"
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "due": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "date",
+        "state",
+        "at",
+        "due"
+      ],
+      "additionalProperties": false
+    },
+    "strip": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "waiting",
+                  "not_ready",
+                  "imported",
+                  "late",
+                  "missing",
+                  "failed",
+                  "rerun"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "date",
+          "state"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "lastArrivalAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "punctuality": {
+      "type": "object",
+      "properties": {
+        "counted": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "onTime": {
+          "type": "integer",
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        "share": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "medianMinutes": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "counted",
+        "onTime",
+        "share",
+        "medianMinutes"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "id",
+    "name",
+    "historySource",
+    "table",
+    "schedulerOn",
+    "scheduler",
+    "current",
+    "strip",
+    "lastArrivalAt",
+    "punctuality"
+  ],
+  "additionalProperties": false
+}

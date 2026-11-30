@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import { DrizzleQueryError } from "drizzle-orm";
 import {
-  isConnectFailure, isConnectRefusal, isHbaRefusal, refusalStats, resetRefusalStats, retryingClient, sqlstateOf, targetOf, withConnectRetry,
+  isConnectFailure, isConnectRefusal, isHbaRefusal, refusalStats, refusalTally, resetRefusalStats, retryingClient, sameTarget, sqlstateOf, targetOf, withConnectRetry,
 } from "../../db-retry";
 import { log } from "../../log";
 
@@ -153,6 +153,24 @@ describe("a retry that ends in success stays visible", () => {
     const c = retryingClient(client as never, target, noWait) as unknown as typeof client;
     await c.unsafe("a read (R1)");
     expect(refusalStats().map((s) => [s.refused, s.recovered, s.exhausted])).toEqual([[2, 1, 0]]);
+  });
+
+  it("a tally counts the refusals of its own work only, per target, also with two at once on one client (an import run, a pull)", async () => {
+    spyOn(log, "warn").mockImplementation(() => {});
+    const other = { host: "DWH01", database: "HISTORY" };
+    const { client } = fakeClient(2);
+    const c = retryingClient(client as never, target, noWait) as unknown as typeof client;
+    const [a, b] = [refusalTally(), refusalTally()];
+    await Promise.all([
+      a.run(async () => {
+        await c.unsafe("refused twice, then in");
+        await withConnectRetry(async (n) => { if (n === 1) throw hba(); return 1; }, { target: other, ...noWait });
+      }),
+      b.run(async () => { await Bun.sleep(1); await c.unsafe("in at once"); }),
+    ]);
+    await withConnectRetry(async (n) => { if (n < 3) throw hba(); return 1; }, { target, ...noWait }); // outside any tally
+    expect([a.refused(), a.refused((t) => sameTarget(t, target)), a.refused((t) => sameTarget(t, { host: "dwh01", database: "HISTORY" })), b.refused()]).toEqual([3, 2, 1, 0]);
+    expect(refusalStats().map((s) => s.refused)).toEqual([4, 1]);
   });
 });
 

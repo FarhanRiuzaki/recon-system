@@ -10,19 +10,19 @@ import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import type { Tx } from "../../kernel/db";
-import { isHbaRefusal } from "../../kernel/db-retry";
+import { isConnectFailure, isHbaRefusal, refusalTally, sameTarget, sqlstateOf } from "../../kernel/db-retry";
 import { log } from "../../kernel/log";
 import { ConnectorError } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
 import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
-import { codesInTwoCards, twiceReadMessage, validateRow } from "./rules";
+import { codesInTwoCards, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import {
   claim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
 } from "./staging/history";
 import { countRows, deleteRows, existingKeys, insertRows, keyOf } from "./staging/load";
-import { STAGING_REFUSED, stagingForJobs } from "./staging/pool";
+import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
 import { tableExists } from "./staging/table";
 import { type CardRead, readDate } from "./source";
 
@@ -40,12 +40,17 @@ const HEARTBEAT_MS = 30_000;
 
 /**
  * A failure as one line for history and the check log: ours as written; staging refusing this host by its pg_hba.conf
- * (still, after the pool's retries) as CONNECTION_FAILED and why, never the server's text (it names the host and user);
- * any other database error by its own message (never Drizzle's, which holds the SQL and the values).
+ * (still, after the pool's retries) or unreachable on the network as CONNECTION_FAILED and why, never the server's text
+ * (it names the host and user); any other database error by its own message (never Drizzle's, which holds the SQL and
+ * the values). Only staging is reached through a PostgreSQL error here: the DWH answers ConnectorErrors.
  */
 function messageOf(e: unknown): string {
   if (e instanceof ImportFailure) return e.message;
   if (isHbaRefusal(e)) return `${CONNECTION_FAILED} ${STAGING_REFUSED}`;
+  if (isConnectFailure(e)) {
+    const code = sqlstateOf(e) ?? (e as { code?: unknown }).code ?? (e as { cause?: { code?: unknown } }).cause?.code;
+    return `${CONNECTION_FAILED} ${STAGING_UNREACHABLE}${typeof code === "string" ? ` (${code})` : ""}. The next run tries again.`;
+  }
   const cause = (e as { cause?: { message?: string } }).cause?.message;
   const err = e as { name?: string; message?: string };
   return `${err.name ?? "Error"}: ${cause ?? err.message ?? "unknown error"}`.slice(0, 1000);
@@ -65,9 +70,11 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   const name = `${spec.batchPrefix}:${date}`;
   const tag = { feedId: feed.id, feed: feed.name, date, dryRun: !!o.dryRun };
   let read: Awaited<ReturnType<typeof readDate>>;
+  let dwh = "";
   try {
     if (!spec.queries?.length || !spec.readinessQuery) throw new ImportFailure("Write the query and the readiness query first.");
     const cred = await hostCredential(on);
+    dwh = `${cred.options.host}/${cred.options.database}`;
     const c = connectorOf(cred.options, cred.password);
     try {
       read = await readDate(c, spec.readinessQuery, spec.queries, date);
@@ -75,7 +82,8 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
       void c.close().catch(() => {});
     }
   } catch (e) {
-    const message = e instanceof ConnectorError ? (UNREACHABLE.has(e.kind) ? `${CONNECTION_FAILED} ${e.message}` : e.message) : messageOf(e);
+    // the DWH by its host and database (never the login), so Monitoring says which database failed and why
+    const message = e instanceof ConnectorError ? (UNREACHABLE.has(e.kind) ? `${CONNECTION_FAILED} The DWH (${dwh}): ${e.message}` : e.message) : messageOf(e);
     log.warn({ ...tag, kind: e instanceof ConnectorError ? e.kind : "error" }, "import read failed");
     await check(on, feed, date, o, "failed", { message });
     return "FAILED";
@@ -243,7 +251,7 @@ const WORD: Record<Outcome, string> = { SUCCESS: "imported", DRY_RUN: "dry run",
 function summary(outcomes: Outcome[], stillFailed: string[]): string {
   const counts = (Object.keys(WORD) as Outcome[]).map((k) => [WORD[k], outcomes.filter((x) => x === k).length] as const).filter(([, n]) => n > 0);
   const parts = [outcomes.length ? `${outcomes.length} date${outcomes.length === 1 ? "" : "s"}: ${counts.map(([w, n]) => `${n} ${w}`).join(", ")}` : "No date to do"];
-  if (stillFailed.length) parts.push(`still failed: ${stillFailed.join(", ")}`);
+  if (stillFailed.length) parts.push(`${STILL_FAILED} ${stillFailed.join(", ")}`);
   return `${parts.join("; ")}.`;
 }
 
@@ -275,16 +283,23 @@ export async function runJob(on: Tx, job: RunJob, now = Date.now()): Promise<{ s
   const trigger = scheduled ? "schedule" : "manual";
   await on.insert(importRuns).values({ id: runId, feedId: feed.id, trigger, scheduledFor: scheduled ? slotOf((feed.spec as ImportFeedSpec).schedule?.crons ?? [], now) : null, userId: job.userId ?? null });
   const beat = setInterval(() => { void on.update(importRuns).set({ heartbeatAt: sql`now()` }).where(eq(importRuns.id, runId)).catch(() => {}); }, HEARTBEAT_MS);
+  // every connection attempt refused while this run works (also ones a retry got past), by database (spec 2026-11-30
+  // §6.9): staging's by its URL's host and database, every other one is the DWH's (the run touches no third database)
+  const tally = refusalTally();
   let result: RunSummary;
   try {
     const o: RunOpts = { trigger, runId, userId: job.userId ?? null, force: !!job.force, dryRun: !!job.dryRun };
-    result = job.dates?.length ? await runDates(on, feed, job.dates, o) : await runPending(on, feed, o, now);
+    result = await tally.run(() => (job.dates?.length ? runDates(on, feed, job.dates, o) : runPending(on, feed, o, now)));
   } catch (e) {
     result = { ok: false, outcomes: [], stillFailed: [], message: messageOf(e) };
   } finally {
     clearInterval(beat);
   }
+  const st = stagingTarget();
+  const refusedStaging = tally.refused((t) => sameTarget(t, st));
+  const refusedDwh = tally.refused() - refusedStaging;
   const status = !result.ok || result.outcomes.includes("FAILED") || result.stillFailed.length ? "failed" : "done";
-  await on.update(importRuns).set({ status, finishedAt: sql`now()`, heartbeatAt: sql`now()`, dates: result.outcomes.length, message: result.message }).where(eq(importRuns.id, runId));
+  await on.update(importRuns).set({ status, finishedAt: sql`now()`, heartbeatAt: sql`now()`, dates: result.outcomes.length, message: result.message, refusedStaging, refusedDwh })
+    .where(eq(importRuns.id, runId));
   return { status, message: result.message };
 }

@@ -2,5 +2,5 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "PermissionKey",
   "type": "string",
-  "pattern": "^[a-z]+\\.[a-z][a-z0-9_]{0,31}$"
+  "pattern": "^[a-z][a-z_]*\\.[a-z][a-z0-9_]{0,31}$"
 }

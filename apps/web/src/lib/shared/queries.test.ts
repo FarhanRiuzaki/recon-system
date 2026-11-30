@@ -123,3 +123,21 @@ describe("Today's count of approvals waiting for the viewer", () => {
     expect(new URL(url, "http://x").searchParams.get("mine")).toBe("1");
   });
 });
+
+describe("Recon categories in the lists (DEC-067)", () => {
+  const request = <F extends Record<string, string>>(def: q.TableDef<F>, sp = "") => new URL(tableRequest(def.path, readTable(new URLSearchParams(sp), def.spec), def.spec, def.params).url, "http://x").searchParams;
+  const U = "01a20c95-a92e-7110-90dc-b69d20180da3";
+  it("Recons and Sources filter by any ticked category (an id or none = Uncategorized) and read their filter counts", () => {
+    expect(request(qr.RECONS("s"), `category=${U}&category=none`).getAll("category").sort()).toEqual([U, "none"].sort());
+    expect(request(q.SOURCES("s"), "category=none").getAll("category")).toEqual(["none"]);
+    expect([qr.RECONS("s").facets, q.SOURCES("s").facets]).toEqual([true, true]);
+  });
+  it("Recons sort by category in the catalog's order (the view by category); the catalog opens in its own order", () => {
+    expect(request(qr.RECONS("s"), "sort=category").get("sort")).toBe("category");
+    expect(request(qr.RECON_CATEGORIES).get("sort")).toBe("position");
+    expect(qr.RECON_CATEGORIES.path).toBe("/api/recon-categories");
+  });
+  it("the pickers read the catalog in its order under the recon module's key", () => {
+    expect(q.reconCategoryOptions).toEqual({ key: ["recon", "categories", "options"], url: "/api/recon-categories?pageSize=100&sort=position" });
+  });
+});

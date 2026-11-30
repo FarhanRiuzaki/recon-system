@@ -1,0 +1,107 @@
+# Recon categories and Import Monitoring at scale
+
+Status: approved by the owner, 30 Nov 2026 (DEC-067). Builds on DEC-066 (Import section) and the recon module.
+
+## 1. Why
+
+Around 30 recons are coming, each with one or more feeds. Monitoring's date grid (feed × 14 days) stops being
+readable past a handful of feeds: what needs action drowns in green cells. The owner also wants recons grouped one level
+up ("these three, KAI, GARUDA and INDOVISION, are biller recons"), and that grouping used across Sources, Recon,
+Operation result and later menus, not only in Import.
+
+## 2. Decisions (owner, 30 Nov)
+
+1. The level above a recon is a **Recon category** (UI name; not "group"). Two levels only: Recon category › Recon.
+2. A recon belongs to **one** category; a recon has **one or more** feeds; a feed may serve **several** recons.
+3. The category is entered **once, where the recon is defined**: a field of the recon config. The recon's name is the
+   recon config's name (menu Recon). Import stores neither: a feed's recons are **derived** (feed's table → the sources
+   whose published version reads that table → the recons using those sources).
+4. The catalog of categories is **global** (one list for every space), managed with a new permission
+   `recon_category.manage` (Superadmin; the demo Admin gets it with every non-role permission). Reading the catalog
+   needs only a session.
+5. A category is **required for a new recon**; existing recons show as *Uncategorized* until set (one at a time on the
+   recon's Configuration, or several at once from the recon list: **Set category**).
+6. Setting a recon's category is **classification, not behaviour**: it applies at once, outside the versioned spec,
+   **without approval**, by whoever may edit that recon's configuration; it writes an activity entry.
+7. Space access is never widened: anything derived across modules is read **within the viewer's own spaces**
+   (`withSpace` with the spaces the user may open). In Import Monitoring a feed whose recons the viewer can't see is
+   listed under **Not in a recon you can see**.
+
+## 3. Data
+
+- `recon_categories` (owned by the recon module; global, no `space_id`): `id`, `name` (unique, case-insensitive, 1–60),
+  `description` (≤ 300), `position` (order in lists), timestamps, `updated_by`.
+- `recon_configs.category_id` (nullable FK to `recon_categories`, `on delete restrict`). A category in use can't be
+  deleted (409 with how many recons use it); renaming applies everywhere.
+
+## 4. API (shape; exact contracts in packages/shared)
+
+- `GET /v1/recon-categories` (any session; paged like every list, with each category's recon count visible to the
+  caller), `POST`, `PATCH /:id` (name, description), `PUT /order` (the whole order at once, 409 when the catalog changed
+  meanwhile), `DELETE /:id` (`recon_category.manage`), activity `recon_category.create|update|reorder|delete`. At most
+  100 categories (`RECON_CATEGORIES_MAX`), so a picker's one page is the whole catalog.
+- Recon create takes `categoryId` (required); `PUT /v1/spaces/:spaceId/recons/:id/category` `{ categoryId | null }`
+  (the config-edit space roles); bulk `POST /v1/spaces/:spaceId/recons/category` `{ ids | filter, categoryId }` with the
+  bulk answer `{ done, skipped }`. Activity `recon.category_set` with before/after.
+- Recon list rows carry `category { id, name } | null`; the list filters by category (multi, with facets).
+- Sources list: filter "used by recons of category" (multi, with facets). Operation result: no category filter in the
+  API (see §5).
+- Recon module exports for other modules, through its index: the recons of a set of source ids with their category,
+  read inside a given space scope (for Import Monitoring).
+
+## 5. Web
+
+- **Recon categories** page (catalog: name, description, order, recon count; create, rename, reorder, delete when
+  unused), reached from the Recon area for `recon_category.manage`; others see categories only where they're used.
+- New recon wizard: **Category** select under the name (required), with "Create category" for managers.
+- Recon Configuration: Category field, saved at once (no version), with its own result toast.
+- Recon list: a Category column and filter; bulk **Set category**; a view grouped by category.
+- Sources list: Category filter ("Used by recons in category").
+- Operation result: the recon picker grouped by category (catalog order, Uncategorized last), not a Category filter.
+  Results are per recon: the page shows one recon's result at a time, so a filter across recons would have nothing to
+  narrow; what a category helps with there is finding the recon, which the grouped picker does (decided 30 Nov, review).
+
+## 6. Import Monitoring, redesigned
+
+Management by exception: the first screen answers "is there anything to do?".
+
+1. **MIS date D-1 at a glance**: one stacked bar over every feed (`BreakdownCard`): Imported · Late · Waiting · Not ready
+   · Missing · Failed; a part filters the table.
+2. **Needs attention**: the actionable issues, worst first (Missing past due, Failed, scheduler Stuck / Lock left /
+   Connection failing, then Late today), each with its path (Category › Recon › Feed), since when, and its action
+   (Retry, Rerun, Release, Open). The nav badge counts this list only. Empty: "All N feeds are complete for <date>."
+3. **Recons table**, grouped by Recon category: one row per recon (ready when all its feeds are Imported for D-1), its
+   feeds as chips; expanded, its feeds with a 14-day strip (thin ticks, not cells), last arrival time, scheduler state
+   and next run. Filters (category, state, scheduler), search, saved views, columns, phone cards; default sort worst
+   first. **Not in a recon you can see** and feeds no source reads yet are their own sections.
+4. **Feed page** `/imports/monitoring/<feedId>`: a month calendar of the feed's dates (the old grid, for one feed),
+   its runs, checks and history (moved here from the bottom of Monitoring), per-date actions.
+5. **Punctuality** per feed (feed page, and a column): median arrival time and % on time over the last 30 MIS dates.
+6. **Today's timeline**: 06:00–17:00 axis, a mark for when each feed's D-1 arrived, its due line; late ones stand out.
+
+7. **Failed runs are issues** (owner, 30 Nov): a scheduler is **Connection failing** when its latest run failed because
+   the DWH *or the staging database* couldn't be reached (today only a failed date check counts, so a staging refusal
+   before any check left the scheduler "On schedule" until the date went Missing). The message names which database
+   and why (such as the staging database refusing the host by pg_hba.conf). Any other failed latest run is **Last run
+   failed** with its message. Both are in Needs attention and the badge, and clear on the next successful run.
+8. **Every run stays in the log** (owner, 30 Nov: "buat real log"): Runs lists every run, "No date to do" included, with
+   no hidden default filter. Housekeeping stays the janitor's (run and check rows past the retention, today
+   AUDIT_RETENTION_DAYS); staging history and stg data are never purged.
+
+9. **Connection refusals stay visible even when a retry succeeds** (owner, 30 Nov: "walaupun sudah retry dan berhasil gw
+   mau tau kalo itu sudah mengalami penolakan … banyak scheduler pasti banyak yg hit ke db"). Each import run and each
+   source pull records how many connection attempts were refused before it connected (0 normally), shown in their logs
+   ("connected after 2 refused attempts"). Monitoring shows a **Connections** panel: refused attempts per database
+   (staging, DWH) over the last 24 hours and 7 days, the share of attempts refused, and when the last one happened;
+   a share above a threshold is a Needs attention item ("The staging database refuses connections often: N of M in the
+   last hour"), so a DBA problem is measured, not hidden by retries. Load stays bounded: at most 3 attempts per
+   connection with backoff, new connections only when the pool has no idle one, imports at most 2 runs at once and
+   pulls at most 4 per worker; a refused login is rejected at the pg_hba check before any query.
+
+The old date grid leaves the main page. Every region keeps the five states; lists are server-side.
+
+## 7. First deploy (owner, 30 Nov)
+
+Right after the migration, before anyone creates a recon: create the Recon category **Biller**, then set it on the
+recons **REKON KAI**, **REKON GARUDA** and **REKON INDOVISION** (space CTOP ECRS), through the app's own functions so
+each change is in the activity log. Kofis, Kofis New and Kofis Newest stay Uncategorized until the owner picks theirs.

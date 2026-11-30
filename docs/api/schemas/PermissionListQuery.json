@@ -51,7 +51,8 @@
             "space",
             "workflow",
             "integration",
-            "import"
+            "import",
+            "recon_category"
           ]
         },
         {
@@ -68,7 +69,8 @@
               "space",
               "workflow",
               "integration",
-              "import"
+              "import",
+              "recon_category"
             ]
           }
         }

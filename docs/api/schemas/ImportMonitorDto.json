@@ -72,6 +72,7 @@
                   "stuck",
                   "lock_left",
                   "connection_failing",
+                  "last_run_failed",
                   "off"
                 ]
               },
@@ -159,6 +160,26 @@
                             "type": "null"
                           }
                         ]
+                      },
+                      "refused": {
+                        "type": "object",
+                        "properties": {
+                          "staging": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          },
+                          "dwh": {
+                            "type": "integer",
+                            "minimum": -9007199254740991,
+                            "maximum": 9007199254740991
+                          }
+                        },
+                        "required": [
+                          "staging",
+                          "dwh"
+                        ],
+                        "additionalProperties": false
                       }
                     },
                     "required": [
@@ -172,7 +193,8 @@
                       "status",
                       "dates",
                       "message",
-                      "by"
+                      "by",
+                      "refused"
                     ],
                     "additionalProperties": false
                   },
@@ -192,6 +214,18 @@
                   "string",
                   "null"
                 ]
+              },
+              "since": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "runId": {
+                "type": [
+                  "string",
+                  "null"
+                ]
               }
             },
             "required": [
@@ -199,7 +233,9 @@
               "lockDate",
               "lastRun",
               "nextRun",
-              "message"
+              "message",
+              "since",
+              "runId"
             ],
             "additionalProperties": false
           },

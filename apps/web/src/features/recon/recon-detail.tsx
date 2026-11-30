@@ -17,6 +17,7 @@ import { useAuth } from "@/lib/client/auth-context";
 import { isNotFound } from "@/lib/client/api";
 import { reconStatus } from "@/lib/shared/recon-status";
 import { RECON_TABS, type ReconTab, at } from "./recon-text";
+import { CategoryPanel } from "./category-panel";
 import { ReconOverview } from "./recon-overview";
 import { RECON_SHAPE } from "./shapes";
 import { useDraftEndings } from "./draft-actions";
@@ -118,6 +119,7 @@ export function ReconDetail({ spaceId, id, tab }: { spaceId: string; id: string;
             {q.error && <Notice tone="warn" live>Couldn&apos;t refresh this recon; showing the last loaded draft.</Notice>}
             {r.draft?.status === "draft" && r.draft.reviewComment && <Notice tone="warn">Sent back: {r.draft.reviewComment}</Notice>}
             {r.draft?.status === "in_review" && <Notice>Version {r.draft.version} is waiting for a config checker; it can&apos;t be edited meanwhile.</Notice>}
+            <CategoryPanel spaceId={spaceId} recon={r} canEdit={maker} />
             {shown && <SpecView spaceId={spaceId} spec={shown.spec} />}
             {r.published && <ResultColumnsPanel spaceId={spaceId} configId={id} spec={r.published.spec} canEdit={mayDo(roles, "resultColumns")} />}
           </>

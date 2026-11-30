@@ -24,7 +24,7 @@ describe("navFor", () => {
 
   it("all permissions: every item but the hidden template pages, groups in the designed order", () => {
     const all = NAV.filter((n) => !n.hidden).map((n) => n.label);
-    expect(all).toEqual(["Dashboard", "Operation result", ...WORK_SETUP, "Monitoring", "Feeds", "Members", "Workflows", "Users", "Roles", "Permissions", "Open API", "Activity log", "Sign-in log", "Profile"]);
+    expect(all).toEqual(["Dashboard", "Operation result", ...WORK_SETUP.slice(0, 6), "Recon categories", ...WORK_SETUP.slice(6), "Monitoring", "Feeds", "Members", "Workflows", "Users", "Roles", "Permissions", "Open API", "Activity log", "Sign-in log", "Profile"]);
     expect(labels(new Set(PERMISSIONS))).toEqual(all);
     expect(navFor(new Set(PERMISSIONS)).map((s) => s.id)).toEqual(["main", "work", "setup", "import", "space", "access", "audit", "personal"]);
   });
@@ -38,6 +38,20 @@ describe("navFor", () => {
     // two sibling pages: opening a feed doesn't light Monitoring too (owner 27 Nov)
     const [monitoring, feeds] = g.items;
     expect([onItem("/imports/feeds/x", monitoring!), onItem("/imports/feeds/x", feeds!), onItem("/imports/monitoring", feeds!)]).toEqual([false, true, false]);
+  });
+
+  it("Recon categories (DEC-067): global, in Setup beside Recons, only for recon_category.manage, no shortcut letter left", () => {
+    const n = NAV.find((x) => x.href === "/recon-categories")!;
+    expect([n.label, n.group, n.perm, n.shortcut, n.space]).toEqual(["Recon categories", "setup", "recon_category.manage", "", undefined]);
+    const setup = navFor(new Set(["recon_category.manage"])).find((x) => x.id === "setup")!;
+    expect(setup.items.map((i) => i.label)).toEqual(["Recons", "Recon categories", "Sources", "Inbox files"]);
+    expect(labels(new Set())).not.toContain("Recon categories");
+    expect(pagePerm("/recon-categories")).toBe("recon_category.manage");
+    expect(crumbs("/recon-categories", new Set(["recon_category.manage"]))).toEqual([{ label: "Recon categories", href: "/recon-categories", icon: "categories" }]);
+    expect(crumbs("/recon-categories", new Set())).toEqual([]);
+    // not lit on the Recons pages, nor Recons on it
+    const recons = NAV.find((x) => x.href === "/recons")!;
+    expect([onItem("/recon-categories", recons), onItem("/spaces/s/recons", n)]).toEqual([false, false]);
   });
 
   it("the Monitoring badge counts open import issues, a failure", () => {

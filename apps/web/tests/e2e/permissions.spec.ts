@@ -38,7 +38,7 @@ test("viewer: menu, direct API call and direct page", async ({ page, baseURL }) 
 
   // A document load of a page the role can't open is a real 404 (the (main) layout checks before streaming), with
   // nothing about the page or its data in the answer.
-  for (const path of ["/roles", "/roles/{adminRole}", "/permissions", "/users/new", "/users/{superadmin}/edit", "/projects", "/projects/{project}", "/projects/new", "/projects/{project}/edit", "/imports/monitoring", "/imports/feeds", "/imports/feeds/new"]) {
+  for (const path of ["/roles", "/roles/{adminRole}", "/permissions", "/users/new", "/users/{superadmin}/edit", "/projects", "/projects/{project}", "/projects/new", "/projects/{project}/edit", "/imports/monitoring", "/imports/feeds", "/imports/feeds/new", "/recon-categories"]) {
     const direct = await page.goto(await withIds(path, baseURL));
     expect(direct?.status(), path).toBe(404);
     const html = await direct!.text();

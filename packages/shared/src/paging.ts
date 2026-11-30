@@ -28,7 +28,9 @@ export const SOURCE_SORTS = ["name", "createdAt"] as const;
 /** GET /api/spaces/{spaceId}/sources/{sourceId}/versions (newest version first by default). */
 export const SOURCE_VERSION_SORTS = ["version", "updatedAt"] as const;
 /** GET /api/spaces/{spaceId}/recons. */
-export const RECON_SORTS = ["name", "createdAt"] as const;
+export const RECON_SORTS = ["name", "createdAt", "category"] as const;
+/** GET /api/recon-categories (the catalog's own order, `position`, by default). */
+export const RECON_CATEGORY_SORTS = ["position", "name"] as const;
 /** GET /api/spaces/{spaceId}/recons/{configId}/versions (newest version first by default). */
 export const RECON_VERSION_SORTS = ["version", "updatedAt"] as const;
 /** GET /api/spaces/{spaceId}/breaks (oldest business date first by the API; the screen opens on the largest amount, -amount). */
@@ -60,3 +62,8 @@ export const IMPORT_RUN_SORTS = ["startedAt"] as const;
 export const IMPORT_CHECK_SORTS = ["at"] as const;
 /** GET /api/imports/feeds/{feedId}/history (newest first by default). */
 export const IMPORT_HISTORY_SORTS = ["createdAt", "fileDate"] as const;
+/**
+ * Monitoring's recons (DEC-067): `worst` (default) = grouped by Recon category, the group holding the worst recon first,
+ * then the worst recon first in each; `name` = categories in the catalog's order, recons A–Z. "-" reverses either.
+ */
+export const IMPORT_MONITOR_RECON_SORTS = ["worst", "name"] as const;

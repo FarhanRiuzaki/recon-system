@@ -17,7 +17,7 @@ import { records } from "../../../ingest";
 import { sourceShares, sourceVersions, sources } from "../../../sources";
 import { spaceMembers, spaces } from "../../../spaces";
 import { users } from "../../../users";
-import { reconConfigs, reconConfigVersions, reconSourceUses } from "../../schema";
+import { reconCategories, reconConfigs, reconConfigVersions, reconSourceUses } from "../../schema";
 import { workflows, workflowVersions } from "../../../approvals";
 import { connectors, connectorVersions } from "../../../integrations";
 import type { SourceDto } from "@starterkit/shared/contracts/sources";
@@ -37,6 +37,8 @@ let t: Record<"sa" | "mk" | "ck" | "both" | "op", string>;
 let ids: Record<"mk" | "ck" | "both", string>;
 /** source1 and source2 of space A, published; source3 of C, published and never shared. */
 let S1: string, S2: string, S3: string;
+/** The Recon category every recon made here takes (DEC-067: required on create). */
+let CAT: string;
 
 const space = async (c: string) => {
   const id = Bun.randomUUIDv7();
@@ -72,12 +74,14 @@ beforeEach(async () => {
   S1 = await publishedSource(A, "source1", 1);
   S2 = await publishedSource(A, "source2", 2);
   S3 = await publishedSource(C, "source3", 2);
+  CAT = Bun.randomUUIDv7();
+  await db.insert(reconCategories).values({ id: CAT, name: "Payments", position: 1 });
   await db.delete(activity);
   t = { sa: await platformAdmin(), mk: await signIn("viewer"), ck: await signIn("google"), both: await signIn("twofa"), op: await signIn("apple") };
 });
 
 const base = (s: string) => `/v1/spaces/${s}/recons`;
-const body = (over: object = {}) => ({ code: "bifast-credit", name: "BI-FAST credit", spec: gate(S1, S2), ...over });
+const body = (over: object = {}) => ({ code: "bifast-credit", name: "BI-FAST credit", categoryId: CAT, spec: gate(S1, S2), ...over });
 const create = (token: string, b: unknown = body(), s = A) => call("POST", base(s), { token, body: b });
 const made = async (b?: unknown, s = A) => json<ReconDto>(create(t.mk, b, s));
 const detail = (token: string, id: string, s = A) => call("GET", `${base(s)}/${id}`, { token });
@@ -139,10 +143,10 @@ describe("POST and GET recons", () => {
     const r = await create(t.mk);
     expect(r.status).toBe(201);
     const d = (await r.json()) as ReconDto;
-    expect(d).toMatchObject({ spaceId: A, code: "bifast-credit", name: "BI-FAST credit", status: "active", publishedVersion: null, published: null });
+    expect(d).toMatchObject({ spaceId: A, code: "bifast-credit", name: "BI-FAST credit", status: "active", publishedVersion: null, published: null, category: { id: CAT, name: "Payments" } });
     expect(d.draft).toMatchObject({ version: 1, status: "draft", makerId: ids.mk, contributorIds: [ids.mk], simulatedHash: null, warnings: [] });
     expect(d.draft!.specHash).toMatch(/^[0-9a-f]{64}$/);
-    expect(await acts()).toEqual([{ action: "recon.create", targetId: d.id, before: null, after: { code: "bifast-credit", name: "BI-FAST credit", version: 1, specHash: d.draft!.specHash } }]);
+    expect(await acts()).toEqual([{ action: "recon.create", targetId: d.id, before: null, after: { code: "bifast-credit", name: "BI-FAST credit", categoryId: CAT, categoryName: "Payments", version: 1, specHash: d.draft!.specHash } }]);
     const dup = await create(t.mk, body({ code: "BIFAST-CREDIT" }));
     expect([dup.status, await code(dup)]).toEqual([409, "duplicate"]);
     expect(await db.select().from(reconConfigs)).toHaveLength(1);

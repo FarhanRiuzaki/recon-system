@@ -7,6 +7,7 @@ import {
 import { CURRENCY_EXPONENT, currencyCode, REVIEW_COMMENT_MAX, SOURCE_KINDS, toMinor, VERSION_STATUSES } from "../sources";
 import { TargetActivityQuery } from "./audit";
 import { ListQuery, sortParam } from "./common";
+import { categorySelection, ReconCategoryRef } from "./recon-categories";
 import { OPS } from "../conditions";
 import { ACCOUNTS_MAX, ACTIONS_MAX, GROUP_KEY_MAX, isTransform, LOOKUP_ROWS_MAX, LOOKUPS_MAX, MAPPED_MAX, type Source as SourceT, templateParts, VARIANTS_MAX } from "../mapping";
 import { SourceHealthDto } from "./sources";
@@ -284,6 +285,8 @@ export type ReconSpec = z.infer<typeof ReconSpec>;
 export const CreateReconBody = z.strictObject({
   code: z.string().trim().toLowerCase().regex(RECON_CODE),
   name: z.string().trim().min(1).max(RECON_NAME_MAX),
+  /** Its Recon category (DEC-067: required for a new recon), one of GET /api/recon-categories. */
+  categoryId: z.uuid(),
   spec: ReconSpec,
 });
 export type CreateReconBody = z.infer<typeof CreateReconBody>;
@@ -296,8 +299,11 @@ export type UpdateReconVersionBody = z.infer<typeof UpdateReconVersionBody>;
 export const RejectReconVersionBody = z.strictObject({ comment: z.string().trim().min(1).max(REVIEW_COMMENT_MAX) });
 export type RejectReconVersionBody = z.infer<typeof RejectReconVersionBody>;
 
-/** GET /api/spaces/{spaceId}/recons: `q` matches the code or the name. */
-export const ReconListQuery = ListQuery.extend({ sort: sortParam(RECON_SORTS) });
+/**
+ * GET /api/spaces/{spaceId}/recons (and …/recons/facets): `q` matches the code or the name; `category` = category ids
+ * and/or "none" (Uncategorized), any of them.
+ */
+export const ReconListQuery = ListQuery.extend({ sort: sortParam(RECON_SORTS), category: categorySelection().optional() });
 export type ReconListQuery = z.infer<typeof ReconListQuery>;
 /** GET …/recons/{configId}/versions: newest version first unless `sort` says otherwise. */
 export const ReconVersionListQuery = ListQuery.omit({ q: true }).extend({ sort: sortParam(RECON_VERSION_SORTS) });
@@ -382,6 +388,8 @@ export const ReconRowDto = z.object({
   publishedVersion: z.number().int().nullable(),
   /** Its open version's status: a draft, one in review, or none. */
   draftStatus: z.enum(["draft", "in_review"]).nullable(),
+  /** Its Recon category; null = Uncategorized (a recon made before categories, until one is set). */
+  category: ReconCategoryRef.nullable(),
   createdAt: z.string(),
 });
 export type ReconRowDto = z.infer<typeof ReconRowDto>;

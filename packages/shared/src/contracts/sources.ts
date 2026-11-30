@@ -5,6 +5,7 @@ import {
   SOURCE_KINDS, SOURCE_NAME_MAX, SOURCE_STATE_FILTERS, SOURCE_STATUSES, VERSION_STATUSES, WATERMARK_ID_COLUMNS_MAX,
 } from "../sources";
 import { ListQuery, sortParam } from "./common";
+import { categorySelection } from "./recon-categories";
 
 export { SOURCE_SORTS, SOURCE_VERSION_SORTS };
 
@@ -435,8 +436,12 @@ export const ConnectionTestDto = z.object({
 });
 export type ConnectionTestDto = z.infer<typeof ConnectionTestDto>;
 
-/** GET /api/spaces/{spaceId}/sources: `q` matches the code or the name. */
-export const SourceListQuery = ListQuery.extend({ sort: sortParam(SOURCE_SORTS), state: z.enum(SOURCE_STATE_FILTERS).optional() });
+/**
+ * GET /api/spaces/{spaceId}/sources (and …/sources/facets): `q` matches the code or the name; `state` one SOURCE_STATE_FILTERS state; `category` = the
+ * sources a published recon of this space reads whose Recon category is one of these ids, or "none" (an Uncategorized
+ * recon), any of them.
+ */
+export const SourceListQuery = ListQuery.extend({ sort: sortParam(SOURCE_SORTS), state: z.enum(SOURCE_STATE_FILTERS).optional(), category: categorySelection().optional() });
 /** GET …/sources/summary: how many sources the space reads in each SOURCE_STATE_FILTERS state. */
 export const SourceSummaryDto = z.object({ healthy: z.number().int(), attention: z.number().int(), paused: z.number().int(), draft: z.number().int() });
 export type SourceSummaryDto = z.infer<typeof SourceSummaryDto>;
@@ -664,6 +669,8 @@ export const SourcePullDto = z.object({
   error: z.string().nullable(),
   rolledBackAt: z.string().nullable(),
   rollback: z.enum(["available", "pending", "unknown_start"]).nullable(),
+  /** Connection attempts the source database refused before the pull connected (kept even when a retry got in); 0 normally. */
+  refused: z.number().int(),
 });
 export type SourcePullDto = z.infer<typeof SourcePullDto>;
 /** A stored record: its recon fields, its stored columns and where it came from (a file by name, a pull, a snapshot). */

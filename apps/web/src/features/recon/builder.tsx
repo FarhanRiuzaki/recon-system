@@ -20,6 +20,7 @@ import type { Page } from "@starterkit/shared/contracts/common";
 import { recordFields, type SourceSpecLike } from "@starterkit/shared/recon";
 import { approvalNotice, stepWarnings } from "./approval-model";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
+import { LoadingShape } from "@/components/route-skeleton";
 import { SortableList } from "@/components/sortable-list";
 import { api, errorText } from "@/lib/client/api";
 import { useLeaveGuard } from "@/lib/client/use-leave-guard";
@@ -36,7 +37,10 @@ import { ReplayRange } from "./replay-range";
 import { CanvasLoader } from "./canvas-loader";
 // step 4 loads when it opens (first-load budget, DEC-040)
 const ApprovalStep = dynamic(() => import("./approval-step").then((m) => m.ApprovalStep), { ssr: false, loading: () => <Panel><div className="h-40" /></Panel> });
-import { SpecView } from "./spec-view";
+// the Review step's whole-draft view loads when that step opens, as on the recon's Configuration tab (recon-detail.tsx):
+// this route sat at the 300 kB guard (DEC-040) once the recon categories landed (30 Nov)
+const SpecView = dynamic(() => import("./spec-view").then((m) => m.SpecView), { ssr: false, loading: () => <LoadingShape sections={REVIEW_SHAPE} shown /> });
+const REVIEW_SHAPE = [{ kind: "panels", panels: [[12, 240]] }] as const;
 import { saveQueue } from "./save-queue";
 import { amountText, connectorText, countLine, CURRENCY_DIFFERS, defaultReplay, isLive, rangeText, passOutcome, projectionText, reasonCount, RUNNING_REASON, runTotals, simView, type SimView } from "./run-model";
 import { MAKER_REASON, reconApi, reconRunHref, STALL_TEXT, useReplayDefault, useSideSource, useSimulation } from "./use-recons";

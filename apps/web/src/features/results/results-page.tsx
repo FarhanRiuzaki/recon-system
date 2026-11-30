@@ -23,7 +23,9 @@ import { RESULT_STATUS_LABEL, RESULT_STATUSES, type ResultStatus, SIDE_STATES, t
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { PageHeader } from "@/components/shell/page-header";
 import { api, errorText } from "@/lib/client/api";
+import { useReconCategories } from "@/lib/client/use-recon-categories";
 import { useTableQuery } from "@/lib/client/use-table-query";
+import { groupByCategory } from "@/lib/shared/recon-categories";
 import { ENGINE_KEY, spaceDetail } from "@/lib/shared/queries";
 import { reconDetail, reconOptions, RESULTS, resultColumns as columnsQuery, resultCountsUrl, type ResultFilters } from "@/lib/shared/queries-recon";
 import { withCounts } from "@/lib/shared/table-state";
@@ -56,6 +58,9 @@ export function ResultsPage({ spaceId }: { spaceId: string }) {
   const ro = reconOptions(spaceId);
   const recons = useQuery({ queryKey: ro.key, queryFn: () => api<Page<ReconRowDto>>(ro.url) });
   const published = useMemo(() => (recons.data?.items ?? []).filter((r) => r.publishedVersion !== null), [recons.data]);
+  // the picker groups the recons by Recon category (DEC-067), in the catalog's order, Uncategorized last
+  const categories = useReconCategories().data?.items;
+  const pickerGroups = useMemo(() => groupByCategory(published, categories ?? []), [published, categories]);
   const [explaining, setExplaining] = useState<ResultRowDto | null>(null);
   // the URL names the recon (page.tsx sends a link without one to the first that has results); until the list loads, trust it
   const wanted = useSearchParams().get("recon");
@@ -117,7 +122,9 @@ export function ResultsPage({ spaceId }: { spaceId: string }) {
               toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={columns} hidden={t.hidden} onChange={t.setHidden} /></>}>
                 <Select aria-label="Recon" className="w-full md:w-64" value={configId ?? ""} onChange={(e) => t.set({ recon: e.target.value })} disabled={!recons.data}>
                   {!recons.data && configId && <option value={configId}>Loading recons…</option>}
-                  {published.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}
+                  {pickerGroups.map((g) => g.label === null
+                    ? g.items.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)
+                    : <optgroup key={g.label} label={g.label}>{g.items.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup>)}
                 </Select>
               </Toolbar>}>
               {summary}

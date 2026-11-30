@@ -8,6 +8,7 @@
     "stuck",
     "lock_left",
     "connection_failing",
+    "last_run_failed",
     "off"
   ]
 }

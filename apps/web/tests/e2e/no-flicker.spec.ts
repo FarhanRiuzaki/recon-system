@@ -31,6 +31,7 @@ const PAGES = [
   { path: "/users/{admin}", filled: "Effective permissions" },
   { path: "/roles", filled: 'href="/roles/{viewerRole}"' },
   { path: "/audit/activity", filled: "View entry" },
+  { path: "/recon-categories", filled: "Recons of payment rails such as BI-FAST and RTGS." },
   { path: "/me", filled: 'id="me-username"' },
   { path: "/spaces/{treasury}/members", filled: "Viewer User" },
   { path: "/spaces/{treasury}/inbox", filled: "No folders yet" },

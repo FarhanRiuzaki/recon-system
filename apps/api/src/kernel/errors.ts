@@ -49,6 +49,11 @@ export const currentSession = () => new ApiError("self_action", "This is the ses
 
 /** A failed insert or update broke a unique index (SQLSTATE 23505; Drizzle wraps the driver's error in `cause`). */
 export const isUniqueViolation = (e: unknown) => ((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno === "23505";
+/**
+ * A foreign key refused a write: SQLSTATE 23503 (a reference to no row, or a delete under `on delete no action`) or
+ * 23001 (a delete of a row still referenced under `on delete restrict`).
+ */
+export const isForeignKeyViolation = (e: unknown) => ["23503", "23001"].includes(((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno ?? "");
 
 /** 429 with Retry-After (seconds). */
 export const tooManyAttempts = (sec: number, text: string) => new ApiError("rate_limited", text, { "Retry-After": String(sec) });

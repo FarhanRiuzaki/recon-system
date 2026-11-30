@@ -143,7 +143,7 @@ describe("processDate", () => {
     } finally {
       importsHooks.connect = before;
     }
-    expect((await checks())[0]!.message!.startsWith(CONNECTION_FAILED)).toBe(true);
+    expect((await checks())[0]!.message!.startsWith(`${CONNECTION_FAILED} The DWH (dwh/stg_host): `)).toBe(true); // names which database
   });
 });
 
@@ -203,6 +203,17 @@ describe("staging refusing this host by its pg_hba.conf (kofisdb, 30 Nov)", () =
     expect(c!.message).not.toContain("kofisapp");
     expect([await stg(), await history()]).toEqual([[], []]);
     expect(refusalStats().map((x) => [x.refused, x.recovered, x.exhausted])).toEqual([[3, 0, 1]]);
+  });
+
+  it("a run keeps the refusals it met on its row, by database, also when the retries got in (spec 2026-11-30 §6.9)", async () => {
+    await dwh.insert([kaiRow(J)]);
+    Object.assign(left, { unsafe: 2, begin: 1 });
+    expect(await runJob(db, { feedId: feed.id, dates: [D] })).toEqual({ status: "done", message: "1 date: 1 imported." });
+    left.unsafe = 3; // the next run can't reach staging at all
+    expect((await runJob(db, { feedId: feed.id, dates: [D], force: true }))!.status).toBe("failed");
+    const runs = await db.select().from(importRuns).orderBy(asc(importRuns.startedAt), asc(importRuns.id));
+    expect(runs.map((r) => [r.status, r.refusedStaging, r.refusedDwh])).toEqual([["done", 3, 0], ["failed", 3, 0]]);
+    expect(runs[1]!.message).toBe(`${CONNECTION_FAILED} ${STAGING_REFUSED}`);
   });
 
   it("the load's transaction refused 3 times: the date fails saying why, its claim marked FAILED", async () => {

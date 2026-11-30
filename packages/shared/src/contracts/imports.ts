@@ -1,13 +1,15 @@
 import { z } from "zod";
 import {
-  BATCH_PREFIX, CHECK_RESULTS, COLUMN_NAME, COLUMN_TYPES, DATE_STATES, HISTORY_SOURCE, HISTORY_STATUSES, RUN_STATUSES, RUN_TIME,
-  QUERY_CARD_ID, QUERY_CARD_NAME_MAX, QUERY_CARDS_MAX, SCHEDULER_STATES, STG_TABLE_NAME,
+  ATTENTION_ACTIONS, ATTENTION_KINDS, BATCH_PREFIX, CHECK_RESULTS, COLUMN_NAME, COLUMN_TYPES, DATE_STATES, DB_TARGETS, HISTORY_SOURCE, HISTORY_STATUSES,
+  RUN_STATUSES, RUN_TIME, QUERY_CARD_ID, QUERY_CARD_NAME_MAX, QUERY_CARDS_MAX, SCHEDULER_STATES, STG_TABLE_NAME,
 } from "../imports";
 import { parseCron } from "../cron";
-import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_RUN_SORTS } from "../paging";
+import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
+import { filterSelection } from "./filter-selection";
+import { categorySelection, ReconCategoryRef } from "./recon-categories";
 
-export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_RUN_SORTS };
+export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS };
 
 const realDate = (d: string) => { const t = Date.parse(`${d}T00:00:00Z`); return !Number.isNaN(t) && new Date(t).toISOString().startsWith(d); };
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(realDate, "Not a real date");
@@ -153,6 +155,12 @@ export const ImportRunDto = z.object({
   dates: z.number().int(),
   message: z.string().nullable(),
   by: z.object({ id: z.string(), name: z.string() }).nullable(),
+  /**
+   * Connection attempts refused before the run connected (spec §6.9: kept even when a retry got in), per database: the
+   * staging database (pg_hba refusals, retried statement by statement) and the DWH (a refused login, retried on a fresh
+   * connection). 0 normally; the log shows "connected after N refused attempts".
+   */
+  refused: z.object({ staging: z.number().int(), dwh: z.number().int() }),
 });
 export type ImportRunDto = z.infer<typeof ImportRunDto>;
 
@@ -222,6 +230,13 @@ export const ImportSchedulerDto = z.object({
   lastRun: ImportRunDto.nullable(),
   nextRun: z.string().nullable(),
   message: z.string().nullable(),
+  /**
+   * Since when the state holds, for a bad one: a lock's last write, a stuck run's start, the missed run time, the first
+   * of the failed runs in a row (connection_failing, last_run_failed; within the last 26 hours); null otherwise.
+   */
+  since: z.string().nullable(),
+  /** For `stuck`: the run Release closes. */
+  runId: z.string().nullable(),
 });
 export type ImportSchedulerDto = z.infer<typeof ImportSchedulerDto>;
 
@@ -245,6 +260,212 @@ export type ImportMonitorDto = z.infer<typeof ImportMonitorDto>;
 /** GET /api/imports/issues: the Monitoring badge. */
 export const ImportIssuesDto = z.object({ count: z.number().int() });
 export type ImportIssuesDto = z.infer<typeof ImportIssuesDto>;
+
+// ---- Monitoring by exception (DEC-067, spec 2026-11-30 §6). D-1 = yesterday in Asia/Jakarta, the newest MIS date due.
+// A feed's recons are derived, never stored: the feed's table → the sources whose published version reads it → the
+// published recons using those sources, read only in the spaces the caller may open (a Superadmin: every space).
+
+export const ImportDbTarget = z.enum(DB_TARGETS);
+export const ImportAttentionKind = z.enum(ATTENTION_KINDS);
+export const ImportAttentionAction = z.enum(ATTENTION_ACTIONS);
+
+/**
+ * Where a feed sits for the caller: Recon category › Recon › Feed. The first recon the caller may see (by the catalog's
+ * order, then name; `category` null = Uncategorized), `moreRecons` = how many other recons the caller may see read it;
+ * `recon` null = none the caller may see (no recon or category of another space is ever named). `feed` null for an item
+ * that isn't about one feed (the worker, a database).
+ */
+export const ImportFeedPath = z.object({
+  category: z.string().nullable(),
+  recon: z.string().nullable(),
+  moreRecons: z.number().int(),
+  feed: z.string().nullable(),
+});
+export type ImportFeedPath = z.infer<typeof ImportFeedPath>;
+
+/** One Needs attention item; the list is worst first (ATTENTION_KINDS order, then the oldest `since`, then the feed). */
+export const ImportAttentionDto = z.object({
+  kind: ImportAttentionKind,
+  feed: z.object({ id: z.string(), name: z.string() }).nullable(),
+  path: ImportFeedPath,
+  /** The MIS dates it is about, oldest first (missing, failed, lock_left, late); [] otherwise. */
+  dates: z.array(z.string()),
+  /** Since when (an instant): the oldest missing date's due time, the oldest failure, the run's start …; null when unknown. */
+  since: z.string().nullable(),
+  /** One sentence for the screen (the error or the scheduler's message, the refusal count …). */
+  message: z.string(),
+  action: ImportAttentionAction,
+  /** For `stuck`: the run to release. */
+  runId: z.string().nullable(),
+  /** For `refusals`: the database. */
+  target: ImportDbTarget.nullable(),
+});
+export type ImportAttentionDto = z.infer<typeof ImportAttentionDto>;
+
+/** Connection attempts and refusals of one database over a window. */
+export const ImportConnectionWindow = z.object({ attempts: z.number().int(), refused: z.number().int() });
+export type ImportConnectionWindow = z.infer<typeof ImportConnectionWindow>;
+
+/**
+ * One database's connection health (spec §6.9), from what import runs and source pulls recorded (import_runs.refused_*,
+ * source_pulls.refused). `attempts` = refused attempts + connections asked for: one per import run (staging), one per
+ * MIS date a run read (DWH), one per source pull whose connection names this host and database. Pool reuse means a
+ * connection asked for may not have opened a new one, so the share refused is a floor of the true rate, never inflated.
+ * `lastRefusedAt` = the start of the latest run or pull that met a refusal. `often`: the last hour's share is at least
+ * REFUSAL_ALERT_SHARE with at least REFUSAL_ALERT_MIN_ATTEMPTS attempts (also a Needs attention item).
+ */
+export const ImportConnectionHealthDto = z.object({
+  target: ImportDbTarget,
+  /** Host and database names only (never the login); null when not configured. */
+  host: z.string().nullable(),
+  database: z.string().nullable(),
+  lastHour: ImportConnectionWindow,
+  day: ImportConnectionWindow,
+  week: ImportConnectionWindow,
+  lastRefusedAt: z.string().nullable(),
+  often: z.boolean(),
+});
+export type ImportConnectionHealthDto = z.infer<typeof ImportConnectionHealthDto>;
+
+/** GET /api/imports/monitoring: is there anything to do? */
+export const ImportMonitoringDto = z.object({
+  now: z.string(),
+  /** D-1: the MIS date the summary counts. */
+  date: z.string(),
+  workerAlive: z.boolean(),
+  /** Every feed (whatever the caller's spaces: feeds are global). */
+  feeds: z.number().int(),
+  /** D-1 over every feed that had started by then, by state (every state present, 0 when none). */
+  summary: z.record(ImportDateState, z.number().int()),
+  /** Needs attention, worst first; the badge (GET /api/imports/issues) is its length. */
+  attention: z.array(ImportAttentionDto),
+  /** Staging, then the DWH. */
+  connections: z.array(ImportConnectionHealthDto),
+});
+export type ImportMonitoringDto = z.infer<typeof ImportMonitoringDto>;
+
+/**
+ * A feed's punctuality over the last PUNCTUALITY_DAYS MIS dates (from its start date): `counted` = dates that arrived or
+ * are past due (a date not due yet and not loaded isn't judged), `onTime` = arrived by the due time (a missing date counts
+ * as not on time), `share` = onTime / counted (null when nothing is counted); `medianMinutes` = the median arrival over
+ * the arrived dates, in minutes after 00:00 Asia/Jakarta on D + 1 (may pass 1440 for a date arriving a day later), null
+ * when none arrived.
+ */
+export const ImportPunctualityDto = z.object({
+  counted: z.number().int(),
+  onTime: z.number().int(),
+  share: z.number().nullable(),
+  medianMinutes: z.number().int().nullable(),
+});
+export type ImportPunctualityDto = z.infer<typeof ImportPunctualityDto>;
+
+/** A feed in Monitoring (the recons table's expanded rows, its sections, the feed page). */
+export const ImportMonitorFeedDto = z.object({
+  id: z.string(),
+  name: z.string(),
+  historySource: z.string(),
+  /** The staging table it loads (what sources are matched on); null before one is defined. */
+  table: z.string().nullable(),
+  schedulerOn: z.boolean(),
+  scheduler: ImportSchedulerDto,
+  /** D-1: its state, when it arrived (the first import), its due time. */
+  current: z.object({ date: z.string(), state: ImportDateState.nullable(), at: z.string().nullable(), due: z.string() }),
+  /** The last MONITOR_DAYS MIS dates, oldest first, ending at D-1; `state` null before the feed's start date. */
+  strip: z.array(z.object({ date: z.string(), state: ImportDateState.nullable() })),
+  /** When its newest arrived date arrived (within PUNCTUALITY_DAYS); null when none. */
+  lastArrivalAt: z.string().nullable(),
+  punctuality: ImportPunctualityDto,
+});
+export type ImportMonitorFeedDto = z.infer<typeof ImportMonitorFeedDto>;
+
+/**
+ * One recon the caller may see that reads one or more feeds. `state` = its worst feed's D-1 state
+ * (DATE_STATES_WORST_FIRST); `ready` = every feed's D-1 arrived (imported or late). Feeds by name.
+ */
+export const ImportMonitorReconDto = z.object({
+  id: z.string(),
+  name: z.string(),
+  space: z.object({ id: z.string(), name: z.string() }),
+  category: ReconCategoryRef.nullable(),
+  /** The category's place in the catalog (null = Uncategorized, listed last): the web draws a group header on a change. */
+  categoryPosition: z.number().int().nullable(),
+  state: ImportDateState,
+  ready: z.boolean(),
+  feeds: z.array(ImportMonitorFeedDto),
+});
+export type ImportMonitorReconDto = z.infer<typeof ImportMonitorReconDto>;
+
+/** The feeds' filters shared by the recons list and its sections: `q` (a recon, category or feed name), D-1 state, scheduler. */
+const monitorFilters = {
+  q: z.string().max(200).optional(),
+  /** A recon matches when one of its feeds' D-1 state is selected; a feed in a section, when its own is. */
+  state: filterSelection(ImportDateState).optional(),
+  /** As `state`, on the scheduler's state. */
+  scheduler: filterSelection(ImportSchedulerState).optional(),
+};
+/**
+ * GET /api/imports/monitoring/recons (and /facets): pages over recons (one row per recon the caller may see that reads a
+ * feed), so a page holds whole recons with all their feeds; `category` = ids and/or "none" (Uncategorized).
+ */
+export const ImportMonitorReconQuery = ListQuery.extend({ ...monitorFilters, sort: sortParam(IMPORT_MONITOR_RECON_SORTS), category: categorySelection().optional() });
+export type ImportMonitorReconQuery = z.infer<typeof ImportMonitorReconQuery>;
+
+/** GET /api/imports/monitoring/feeds: the two sections outside the recons table, with the table's search and filters. */
+export const ImportMonitorSectionQuery = z.object(monitorFilters);
+export type ImportMonitorSectionQuery = z.infer<typeof ImportMonitorSectionQuery>;
+
+/**
+ * The feeds outside the recons table: `hidden` = read by a published source, but by no recon the caller may see
+ * ("Not in a recon you can see": none exists, or it is in a space the caller can't open); `unread` = no published source
+ * of any space reads its table yet (or it has no table). Each by name; feeds are few (bounded by the feed catalog).
+ */
+export const ImportMonitorSectionsDto = z.object({ hidden: z.array(ImportMonitorFeedDto), unread: z.array(ImportMonitorFeedDto) });
+export type ImportMonitorSectionsDto = z.infer<typeof ImportMonitorSectionsDto>;
+
+/** GET /api/imports/monitoring/feeds/{feedId}: `month` YYYY-MM, default D-1's month. */
+export const ImportFeedMonitorQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() });
+export type ImportFeedMonitorQuery = z.infer<typeof ImportFeedMonitorQuery>;
+
+/** One day of a feed's month calendar; `state` null before the feed's start date or after D-1. */
+export const ImportCalendarDayDto = z.object({
+  date: z.string(),
+  state: ImportDateState.nullable(),
+  rows: z.number().int().nullable(),
+  at: z.string().nullable(),
+  message: z.string().nullable(),
+});
+export type ImportCalendarDayDto = z.infer<typeof ImportCalendarDayDto>;
+
+/** The feed page's monitoring part: the feed, its recons the caller may see, its month calendar. */
+export const ImportFeedMonitorDto = z.object({
+  now: z.string(),
+  date: z.string(),
+  feed: ImportMonitorFeedDto,
+  /** The recons the caller may see that read it (by category order, then name). */
+  recons: z.array(z.object({ id: z.string(), name: z.string(), space: z.object({ id: z.string(), name: z.string() }), category: ReconCategoryRef.nullable() })),
+  /** A published source reads it but no recon above does ("Not in a recon you can see"). */
+  hidden: z.boolean(),
+  month: z.string(),
+  /** Every day of `month`, first to last. */
+  days: z.array(ImportCalendarDayDto),
+});
+export type ImportFeedMonitorDto = z.infer<typeof ImportFeedMonitorDto>;
+
+/** GET /api/imports/monitoring/timeline: today's arrivals of D-1, every feed that had started by D-1, by due time then name. */
+export const ImportTimelineDto = z.object({
+  now: z.string(),
+  date: z.string(),
+  feeds: z.array(z.object({
+    id: z.string(),
+    name: z.string(),
+    state: ImportDateState,
+    /** D-1's due time (D at its due time plus the grace, Asia/Jakarta). */
+    due: z.string(),
+    /** When D-1 first arrived; null when it hasn't. */
+    arrivedAt: z.string().nullable(),
+  })),
+});
+export type ImportTimelineDto = z.infer<typeof ImportTimelineDto>;
 
 /** GET /api/imports/feeds/{feedId}/dates/{date}: one cell opened. */
 export const ImportDateDto = z.object({

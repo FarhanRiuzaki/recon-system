@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportAttentionKind",
+  "type": "string",
+  "enum": [
+    "worker_down",
+    "missing",
+    "failed",
+    "stuck",
+    "lock_left",
+    "connection_failing",
+    "last_run_failed",
+    "missed",
+    "late",
+    "refusals"
+  ]
+}

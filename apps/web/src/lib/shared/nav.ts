@@ -5,7 +5,7 @@ import { formatNumber } from "@starterkit/ui/lib/format";
 
 export type NavIcon = "dashboard" | "users" | "roles" | "permissions" | "activity" | "signin" | "ds" | "profile" | "projects" | "members"
   | "today" | "breaks" | "approvals" | "recons" | "sources" | "workflows" | "integrations" | "posting" | "results" | "inbox" | "reports"
-  | "monitoring" | "feeds";
+  | "monitoring" | "feeds" | "categories";
 export type NavGroup = "main" | "work" | "setup" | "import" | "space" | "access" | "audit" | "personal";
 /** Why a `soon` item is off, as the 64 px rail's tooltip (the group caption says it elsewhere; AGENTS.md §10). */
 export const SOON_REASON = "Arrives in a later release.";
@@ -47,6 +47,8 @@ export const NAV: readonly NavItem[] = [
   { href: "/posting", label: "Posting", icon: "posting", shortcut: "G N", group: "work", perm: null, space: "posting" },
   { href: "/reports", label: "Reports", icon: "reports", shortcut: "", group: "work", perm: null, space: "reports" },
   { href: "/recons", label: "Recons", icon: "recons", shortcut: "G C", group: "setup", perm: null, space: "recons" },
+  // the global catalog one level above the recons (DEC-067), beside Recons; every letter of its label is taken
+  { href: "/recon-categories", label: "Recon categories", icon: "categories", shortcut: "", group: "setup", perm: "recon_category.manage" },
   { href: "/sources", label: "Sources", icon: "sources", shortcut: "G O", group: "setup", perm: null, space: "sources" },
   { href: "/inbox", label: "Inbox files", icon: "inbox", shortcut: "G B", group: "setup", perm: null, space: "inbox" },
   // The Import section (DEC-066): global, its own group under Setup; Monitoring first (late data and stuck schedulers)

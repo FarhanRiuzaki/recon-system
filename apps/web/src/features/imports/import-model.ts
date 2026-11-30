@@ -34,6 +34,7 @@ export const schedulerChip = statusChips<SchedulerState>({
   stuck: ["error", "Stuck"],
   lock_left: ["error", "Lock left"],
   connection_failing: ["failed", "Connection failing"],
+  last_run_failed: ["failed", "Last run failed"],
   off: ["off", "Off"],
 });
 export const SCHEDULER_DESCRIPTION: Record<SchedulerState, string> = {
@@ -41,13 +42,14 @@ export const SCHEDULER_DESCRIPTION: Record<SchedulerState, string> = {
   missed: "A run time passed 10 minutes ago and no run started. Check that the worker is running.",
   stuck: "A run stopped answering, or is taking longer than the feed allows.",
   lock_left: "A batch has been held for over 60 minutes by a run that stopped, so its date can't load. Release it.",
-  connection_failing: "The last check couldn't reach the source database.",
+  connection_failing: "The last run couldn't reach the DWH or the staging database. Its message says which and why. The next run that connects clears it.",
+  last_run_failed: "The last run failed for another reason. Its message says why. The next run that succeeds clears it.",
   off: "Its scheduler is off: nothing runs on its own. Its dates are still watched from the history.",
 };
 export const SCHEDULER_LEGEND = (Object.keys(SCHEDULER_DESCRIPTION) as SchedulerState[]).map((s) => ({ ...schedulerChip(s), description: SCHEDULER_DESCRIPTION[s] }));
 
 /** Scheduler states that are an issue (Monitoring's badge and its tile count them). */
-export const BAD_SCHEDULERS: readonly SchedulerState[] = ["missed", "stuck", "lock_left", "connection_failing"];
+export const BAD_SCHEDULERS: readonly SchedulerState[] = ["missed", "stuck", "lock_left", "connection_failing", "last_run_failed"];
 
 /** A feed's own scheduler switch (the feed list, a feed's page): on or off, as the feed is set. */
 export type SchedulerSwitch = "on" | "off";

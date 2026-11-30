@@ -32,7 +32,7 @@ describe("import names", () => {
 describe("import vocabulary", () => {
   it("lists the monitor states of a date and of a scheduler", () => {
     expect(DATE_STATES).toEqual(["waiting", "not_ready", "imported", "late", "missing", "failed", "rerun"]);
-    expect(SCHEDULER_STATES).toEqual(["ok", "missed", "stuck", "lock_left", "connection_failing", "off"]);
+    expect(SCHEDULER_STATES).toEqual(["ok", "missed", "stuck", "lock_left", "connection_failing", "last_run_failed", "off"]);
   });
 
   it("the julian MIS date is YYYYDDD, as HISTORY_TLHIST's clustered key", () => {

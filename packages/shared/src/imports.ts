@@ -42,8 +42,42 @@ export const CONNECTION_FAILED = "Connection failed:";
 export const DATE_STATES = ["waiting", "not_ready", "imported", "late", "missing", "failed", "rerun"] as const;
 export type DateState = (typeof DATE_STATES)[number];
 /** A feed's scheduler in the monitor. */
-export const SCHEDULER_STATES = ["ok", "missed", "stuck", "lock_left", "connection_failing", "off"] as const;
+export const SCHEDULER_STATES = ["ok", "missed", "stuck", "lock_left", "connection_failing", "last_run_failed", "off"] as const;
 export type SchedulerState = (typeof SCHEDULER_STATES)[number];
+/** Scheduler states that are an issue (Needs attention and the badge); `ok` and `off` aren't. */
+export const BAD_SCHEDULER_STATES: readonly SchedulerState[] = ["missed", "stuck", "lock_left", "connection_failing", "last_run_failed"];
+/** Date states from the worst to the best: a recon's state for a MIS date is its worst feed's, and lists sort by it. */
+export const DATE_STATES_WORST_FIRST: readonly DateState[] = ["missing", "failed", "not_ready", "waiting", "rerun", "late", "imported"];
+/** A date that arrived (loaded, on time or late): a recon is ready for a MIS date when every feed's date arrived. */
+export const ARRIVED_STATES: readonly DateState[] = ["imported", "late"];
+
+// ---- Monitoring by exception (DEC-067, docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md §6)
+
+/** MIS dates a feed's punctuality is judged over (median arrival, share on time), the newest being yesterday. */
+export const PUNCTUALITY_DAYS = 30;
+/**
+ * What a Needs attention item is about, worst first (the list's order): the worker down, dates past due and not loaded,
+ * failed dates, a stuck run, a lock left, a scheduler failing to connect, a failed last run, a missed run time, the
+ * newest date arriving late, a database refusing connections often.
+ */
+export const ATTENTION_KINDS = ["worker_down", "missing", "failed", "stuck", "lock_left", "connection_failing", "last_run_failed", "missed", "late", "refusals"] as const;
+export type AttentionKind = (typeof ATTENTION_KINDS)[number];
+/**
+ * What an item offers: `run` (Run now for its dates: POST …/run from the oldest to the newest), `retry` (each failed date:
+ * POST …/retry), `release` (its stuck run by `runId`, or its lock by its date: POST …/release), `open` (the feed's page,
+ * or Monitoring's Connections panel for an item without a feed).
+ */
+export const ATTENTION_ACTIONS = ["run", "retry", "release", "open"] as const;
+export type AttentionAction = (typeof ATTENTION_ACTIONS)[number];
+/** The databases an import touches: the staging database (stg_* tables, history) and the DWH (the host connection). */
+export const DB_TARGETS = ["staging", "dwh"] as const;
+export type DbTarget = (typeof DB_TARGETS)[number];
+/**
+ * A database refuses connections often when, over the last hour, at least this share of its connection attempts were
+ * refused and it had at least REFUSAL_ALERT_MIN_ATTEMPTS attempts (a single refusal of a quiet hour isn't a trend).
+ */
+export const REFUSAL_ALERT_SHARE = 0.2;
+export const REFUSAL_ALERT_MIN_ATTEMPTS = 5;
 /** What one check of a date found. */
 export const CHECK_RESULTS = ["not_ready", "imported", "skipped", "failed", "dry_run"] as const;
 export type CheckResult = (typeof CHECK_RESULTS)[number];

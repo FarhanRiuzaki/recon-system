@@ -2,16 +2,23 @@
 // (the users, audit and source screens, every route's shell) don't carry them in their first load (bundle budget,
 // DEC-040). Keys still start with the owning module (queries.test.ts reads both files); the module keys themselves
 // (RECON_KEY, ENGINE_KEY, APPROVALS_KEY) stay in queries.ts, so any screen invalidates them.
-import { APPROVAL_SORTS, BREAK_SORTS, RECON_RUN_ITEM_SORTS, RECON_SORTS, RESULT_SORTS, RECON_VERSION_SORTS, SIGNOFF_SORTS, WORKFLOW_SORTS } from "@starterkit/shared/paging";
+import { APPROVAL_SORTS, BREAK_SORTS, RECON_CATEGORY_SORTS, RECON_RUN_ITEM_SORTS, RECON_SORTS, RESULT_SORTS, RECON_VERSION_SORTS, SIGNOFF_SORTS, WORKFLOW_SORTS } from "@starterkit/shared/paging";
 import { BREAK_REASONS, ITEM_STATUSES, PASSES_MAX, SIM_CHANGES } from "@starterkit/shared/recon";
 import { APPROVALS_KEY, ENGINE_KEY, type NoFilters, RECON_KEY, type TableDef, trailTable, type TrailFilters } from "./queries";
 import { majorAmount } from "./amount";
 import { type FilterParser, isoDate, multiChoice, oneOf, readTable, tableRequest, type TableSpec, text } from "./table-state";
 
-const RECONS_SPEC: TableSpec<{ q: string }> = { sorts: RECON_SORTS, defaultSort: "name", search: ["q"], filters: { q: text(200) } };
+export type ReconFilters = { q: string; category: string };
+const RECONS_SPEC: TableSpec<ReconFilters> = { sorts: RECON_SORTS, defaultSort: "name", search: ["q"], filters: { q: text(200), category: multiChoice() } };
 const reconsPath = (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/recons` as const;
-/** A space's recons; `q` matches the code or the name. */
-export const RECONS = (spaceId: string): TableDef<{ q: string }> => ({ key: RECON_KEY[0], path: reconsPath(spaceId), spec: RECONS_SPEC });
+/**
+ * A space's recons; `q` matches the code or the name, `category` keeps those of any ticked Recon category (ids, "none"
+ * = Uncategorized), with counts; `sort=category` puts them in the catalog's order, Uncategorized last.
+ */
+export const RECONS = (spaceId: string): TableDef<ReconFilters> => ({ key: RECON_KEY[0], path: reconsPath(spaceId), spec: RECONS_SPEC, facets: true });
+/** The global Recon categories catalog (DEC-067), in its order unless sorted by name; `q` matches the name. */
+const RECON_CATEGORIES_SPEC: TableSpec<{ q: string }> = { sorts: RECON_CATEGORY_SORTS, defaultSort: "position", search: ["q"], filters: { q: text(200) } };
+export const RECON_CATEGORIES: TableDef<{ q: string }> = { key: RECON_KEY[0], path: "/api/recon-categories", spec: RECON_CATEGORIES_SPEC };
 export const reconDetail = (spaceId: string, id: string) => ({
   key: [...RECON_KEY, "detail", spaceId, id] as const, url: `${reconsPath(spaceId)}/${encodeURIComponent(id)}`,
 });

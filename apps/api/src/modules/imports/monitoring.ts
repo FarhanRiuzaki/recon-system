@@ -1,0 +1,318 @@
+// Import Monitoring by exception (DEC-067, docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md
+// §6): the first screen answers "is there anything to do?". Built on monitor.ts `snapshot` (one read of every feed's
+// dates and scheduler) and derive.ts (a feed's recons as the caller may see them).
+//
+// - GET /v1/imports/monitoring: D-1's states over every feed, Needs attention worst first, the Connections panel.
+// - GET /v1/imports/issues: the badge = Needs attention's length (the same items; no recon names needed to count them).
+// - GET /v1/imports/monitoring/recons (+ /facets): pages over recons the caller may see that read a feed, grouped by
+//   Recon category; each with all its feeds. Paged in memory: the rows are derived across modules and the staging
+//   database (no one table to page in SQL), and bounded by the recons of the caller's spaces that read a feed.
+// - GET /v1/imports/monitoring/feeds: the two sections outside the table ("Not in a recon you can see", "No source reads
+//   it yet"); feeds are few, so it answers both whole.
+// - GET /v1/imports/monitoring/feeds/:id: one feed's page (its month calendar, punctuality, recons).
+// - GET /v1/imports/monitoring/timeline: D-1's arrivals against their due times.
+import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
+import type {
+  ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportIssuesDto,
+  ImportMonitorFeedDto, ImportMonitorReconDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportMonitorSectionsDto, ImportMonitoringDto,
+  ImportTimelineDto,
+} from "@starterkit/shared/contracts/imports";
+import { UNCATEGORIZED } from "@starterkit/shared/contracts/recon-categories";
+import { ARRIVED_STATES, BAD_SCHEDULER_STATES, DATE_STATES, type DateState, MONITOR_DAYS, PUNCTUALITY_DAYS, type SchedulerState } from "@starterkit/shared/imports";
+import { shiftDate } from "@starterkit/ui/lib/format";
+import { and, gte, lte } from "drizzle-orm";
+import { db } from "../../kernel/db";
+import { type DbTarget, sameTarget } from "../../kernel/db-retry";
+import { notFound } from "../../kernel/errors";
+import type { Ctx } from "../auth";
+import { pullRefusals } from "../ingest";
+import { hostTarget } from "./connections";
+import { byCategoryThenName, type Derived, derive, type FeedRecon } from "./derive";
+import { type FeedSnap, snapshot, type Snapshot } from "./monitor";
+import { attentionOrder, dueOf, hhmm, punctuality, refusedOften, stateRank, worstState } from "./rules";
+import { importRuns } from "./schema";
+import { stagingSet, stagingTarget } from "./staging/pool";
+
+const HOUR = 3_600_000;
+const DB_NAME = { staging: "The staging database", dwh: "The DWH" } as const;
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// ---- One feed as Monitoring shows it.
+
+/** The date snap of `date`, or undefined (before the feed's start date, or outside the window). */
+const at = (f: FeedSnap, date: string) => f.dates.find((d) => d.date === date);
+
+/** A feed in Monitoring: D-1, the last MONITOR_DAYS dates, its last arrival and its punctuality (PUNCTUALITY_DAYS). */
+export function feedDto(snap: Snapshot, f: FeedSnap): ImportMonitorFeedDto {
+  const d1 = at(f, snap.to);
+  const strip = snap.window.slice(-MONITOR_DAYS).map((date) => ({ date, state: at(f, date)?.state ?? null }));
+  const judged = f.dates.filter((d) => d.date > shiftDate(snap.to, -PUNCTUALITY_DAYS));
+  const lastArrival = judged.map((d) => d.arrival).filter((a): a is Date => a !== null).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
+  return {
+    id: f.id, name: f.name, historySource: f.spec.historySource, table: f.table, schedulerOn: f.schedulerOn, scheduler: f.scheduler,
+    current: {
+      date: snap.to, state: d1?.state ?? null, at: d1?.arrival?.toISOString() ?? null,
+      due: (d1?.due ?? dueOf(snap.to, f.spec.due)).toISOString(),
+    },
+    strip, lastArrivalAt: lastArrival?.toISOString() ?? null, punctuality: punctuality(judged, snap.now),
+  };
+}
+
+// ---- Needs attention.
+
+/** A feed's path as the caller may see it (no recon at all when `derived` is null: the badge counts without names). */
+function pathOf(f: FeedSnap | null, derived: Derived | null): ImportFeedPath {
+  if (!f) return { category: null, recon: null, moreRecons: 0, feed: null };
+  const recons = derived?.reconsOf.get(f.id) ?? [];
+  const first = recons[0];
+  return { category: first?.category?.name ?? null, recon: first?.name ?? null, moreRecons: Math.max(0, recons.length - 1), feed: f.name };
+}
+
+/** Needs attention, worst first (spec §6.2): every feed's issues, the worker, the databases refusing connections often. */
+export function attention(snap: Snapshot, connections: ImportConnectionHealthDto[], derived: Derived | null): ImportAttentionDto[] {
+  const items: ImportAttentionDto[] = [];
+  const add = (f: FeedSnap | null, i: Omit<ImportAttentionDto, "feed" | "path" | "runId" | "target" | "dates"> & Partial<Pick<ImportAttentionDto, "runId" | "target" | "dates">>) =>
+    items.push({ feed: f ? { id: f.id, name: f.name } : null, path: pathOf(f, derived), dates: [], runId: null, target: null, ...i });
+  if (!snap.workerAlive && snap.feeds.some((f) => f.schedulerOn)) {
+    add(null, { kind: "worker_down", since: null, message: "The import worker hasn't checked in for over 3 minutes, so no scheduled run can start.", action: "open" });
+  }
+  const recent = new Set(snap.window.slice(-MONITOR_DAYS));
+  for (const f of snap.feeds) {
+    const dates = f.dates.filter((d) => recent.has(d.date));
+    const missing = dates.filter((d) => d.state === "missing");
+    if (missing.length) {
+      add(f, {
+        kind: "missing", dates: missing.map((d) => d.date), since: missing[0]!.due.toISOString(), action: "run",
+        message: `${plural(missing.length, "date")} past due and not loaded: ${missing.map((d) => d.date).join(", ")}.`,
+      });
+    }
+    const failed = dates.filter((d) => d.state === "failed");
+    if (failed.length) {
+      add(f, {
+        kind: "failed", dates: failed.map((d) => d.date), since: (failed[0]!.at ?? failed[0]!.due).toISOString(), action: "retry",
+        message: `${plural(failed.length, "date")} failed. ${failed.at(-1)!.message ?? "Open the date for the error."}`,
+      });
+    }
+    const s = f.scheduler;
+    if ((BAD_SCHEDULER_STATES as readonly SchedulerState[]).includes(s.state)) {
+      add(f, {
+        kind: s.state as ImportAttentionDto["kind"], since: s.since, message: s.message ?? "", runId: s.runId,
+        dates: s.state === "lock_left" && s.lockDate ? [s.lockDate] : [], action: s.state === "stuck" || s.state === "lock_left" ? "release" : "open",
+      });
+    }
+    const d1 = at(f, snap.to);
+    if (d1?.state === "late" && d1.arrival) {
+      add(f, { kind: "late", dates: [snap.to], since: d1.due.toISOString(), action: "open", message: `${snap.to} arrived at ${hhmm(d1.arrival)}, after its due time ${hhmm(d1.due)}.` });
+    }
+  }
+  for (const c of connections.filter((x) => x.often)) {
+    add(null, {
+      kind: "refusals", target: c.target, since: c.lastRefusedAt, action: "open",
+      message: `${DB_NAME[c.target]} refuses connections often: ${c.lastHour.refused} of ${plural(c.lastHour.attempts, "attempt")} in the last hour.`,
+    });
+  }
+  return items.sort((a, b) => attentionOrder({ kind: a.kind, since: a.since, feedName: a.feed?.name ?? null }, { kind: b.kind, since: b.since, feedName: b.feed?.name ?? null }));
+}
+
+// ---- Connections (spec §6.9).
+
+type Window = { attempts: number; refused: number };
+const zero = (): Window => ({ attempts: 0, refused: 0 });
+
+/**
+ * Staging's and the DWH's connection attempts and refusals over the last hour, day and week, from the import runs
+ * (refused_staging / refused_dwh, plus one connection asked of staging per run and one of the DWH per date read) and
+ * the source pulls of every space that connected to the same host and database (recon_pull_refusals: counts only).
+ */
+export async function connectionHealth(now: Date): Promise<ImportConnectionHealthDto[]> {
+  const weekAgo = new Date(now.getTime() - 7 * 24 * HOUR);
+  const [runs, dwh] = await Promise.all([
+    db.select({ startedAt: importRuns.startedAt, dates: importRuns.dates, refusedStaging: importRuns.refusedStaging, refusedDwh: importRuns.refusedDwh })
+      .from(importRuns).where(and(gte(importRuns.startedAt, weekAgo), lte(importRuns.startedAt, now))),
+    hostTarget(),
+  ]);
+  const staging: DbTarget = stagingSet() ? stagingTarget() : { host: null, database: null };
+  const targets = [{ target: "staging" as const, where: staging }, { target: "dwh" as const, where: dwh }];
+  // a staging database and a DWH that are one database (a test stand-in) would count each pull twice: the DWH's then has none
+  const same = !!staging.host && sameTarget(staging, dwh);
+  return Promise.all(targets.map(async ({ target, where }) => {
+    const w = { lastHour: zero(), day: zero(), week: zero() };
+    let last: Date | null = null;
+    for (const r of runs) {
+      const refused = target === "staging" ? r.refusedStaging : r.refusedDwh;
+      const asked = target === "staging" ? 1 : r.dates;
+      const age = now.getTime() - r.startedAt.getTime();
+      for (const [win, ms] of [[w.lastHour, HOUR], [w.day, 24 * HOUR], [w.week, 7 * 24 * HOUR]] as const) {
+        if (age <= ms) { win.attempts += asked + refused; win.refused += refused; }
+      }
+      if (refused > 0 && (!last || r.startedAt > last)) last = r.startedAt;
+    }
+    if (!(target === "dwh" && same)) {
+      const p = await pullRefusals(where, now);
+      for (const [win, pw] of [[w.lastHour, p.lastHour], [w.day, p.day], [w.week, p.week]] as const) { win.attempts += pw.pulls + pw.refused; win.refused += pw.refused; }
+      if (p.lastRefusedAt && (!last || p.lastRefusedAt > last)) last = p.lastRefusedAt;
+    }
+    return { target, host: where.host, database: where.database, ...w, lastRefusedAt: last?.toISOString() ?? null, often: refusedOften(w.lastHour) };
+  }));
+}
+
+// ---- The endpoints.
+
+/** GET /v1/imports/monitoring. */
+export async function monitoring(ctx: Ctx, now = new Date()): Promise<ImportMonitoringDto> {
+  const snap = await snapshot(now);
+  const [derived, connections] = await Promise.all([derive(ctx, snap.feeds), connectionHealth(now)]);
+  const summary = Object.fromEntries(DATE_STATES.map((s) => [s, 0])) as Record<DateState, number>;
+  for (const f of snap.feeds) {
+    const d = at(f, snap.to);
+    if (d) summary[d.state]++;
+  }
+  return {
+    now: now.toISOString(), date: snap.to, workerAlive: snap.workerAlive, feeds: snap.feeds.length, summary,
+    attention: attention(snap, connections, derived), connections,
+  };
+}
+
+/**
+ * GET /v1/imports/issues (the Monitoring badge): how many Needs attention items there are, the same list Monitoring shows
+ * (whoever asks: no item depends on the caller's spaces, only its path does). 0 when staging isn't set up.
+ */
+export async function issues(now = new Date()): Promise<ImportIssuesDto> {
+  const snap = await snapshot(now, { days: MONITOR_DAYS }).catch((e: unknown) => {
+    if ((e as { code?: string }).code === "invalid_state") return null;
+    throw e;
+  });
+  if (!snap) return { count: 0 };
+  return { count: attention(snap, await connectionHealth(now), null).length };
+}
+
+type Filters = Pick<ImportMonitorReconQuery, "q" | "state" | "scheduler" | "category">;
+const has = <T extends string>(sel: readonly T[] | undefined, v: T | null) => !sel?.length || (v !== null && sel.includes(v));
+const like = (q: string | undefined) => {
+  const t = q?.trim().toLowerCase();
+  return t ? (s: string | null | undefined) => !!s && s.toLowerCase().includes(t) : null;
+};
+
+/** A feed's D-1 state and scheduler state against the filters. */
+const feedMatches = (f: ImportMonitorFeedDto, q: Pick<Filters, "state" | "scheduler">) => has(q.state, f.current.state) && has(q.scheduler, f.scheduler.state);
+
+type Row = ImportMonitorReconDto & { rank: number };
+
+/** Every recon the caller may see that reads a feed, with its feeds. */
+async function reconRows(ctx: Ctx, now: Date): Promise<Row[]> {
+  const snap = await snapshot(now);
+  const derived = await derive(ctx, snap.feeds);
+  const recons = new Map<string, { recon: FeedRecon; feeds: ImportMonitorFeedDto[] }>();
+  for (const f of snap.feeds) {
+    const dto = feedDto(snap, f);
+    for (const r of derived.reconsOf.get(f.id) ?? []) {
+      const e = recons.get(r.id) ?? { recon: r, feeds: [] };
+      e.feeds.push(dto);
+      recons.set(r.id, e);
+    }
+  }
+  return [...recons.values()].map(({ recon: r, feeds }) => {
+    const state = worstState(feeds.map((f) => f.current.state)) ?? "waiting";
+    return {
+      id: r.id, name: r.name, space: r.space, category: r.category, categoryPosition: r.categoryPosition, state, rank: stateRank(state),
+      ready: feeds.every((f) => f.current.state !== null && (ARRIVED_STATES as readonly DateState[]).includes(f.current.state)), feeds,
+    };
+  });
+}
+
+/** The rows `q` keeps, each filter but `skip`. */
+function filtered(rows: Row[], q: Filters, skip?: "state" | "scheduler" | "category"): Row[] {
+  const text = like(q.q);
+  return rows.filter((r) => (!text || text(r.name) || text(r.category?.name) || r.feeds.some((f) => text(f.name)))
+    && (skip === "category" || has(q.category, r.category?.id ?? UNCATEGORIZED))
+    && (skip === "state" || !q.state?.length || r.feeds.some((f) => has(q.state, f.current.state)))
+    && (skip === "scheduler" || !q.scheduler?.length || r.feeds.some((f) => has(q.scheduler, f.scheduler.state))));
+}
+
+/** Monitoring's order (IMPORT_MONITOR_RECON_SORTS): grouped by category; `worst` puts the group and the recon holding the worst state first. */
+function ordered(rows: Row[], sort: string | undefined): Row[] {
+  const s = sort ?? "worst";
+  const key = s.replace(/^-/, "");
+  const group = (r: Row) => r.category?.id ?? UNCATEGORIZED;
+  const groupRank = new Map<string, number>();
+  for (const r of rows) groupRank.set(group(r), Math.min(groupRank.get(group(r)) ?? Infinity, r.rank));
+  const byPlace = (a: Row, b: Row) => (a.categoryPosition ?? Infinity) - (b.categoryPosition ?? Infinity);
+  const out = [...rows].sort((a, b) => (key === "worst" ? groupRank.get(group(a))! - groupRank.get(group(b))! : 0)
+    || byPlace(a, b) || (key === "worst" ? a.rank - b.rank : 0) || byCategoryThenName(a, b));
+  return s.startsWith("-") ? out.reverse() : out;
+}
+
+/** GET /v1/imports/monitoring/recons: one page of recons (whole, with all their feeds). */
+export async function reconPage(ctx: Ctx, q: ImportMonitorReconQuery, now = new Date()): Promise<Page<ImportMonitorReconDto>> {
+  const rows = ordered(filtered(await reconRows(ctx, now), q), q.sort);
+  const items = rows.slice((q.page - 1) * q.pageSize, q.page * q.pageSize).map(({ rank: _rank, ...r }) => r);
+  return { items, total: rows.length, page: q.page, pageSize: q.pageSize };
+}
+
+/** GET /v1/imports/monitoring/recons/facets: per filter value, how many recons the list would show (its own filter left out). */
+export async function reconFacets(ctx: Ctx, q: ImportMonitorReconQuery, now = new Date()): Promise<FacetsDto> {
+  const rows = await reconRows(ctx, now);
+  const count = (skip: "state" | "scheduler" | "category", values: (r: Row) => string[]) => {
+    const out: Record<string, number> = {};
+    for (const r of filtered(rows, q, skip)) for (const v of new Set(values(r))) out[v] = (out[v] ?? 0) + 1;
+    return out;
+  };
+  return {
+    category: count("category", (r) => [r.category?.id ?? UNCATEGORIZED]),
+    state: count("state", (r) => r.feeds.map((f) => f.current.state).filter((s): s is DateState => s !== null)),
+    scheduler: count("scheduler", (r) => r.feeds.map((f) => f.scheduler.state)),
+  };
+}
+
+/** GET /v1/imports/monitoring/feeds: the feeds no recon the caller may see reads, in two sections, by name. */
+export async function sections(ctx: Ctx, q: ImportMonitorSectionQuery, now = new Date()): Promise<ImportMonitorSectionsDto> {
+  const snap = await snapshot(now);
+  const derived = await derive(ctx, snap.feeds);
+  const text = like(q.q);
+  const out: ImportMonitorSectionsDto = { hidden: [], unread: [] };
+  for (const f of snap.feeds) {
+    if (derived.reconsOf.get(f.id)?.length) continue;
+    const dto = feedDto(snap, f);
+    if ((text && !text(f.name)) || !feedMatches(dto, q)) continue;
+    (f.table && derived.readAnywhere.has(f.table) ? out.hidden : out.unread).push(dto);
+  }
+  return out;
+}
+
+const MONTH_DAYS = (month: string) => new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5, 7)), 0)).getUTCDate();
+const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+
+/** GET /v1/imports/monitoring/feeds/:id: the feed, the recons the caller may see that read it, its month calendar. */
+export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuery, now = new Date()): Promise<ImportFeedMonitorDto> {
+  const snap = await snapshot(now, { only: id });
+  const f = snap.feeds[0];
+  if (!f) throw notFound("import feed");
+  const month = q.month ?? snap.to.slice(0, 7);
+  const first = `${month}-01`;
+  const last = `${month}-${String(MONTH_DAYS(month)).padStart(2, "0")}`;
+  const to = last < snap.to ? last : snap.to;
+  const cal = to < first ? null : await snapshot(now, { only: id, to, days: dayDiff(first, to) + 1 });
+  const days: ImportCalendarDayDto[] = Array.from({ length: MONTH_DAYS(month) }, (_, i) => {
+    const date = shiftDate(first, i);
+    const d = cal?.feeds[0]?.dates.find((x) => x.date === date);
+    return { date, state: d?.state ?? null, rows: d?.rows ?? null, at: d?.at?.toISOString() ?? null, message: d?.message ?? null };
+  });
+  const derived = await derive(ctx, [f]);
+  const recons = derived.reconsOf.get(f.id) ?? [];
+  return {
+    now: now.toISOString(), date: snap.to, feed: feedDto(snap, f),
+    recons: recons.map((r) => ({ id: r.id, name: r.name, space: r.space, category: r.category })),
+    hidden: !recons.length && !!f.table && derived.readAnywhere.has(f.table), month, days,
+  };
+}
+
+/** GET /v1/imports/monitoring/timeline: D-1 of every feed that had started by then, by due time, then name. */
+export async function timeline(now = new Date()): Promise<ImportTimelineDto> {
+  const snap = await snapshot(now, { days: 1 });
+  const feeds = snap.feeds.flatMap((f) => {
+    const d = at(f, snap.to);
+    return d ? [{ id: f.id, name: f.name, state: d.state, due: d.due.toISOString(), arrivedAt: d.arrival?.toISOString() ?? null }] : [];
+  }).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.name.toLowerCase().localeCompare(b.name.toLowerCase())));
+  return { now: now.toISOString(), date: snap.to, feeds };
+}
+

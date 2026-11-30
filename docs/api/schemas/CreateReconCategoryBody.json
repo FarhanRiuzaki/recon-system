@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CreateReconCategoryBody",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 60
+    },
+    "description": {
+      "default": "",
+      "type": "string",
+      "maxLength": 300
+    }
+  },
+  "required": [
+    "name"
+  ],
+  "additionalProperties": false
+}

@@ -9,18 +9,43 @@ import { spaces } from "../spaces/schema";
 // Ids are UUIDv7 made by the app. maker_id / contributor_ids / submitted_by / checker_id have no foreign key: a deleted
 // user's versions keep who made them. A side's source may belong to another space that shares it (DEC-042).
 
-/** A recon config of a space; its code is unique in the space (stored lower case). */
+/**
+ * The Recon categories (DEC-067): one global catalog (no space_id, so no row level security; every session reads it),
+ * the level above a recon. Names are unique ignoring letter case (the lower() index also serves the name sort);
+ * `position` orders the lists (renumbered 1..n by a reorder). `updated_by` has no foreign key: a deleted user's edit
+ * keeps who made it. A category a recon uses can't be deleted (recon_configs.category_id, on delete restrict).
+ */
+export const reconCategories = pgTable("recon_categories", {
+  id: uuid("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  position: integer("position").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  updatedBy: uuid("updated_by"),
+}, (t) => [
+  uniqueIndex("recon_categories_name_key").on(sql`lower(${t.name})`),
+  index("recon_categories_position").on(t.position, t.id),
+]);
+
+/**
+ * A recon config of a space; its code is unique in the space (stored lower case). `category_id` = its Recon category
+ * (DEC-067): classification outside the versioned spec, null for a recon made before categories (Uncategorized).
+ */
 export const reconConfigs = pgTable("recon_configs", {
   id: uuid("id").primaryKey(),
   spaceId: uuid("space_id").notNull(),
   code: text("code").notNull(),
   name: text("name").notNull(),
   status: text("status").notNull().default("active"),
+  categoryId: uuid("category_id"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique("recon_configs_space_id_id_key").on(t.spaceId, t.id),
   uniqueIndex("recon_configs_space_id_code_key").on(t.spaceId, t.code),
   foreignKey({ name: "recon_configs_space_id_fkey", columns: [t.spaceId], foreignColumns: [spaces.id] }).onDelete("cascade"),
+  foreignKey({ name: "recon_configs_category_fkey", columns: [t.categoryId], foreignColumns: [reconCategories.id] }).onDelete("restrict"),
+  index("recon_configs_category").on(t.categoryId),
   check("recon_configs_status_check", sql`${t.status} in ('active', 'paused')`),
 ]);
 

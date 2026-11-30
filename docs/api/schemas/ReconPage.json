@@ -53,6 +53,29 @@
               }
             ]
           },
+          "category": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "id",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "createdAt": {
             "type": "string"
           }
@@ -65,6 +88,7 @@
           "status",
           "publishedVersion",
           "draftStatus",
+          "category",
           "createdAt"
         ],
         "additionalProperties": false

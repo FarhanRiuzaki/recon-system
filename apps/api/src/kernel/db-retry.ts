@@ -14,8 +14,12 @@
 // - 3 attempts in all, 1 s then 3 s apart (`retryDefaults`, which tests set to no wait). Each retried refusal logs one
 //   warn line: the error's name, SQLSTATE or code, the target's host and database; never the user, password or URL.
 // - A retry that ends in success stays visible: every refused attempt, every connection that opened after refusals and
-//   every operation that gave up is counted per target since the process started (`refusalStats`, in memory only:
-//   Monitoring will persist and show them), and a success after refusals logs one info line.
+//   every operation that gave up is counted per target since the process started (`refusalStats`, in memory only), and a
+//   success after refusals logs one info line.
+// - An operation that keeps its own count (an import run, a source pull: Monitoring persists it, spec 2026-11-30 §6.9)
+//   runs its work in a `refusalTally()`: every refusal noted while it runs, in its async context only (two runs at once
+//   share the staging pool but never a tally), is counted there too, per target.
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { SQL } from "bun";
 import { log } from "./log";
 
@@ -101,6 +105,28 @@ export function resetRefusalStats(): void {
   stats.clear();
 }
 
+/** Refusals counted for one operation while `run` is on, per target (host and database). */
+export type RefusalTally = {
+  /** `fn`, with every refusal noted in its async context counted here (as well as in refusalStats). */
+  run<T>(fn: () => Promise<T>): Promise<T>;
+  /** Refused attempts counted, of the targets `which` accepts (default: every one). */
+  refused(which?: (t: DbTarget) => boolean): number;
+};
+const tallies = new AsyncLocalStorage<Map<string, { target: DbTarget; refused: number }>>();
+
+/** Two targets are the same database: same host (any case) and database. */
+export const sameTarget = (a: DbTarget, b: DbTarget): boolean =>
+  (a.host ?? "").toLowerCase() === (b.host ?? "").toLowerCase() && a.database === b.database;
+
+/** A new, empty tally; nested tallies count in the innermost only. */
+export function refusalTally(): RefusalTally {
+  const counts = new Map<string, { target: DbTarget; refused: number }>();
+  return {
+    run: (fn) => tallies.run(counts, fn),
+    refused: (which = () => true) => [...counts.values()].filter((c) => which(c.target)).reduce((n, c) => n + c.refused, 0),
+  };
+}
+
 /**
  * Counts one refused attempt of `target`. `waitMs` = the wait before the next attempt (one warn line: the error's name,
  * SQLSTATE or code, host, database), or null when it was the last attempt (counted as exhausted; the caller's failure
@@ -110,6 +136,13 @@ export function noteRefusal(e: unknown, target: DbTarget, attempt: number, of: n
   const s = statOf(target);
   const code = codeOf(e);
   s.refused++;
+  const tally = tallies.getStore();
+  if (tally) {
+    const key = JSON.stringify([(target.host ?? "").toLowerCase(), target.database]);
+    const t = tally.get(key) ?? { target, refused: 0 };
+    t.refused++;
+    tally.set(key, t);
+  }
   s.lastRefusedAt = new Date();
   s.lastCode = code;
   if (waitMs === null) {

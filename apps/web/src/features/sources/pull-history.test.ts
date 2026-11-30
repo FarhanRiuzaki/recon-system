@@ -4,7 +4,7 @@ import { rollbackImpact } from "./pull-history";
 
 const pull = (id: string, o: Partial<SourcePullDto> = {}): SourcePullDto => ({
   id, startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:00:01.000Z", status: "new", rows: 3, added: 3, quarantined: 0, leftOut: 0,
-  watermark: null, error: null, rolledBackAt: null, rollback: "available", ...o,
+  watermark: null, error: null, rolledBackAt: null, rollback: "available", refused: 0, ...o,
 });
 
 describe("what rolling back a pull removes (Pull history)", () => {

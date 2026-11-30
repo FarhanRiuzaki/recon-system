@@ -19,7 +19,7 @@ async function open(page: Page, path: string) {
 /** Every server table: route, table name. */
 const TABLES = [
   ["/users", "Users"], ["/roles", "Roles"], ["/permissions", "Permissions"], ["/audit/activity", "Activity log"],
-  ["/audit/auth", "Sign-in log"], ["/projects", "Projects"], ["/me/sessions", "My sessions"], ["/users/{superadmin}", "Active sessions"],
+  ["/audit/auth", "Sign-in log"], ["/recon-categories", "Recon categories"], ["/projects", "Projects"], ["/me/sessions", "My sessions"], ["/users/{superadmin}", "Active sessions"],
   ["/spaces/{treasury}/members", "Members"], ["/spaces/{treasury}/sources", "Sources"], ["/spaces/{treasury}/sources/{biSettlement}", "Files"],
   ["/spaces/{treasury}/sources/{coreRtgs}", "Snapshots"], ["/spaces/{treasury}/sources/{biSettlement}?tab=quarantine", "Quarantine"],
   ["/spaces/{treasury}/sources/{glNostro}", "Columns that no longer fit version 1"],
