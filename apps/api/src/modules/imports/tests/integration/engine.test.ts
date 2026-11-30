@@ -1,21 +1,24 @@
 // The engine end to end: the HISTORY_TLHIST stand-in → map, validate, dedupe → stg_kai_host and import_file_history in
 // the test staging database, with import-host's semantics (Review Focus 2 and 3 of the plan).
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
 import { asc, eq } from "drizzle-orm";
 import { resetData } from "../../../../../test/helpers/app";
 import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY, TLHIST_COLUMNS } from "../../../../../test/helpers/dwh";
 import { historyRow, resetStaging, STAGING_SCHEMA, stagingSql } from "../../../../../test/helpers/staging";
+import type { SQL } from "bun";
 import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
+import { refusalStats, resetRefusalStats, retryDefaults } from "../../../../kernel/db-retry";
+import { log } from "../../../../kernel/log";
 import { connectorFor } from "../../../ingest";
 import { importsHooks } from "../../connections";
 import { type FeedRow, processDate, runJob, slotOf } from "../../engine";
 import { batchHash, contentHash } from "../../hash";
 import { importChecks, importConnections, importFeeds, importRuns } from "../../schema";
 import { batchRows, setRerun } from "../../staging/history";
-import { staging } from "../../staging/pool";
+import { closeStaging, staging, STAGING_REFUSED, stagingHooks } from "../../staging/pool";
 import { createTable } from "../../staging/table";
 import { readDate } from "../../source";
 
@@ -141,6 +144,73 @@ describe("processDate", () => {
       importsHooks.connect = before;
     }
     expect((await checks())[0]!.message!.startsWith(CONNECTION_FAILED)).toBe(true);
+  });
+});
+
+describe("staging refusing this host by its pg_hba.conf (kofisdb, 30 Nov)", () => {
+  /** Bun.SQL's PostgresError for the refusal (errno = SQLSTATE, severity FATAL). */
+  const hba = () => Object.assign(new Error('no pg_hba.conf entry for host "10.102.187.10", user "kofisapp", database "recon_engine_import", no encryption'),
+    { name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "28000", severity: "FATAL" });
+  /** The pools' Bun.SQL, its next `left[kind]` statements (unsafe) or transactions (begin) refused at connect. */
+  const left = { unsafe: 0, begin: 0 };
+  const realClient = stagingHooks.client;
+  const saved = { ...retryDefaults };
+  beforeEach(async () => {
+    Object.assign(left, { unsafe: 0, begin: 0 });
+    retryDefaults.sleep = async () => {};
+    resetRefusalStats();
+    spyOn(log, "warn").mockImplementation(() => {});
+    spyOn(log, "info").mockImplementation(() => {});
+    stagingHooks.client = (url, options) => {
+      const real = realClient(url, options);
+      const refused = () => ({ then: (ok: (v: never) => unknown, fail: (e: unknown) => unknown) => Promise.reject(hba()).then(ok, fail), values: () => Promise.reject(hba()) });
+      return {
+        unsafe: (q: string, p?: unknown[]) => (left.unsafe > 0 ? (left.unsafe--, refused()) : real.unsafe(q, p)),
+        begin: (fn: (tx: SQL) => Promise<unknown>) => (left.begin > 0 ? (left.begin--, Promise.reject(hba())) : real.begin(fn)),
+        close: (o?: { timeout?: number }) => real.close(o),
+      } as unknown as SQL;
+    };
+    await closeStaging(); // the pools open again through the hook
+  });
+  afterEach(async () => {
+    stagingHooks.client = realClient;
+    Object.assign(retryDefaults, saved);
+    (log.warn as unknown as { mockRestore: () => void }).mockRestore();
+    (log.info as unknown as { mockRestore: () => void }).mockRestore();
+    await closeStaging();
+  });
+  const history = async () => (await stagingSql().unsafe(`select status from "${STAGING_SCHEMA}".import_file_history where file_name = $1`, [FILE])).map((r: { status: string }) => r.status);
+
+  it("refused twice at a statement and twice at the load's transaction, then let in: the date imports once", async () => {
+    await dwh.insert([kaiRow(J), kaiRow(J, { TLBF16: 2 })]);
+    Object.assign(left, { unsafe: 2, begin: 2 });
+    expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
+    expect([left, (await stg()).length, await history()]).toEqual([{ unsafe: 0, begin: 0 }, 2, ["IMPORTED"]]);
+    expect(await checks()).toMatchObject([{ result: "imported", rows: 2, inserted: 2 }]);
+    expect(log.warn).toHaveBeenCalledTimes(4); // one line per retried refusal
+    // the retries that ended in success stay visible, per staging host and database
+    const target = new URL(process.env.STAGING_DATABASE_URL!);
+    expect(refusalStats().map((x) => [x.host, x.database, x.refused, x.recovered, x.exhausted, x.lastCode]))
+      .toEqual([[target.hostname, target.pathname.slice(1), 4, 2, 0, "28000"]]);
+  });
+
+  it("refused 3 times: a failed check that says why with the Connection failed prefix (Monitoring: Connection failing); nothing written", async () => {
+    await dwh.insert([kaiRow(J)]);
+    left.unsafe = 3;
+    expect(await processDate(db, feed, D, manual)).toBe("FAILED");
+    const [c] = await checks();
+    expect([c!.result, c!.message]).toEqual(["failed", `${CONNECTION_FAILED} ${STAGING_REFUSED}`]);
+    expect(c!.message).not.toContain("kofisapp");
+    expect([await stg(), await history()]).toEqual([[], []]);
+    expect(refusalStats().map((x) => [x.refused, x.recovered, x.exhausted])).toEqual([[3, 0, 1]]);
+  });
+
+  it("the load's transaction refused 3 times: the date fails saying why, its claim marked FAILED", async () => {
+    await dwh.insert([kaiRow(J)]);
+    left.begin = 3;
+    expect(await processDate(db, feed, D, manual)).toBe("FAILED");
+    expect((await checks())[0]!.message).toBe(`${CONNECTION_FAILED} ${STAGING_REFUSED}`);
+    expect([await stg(), await history()]).toEqual([[], ["FAILED"]]);
   });
 });
 

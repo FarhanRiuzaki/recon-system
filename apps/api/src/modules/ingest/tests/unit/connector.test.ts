@@ -1,6 +1,8 @@
 // The connector over a driver (connectors/index.ts) without a server: a keyset pull whose cursor does not move stops
 // with a clear error instead of looping, and `within` answers by its deadline even when close() hangs.
-import { describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it, spyOn } from "bun:test";
+import { refusalStats, resetRefusalStats, retryDefaults } from "../../../../kernel/db-retry";
+import { log } from "../../../../kernel/log";
 import { type Connector, connectorFor, connectorOver, type Driver, retryingConnect, within } from "../../connectors";
 import { ConnectorError } from "../../connectors/errors";
 
@@ -114,5 +116,90 @@ describe("retryingConnect over a fake non-PostgreSQL driver", () => {
     const ok: Driver = { rows: async () => [{ one: 1 }], describe: never, stream: async function* () {}, close: async () => {} };
     const d = retryingConnect(() => (made++ ? ok : stall("ETIMEDOUT", 0)), t);
     expect(await d.rows("x", [])).toEqual([{ one: 1 }]);
+  });
+});
+
+describe("retryingConnect when the server refuses this host by its pg_hba.conf (kofisdb, 30 Nov)", () => {
+  const t = { connectS: 5, statementS: 5 };
+  const target = { host: "10.102.187.11", database: "recon_engine_import" };
+  /** Bun.SQL's PostgresError for the refusal (errno = SQLSTATE, severity FATAL). */
+  const hba = () => Object.assign(new Error('no pg_hba.conf entry for host "10.102.187.10", user "kofisapp", database "recon_engine_import", no encryption'),
+    { name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "28000", severity: "FATAL" });
+  const refusing: Driver = { rows: async () => { throw hba(); }, describe: async () => { throw hba(); }, stream: async function* () { throw hba(); }, close: async () => {} };
+  const ok: Driver = { rows: async () => [{ one: 1 }], describe: never, stream: async function* () { yield [{ one: 1 }]; }, close: async () => {} };
+  const saved = { ...retryDefaults };
+  let waits: number[] = [];
+  beforeEach(() => {
+    waits = [];
+    retryDefaults.sleep = async (ms) => { waits.push(ms); };
+    resetRefusalStats();
+    spyOn(log, "warn").mockImplementation(() => {});
+    spyOn(log, "info").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    Object.assign(retryDefaults, saved);
+    (log.warn as unknown as { mockRestore: () => void }).mockRestore();
+    (log.info as unknown as { mockRestore: () => void }).mockRestore();
+  });
+  const counts = () => refusalStats().map((s) => [s.host, s.database, s.refused, s.recovered, s.exhausted]);
+
+  it("refused twice, then connected: three drivers, 1 s and 3 s apart, one warn line per retry with host and database only", async () => {
+    let made = 0;
+    const d = retryingConnect(() => (made++ < 2 ? refusing : ok), t, target);
+    expect(await d.rows("x", [])).toEqual([{ one: 1 }]);
+    expect([made, waits]).toEqual([3, [1000, 3000]]);
+    const calls = (log.warn as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.map((c) => c[0])).toEqual([
+      { errorName: "PostgresError", sqlstate: "28000", host: "10.102.187.11", database: "recon_engine_import", attempt: 1, of: 3, waitMs: 1000 },
+      { errorName: "PostgresError", sqlstate: "28000", host: "10.102.187.11", database: "recon_engine_import", attempt: 2, of: 3, waitMs: 3000 },
+    ]);
+    expect(JSON.stringify(calls)).not.toContain("kofisapp");
+    expect(counts()).toEqual([["10.102.187.11", "recon_engine_import", 2, 1, 0]]); // the retry that ended in success stays visible
+  });
+
+  it("a snapshot stream refused at connect starts over the same way", async () => {
+    let made = 0;
+    const pages: unknown[] = [];
+    for await (const p of retryingConnect(() => (made++ < 2 ? refusing : ok), t, target).stream("x", [], 10)) pages.push(p);
+    expect([pages, made]).toEqual([[[{ one: 1 }]], 3]);
+  });
+
+  it("refused 3 times: fails with the access sentence, not the password one", async () => {
+    let made = 0;
+    const got = await connectorOver("postgres", retryingConnect(() => (made++, refusing), t, target), t).test().catch((e) => e);
+    expect(got).toBeInstanceOf(ConnectorError);
+    expect([got.kind, got.code, made, waits]).toEqual(["access", "28000", 3, [1000, 3000]]);
+    expect(counts()).toEqual([["10.102.187.11", "recon_engine_import", 3, 0, 1]]);
+    expect(got.message).toBe("The database server's access rules (pg_hba.conf) refused this host, so it couldn't connect (28000). "
+      + "Try again in a moment; if it keeps happening, ask the database administrator to allow this host.");
+  });
+
+  it("after the driver answered once nothing is retried: no statement of a pull runs twice", async () => {
+    let calls = 0;
+    const once: Driver = { ...ok, rows: async () => { if (calls++ === 0) return [{ one: 1 }]; throw hba(); } };
+    let made = 0;
+    const d = retryingConnect(() => (made++, once), t, target);
+    await d.rows("x", []);
+    const got = await d.rows("y", []).catch((e) => e);
+    expect([got.kind, calls, made, waits]).toEqual(["access", 2, 1, []]);
+  });
+
+  it("a wrong password is not retried", async () => {
+    let made = 0;
+    const bad: Driver = { ...ok, rows: async () => { throw Object.assign(new Error("password authentication failed"), { code: "ERR_POSTGRES_SERVER_ERROR", errno: "28P01" }); } };
+    const got = await retryingConnect(() => (made++, bad), t, target).rows("x", []).catch((e) => e);
+    expect([got.kind, made, waits]).toEqual(["login", 1, []]);
+  });
+
+  it("a connector closed during the wait (a caller's deadline) opens no new driver", async () => {
+    let made = 0;
+    let release = () => {};
+    retryDefaults.sleep = () => new Promise<void>((r) => { release = r; });
+    const d = retryingConnect(() => (made++, refusing), t, target);
+    const pending = d.rows("x", []).catch((e) => e);
+    await Bun.sleep(0);
+    await d.close();
+    release();
+    expect([(await pending).kind, made]).toEqual(["access", 1]);
   });
 });

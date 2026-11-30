@@ -7,10 +7,14 @@
 // the server's number in `originalError.info.number` (4060 = database not found); oracledb ORA-* / NJS-* in `code`.
 // Only PostgreSQL's codes were seen on a real server (spike S7, this task's tests); the others come from the drivers'
 // documentation and S7's closed-port / blackhole runs (docs/recon/spikes.md).
+// PostgreSQL's 28000 is a login refused by the server's pg_hba.conf rules when its message names pg_hba.conf
+// (kernel/db-retry.ts `isHbaRefusal`, the only reading of the driver's text, never quoted): kind `access`, a sentence
+// that sends it to the database administrator, not to the password. 28000 without it and 28P01 stay `login`.
+import { isHbaRefusal } from "../../../kernel/db-retry";
 
-export type ConnectorErrorKind = "timeout" | "login" | "tls" | "host" | "database" | "query" | "spec";
+export type ConnectorErrorKind = "timeout" | "login" | "access" | "tls" | "host" | "database" | "query" | "spec";
 
-const CODES: Record<Exclude<ConnectorErrorKind, "query" | "spec">, string[]> = {
+const CODES: Record<Exclude<ConnectorErrorKind, "access" | "query" | "spec">, string[]> = {
   timeout: ["ETIMEDOUT", "ETIMEOUT", "ERR_POSTGRES_CONNECTION_TIMEOUT", "ERR_MYSQL_CONNECTION_TIMEOUT", "PROTOCOL_SEQUENCE_TIMEOUT", "NJS-510"],
   login: ["28P01", "28000", "ER_ACCESS_DENIED_ERROR", "ER_DBACCESS_DENIED_ERROR", "ER_NOT_SUPPORTED_AUTH_MODE", "ELOGIN", "ORA-01017", "ORA-28000", "ORA-28001", "ORA-01005"],
   tls: [
@@ -41,6 +45,8 @@ const text = (kind: ConnectorErrorKind, code: string | null, seconds: number): s
   switch (kind) {
     case "timeout": return `The server did not answer within ${seconds} s.`;
     case "login": return `The server refused the login${c}. Check the user and password.`;
+    case "access": return `The database server's access rules (pg_hba.conf) refused this host, so it couldn't connect${c}. `
+      + "Try again in a moment; if it keeps happening, ask the database administrator to allow this host.";
     case "tls": return `The server's TLS certificate is not trusted, or the server does not offer TLS${c}.`;
     case "host": return `The host could not be reached${c}. Check the host and port, and that this server may connect to it.`;
     case "database": return `The database was not found${c}. Check the database name.`;
@@ -95,7 +101,7 @@ export function classify(e: unknown, t: { connectS: number; statementS: number }
   if (e instanceof ConnectorError) return e;
   const codes = codesOf(e);
   const hit = codes.find((c) => KIND.has(c));
-  const kind = hit ? KIND.get(hit)! : "query";
+  const kind = hit === "28000" && isHbaRefusal(e) ? "access" : hit ? KIND.get(hit)! : "query";
   const code = hit ?? codes[0] ?? null;
   const certName = hit && HOSTNAME_MISMATCH_CODES.includes(hit) ? certNameOf(e) : null;
   return new ConnectorError(kind, code, text(kind, code, hit && STATEMENT_TIMEOUTS.includes(hit) ? t.statementS : t.connectS), null, certName);

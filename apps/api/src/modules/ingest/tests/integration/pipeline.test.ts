@@ -4,7 +4,7 @@
 // - Review Focus 1–5 (plan 2): a resent file, a snapshot failing halfway, tied timestamps and late commits, a source
 //   whose columns changed, and space isolation through the handlers.
 // - Carry-overs: a repeated page before "did not move", a nullable watermark, mutable versions, partitions.
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
 import type { SQL } from "bun";
 import { utils as xlsxUtils, write as xlsxWrite } from "xlsx";
@@ -17,9 +17,12 @@ import { dropPartitions, partitionsOf, truncateAll, xmins } from "../../../../..
 import { sourceDb } from "../../../../../test/helpers/source-db";
 import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
+import { refusalStats, resetRefusalStats, retryDefaults } from "../../../../kernel/db-retry";
+import { log } from "../../../../kernel/log";
 import { calendars, sourceConnections, sources, sourceVersions } from "../../../sources";
 import { spaces, withSpace } from "../../../spaces";
-import { type Connector, ConnectorError, type Row, type Secret } from "../../connectors";
+import { type Connector, ConnectorError, connectorOver, type Driver, retryingConnect, type Row, type Secret } from "../../connectors";
+import { postgresDriver } from "../../connectors/postgres";
 import { quarantineRows, rawRows, records, sourceCursors, sourceDayCounts, sourceDeliveries, sourceFiles, sourcePulls, sourceSnapshots } from "../../schema";
 import { currentRecord, ensureIngestPartitions, ingestFile, ingestHooks, type InboxFile, pullSource, scanSource, snapshotSource } from "../../service";
 import { todayIn } from "../../rules";
@@ -366,6 +369,45 @@ describe("Review Focus 3: tied timestamps and late commits (BI-FAST synthetic, s
       ["new", 5, 5, 0, null], ["nothing_new", 0, 0, 0, null], ["failed", 0, 0, 0, "Can't reach the source database."],
     ]);
     expect(pulls[0]!.watermark).toBe(pulls[2]!.watermark); // the position reached stays through a failure
+  });
+
+  it("a pull the server refuses by its pg_hba.conf connects on the third attempt; refused 3 times it fails saying why (kofisdb, 30 Nov)", async () => {
+    const { a } = synthPair({ ...DEFAULTS, rows: 3, seed: 5, date: "2026-11-19" });
+    for (const [i, r] of a.entries()) {
+      await src`insert into bifast (updated_at, ext_ref, account_ref, amount, event_time)
+        values (${`2026-11-19T01:00:0${i}Z`}::timestamptz, ${r.ext_ref}, ${r.account_ref}, ${(Number(r.amount_minor) / 100).toFixed(2)}::numeric, ${r.event_time.toISOString()}::timestamptz)`;
+    }
+    const s = await source(A, bifastSpec({ lookback: 0 }));
+    // Bun.SQL's PostgresError for the refusal (errno = SQLSTATE, severity FATAL)
+    const hba = () => Object.assign(new Error('no pg_hba.conf entry for host "10.102.187.10", user "kofisapp", database "recon_engine_import", no encryption'),
+      { name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "28000", severity: "FATAL" });
+    const refusing: Driver = { rows: async () => { throw hba(); }, describe: async () => { throw hba(); }, stream: async function* () { throw hba(); }, close: async () => {} };
+    const t = { connectS: 5, statementS: 10 };
+    let refusals = 0;
+    ingestHooks.connect = () => connectorOver("postgres", retryingConnect(() => (refusals > 0 ? (refusals--, refusing)
+      : postgresDriver({ ...secret, tls: false, connectTimeoutSeconds: 5, statementTimeoutMs: 10_000 })), t, { host: secret.host, database: secret.database }), t);
+    const saved = { ...retryDefaults };
+    retryDefaults.sleep = async () => {};
+    resetRefusalStats();
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    try {
+      refusals = 2;
+      expect(await pullSource(scope(s), probe)).toBe("pulled");
+      expect([refusals, await allRecords(s), (await cursorOf(s))?.lastError]).toEqual([0, 3, null]);
+      refusals = 3;
+      expect(await pullSource(scope(s), probe)).toBe("failed");
+      // one line per retried refusal: 2 + 2 (counted by message: an earlier test's background work may warn meanwhile)
+      expect(warn.mock.calls.filter((c) => (c as unknown[])[1] === "database connection refused; trying again")).toHaveLength(4);
+      expect(refusalStats().map((x) => [x.host, x.database, x.refused, x.recovered, x.exhausted])).toEqual([[secret.host, secret.database, 5, 1, 1]]);
+    } finally {
+      Object.assign(retryDefaults, saved);
+      warn.mockRestore();
+    }
+    const said = "The database server's access rules (pg_hba.conf) refused this host, so it couldn't connect (28000). "
+      + "Try again in a moment; if it keeps happening, ask the database administrator to allow this host.";
+    expect([await statusOf(s), (await cursorOf(s))?.lastError]).toEqual(["active", said]);
+    const pulls = await db.select().from(sourcePulls).where(eq(sourcePulls.sourceId, s.sourceId)).orderBy(asc(sourcePulls.startedAt), asc(sourcePulls.id));
+    expect(pulls.map((p) => [p.status, p.rows, p.error])).toEqual([["new", 3, null], ["failed", 0, said]]);
   });
 
   it("a page the connector sends twice before it gives up (\"did not move\") is stored once; the source pauses with the reason", async () => {

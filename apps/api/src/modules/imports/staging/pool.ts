@@ -2,15 +2,24 @@
 // we never migrate it; import-host wrote it before us and both may write it during the switch. Two lazy pools, opened on
 // first use only: the API's (5 s statements, like kernel/db.ts) and the worker's (JOB_STATEMENT_TIMEOUT_MS, a day's
 // load). STAGING_DATABASE_URL unset = every caller gets the 409 the Import pages show as their empty state.
+// A connection the server refuses by its pg_hba.conf (kofisdb does now and then, 30 Nov) is tried again, 3 attempts in
+// all (kernel/db-retry.ts `retryingClient`): only a statement that never reached the server, or a transaction whose
+// body never started, so a claim, insert or markImported never runs twice.
 import { SQL } from "bun";
 import { drizzle } from "drizzle-orm/bun-sql";
 import { loadStagingConfig } from "../../../kernel/config";
+import { retryingClient, targetOf } from "../../../kernel/db-retry";
 import type { Tx } from "../../../kernel/db";
 import { ApiError } from "../../../kernel/errors";
 
 export const NOT_SET_UP = "The staging database isn't set up on this server.";
+/** Why a staging operation failed when the server kept refusing this host (after the retries); follows CONNECTION_FAILED. */
+export const STAGING_REFUSED = "The staging database's access rules (pg_hba.conf) refused this host, so it couldn't connect (28000). "
+  + "The next run tries again; if it keeps happening, ask the database administrator to allow this host.";
 
 type Pool = { client: SQL; db: Tx };
+/** How a pool's client is made: Bun.SQL; a test puts a client that refuses connections in its place. */
+export const stagingHooks = { client: (url: string, options: SQL.Options): SQL => new SQL(url, options) };
 let apiPool: Pool | undefined;
 let jobPool: Pool | undefined;
 
@@ -25,11 +34,12 @@ export function stagingUrlOrThrow(env: Record<string, string | undefined>): stri
 
 function open(statementTimeoutMs: number): Pool {
   const c = settings();
-  const client = new SQL(stagingUrlOrThrow(process.env), {
+  const url = stagingUrlOrThrow(process.env);
+  const client = stagingHooks.client(url, {
     max: c.STAGING_POOL_MAX,
     connection: { statement_timeout: statementTimeoutMs, idle_in_transaction_session_timeout: 10000, application_name: "recon-imports" },
   });
-  return { client, db: drizzle({ client }) };
+  return { client, db: drizzle({ client: retryingClient(client, targetOf(url)) }) };
 }
 
 /** Whether a staging database is configured. */

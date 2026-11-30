@@ -2,6 +2,7 @@ import { SQL } from "bun";
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { fromBunSql, PgBoss } from "pg-boss";
+import { isConnectRefusal, targetOf, withConnectRetry } from "../kernel/db-retry";
 import { errorDetail } from "../kernel/errors";
 import { LOCKS } from "../kernel/locks";
 import { log } from "../kernel/log";
@@ -16,6 +17,17 @@ export function migrationSql(): SQL {
   return new SQL(url, { max: 1 });
 }
 
+/**
+ * Opens `sql`'s connection with `select 1`; a refusal at connect (the server's pg_hba.conf, or the network: refused,
+ * reset, timed out) is tried again, 3 attempts in all (kernel/db-retry.ts). Nothing of ours has run on it yet, so a
+ * retry can't apply anything twice. The deploy's migrate container (migrations, then the system seed) starts here.
+ * A pool of one keeps that connection for what follows.
+ */
+export async function connectMigrationSql(sql: SQL): Promise<SQL> {
+  await withConnectRetry(() => sql.unsafe("select 1"), { retryIf: isConnectRefusal, target: targetOf(process.env.MIGRATION_DATABASE_URL || process.env.DATABASE_URL) });
+  return sql;
+}
+
 /** drizzle-kit's output (generated from every modules/<m>/schema.ts, plus custom SQL); meta/ is drizzle-kit's own. */
 const DIR = join(import.meta.dir, "../../drizzle");
 
@@ -27,6 +39,7 @@ const DIR = join(import.meta.dir, "../../drizzle");
 export async function migrate(db?: SQL, dir = DIR): Promise<string[]> {
   const pool = db ?? migrationSql();
   try {
+    if (!db) await connectMigrationSql(pool);
     const conn = await pool.reserve();
     try {
       await conn`select pg_advisory_lock(${LOCKS.migrations})`;
@@ -100,6 +113,7 @@ export async function resetSchema(db: SQL): Promise<string[]> {
 export async function migrateJobs(): Promise<void> {
   const conn = migrationSql();
   try {
+    await connectMigrationSql(conn);
     const boss = new PgBoss({ db: fromBunSql(conn), supervise: false, schedule: false, registerInstance: false });
     boss.on("error", (err) => log.error({ err: errorDetail(err) }, "pg-boss migration error"));
     await boss.start();

@@ -5,7 +5,7 @@ import { drizzle } from "drizzle-orm/bun-sql";
 import { client } from "../../kernel/db";
 import { closeJobs } from "../../kernel/jobs";
 import { log } from "../../kernel/log";
-import { migrateJobs, migrationSql, resetSchema } from "../migrate";
+import { connectMigrationSql, migrateJobs, migrationSql, resetSchema } from "../migrate";
 import { seedDemo } from "./demo";
 import { seedDemoRecon } from "./demo-recon";
 import { seedLocal } from "./local";
@@ -18,6 +18,7 @@ if (cmd === "reset" && process.env.NODE_ENV === "production") throw new Error("d
 const raw = migrationSql();
 const db = drizzle({ client: raw });
 try {
+  await connectMigrationSql(raw); // a refused connect (pg_hba, network) is tried again before the seed fails
   if (cmd === "reset") {
     await resetSchema(raw);
     await migrateJobs(); // pg-boss's schema too, as db:migrate does: without it a run (POST …/run) answers 500

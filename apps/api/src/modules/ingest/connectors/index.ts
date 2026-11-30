@@ -14,14 +14,16 @@
 //   id (in a page, or found first in a column that may hold one) is a spec error too: keyset paging can't place such a
 //   row, so it would be skipped. A page is fully read before the next query, and the caller consumes it before asking
 //   for more, so memory stays at one page.
-// - Every driver error becomes a ConnectorError with a fixed sentence (errors.ts); nothing here logs.
+// - Every driver error becomes a ConnectorError with a fixed sentence (errors.ts); nothing here logs but a retried
+//   pg_hba refusal (retryingConnect: the host and database only).
 import type { DbEngine } from "@starterkit/shared/sources";
 import type { Readable } from "node:stream";
 import {
   CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogFilter, type CatalogTable, catalogSql, type Column, type Cursor, databasesSql, describeSql, type From, type Lookback, lookbackOf, minusIds, minusSeconds, nullProbeSql, pingSql,
   rowsSql, serverSql, tableCountSql, tablesSql,
 } from "./dialect";
-import { classify, type ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, specError } from "./errors";
+import { type DbTarget, noteRecovered, noteRefusal, retryDefaults } from "../../../kernel/db-retry";
+import { classify, ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, specError } from "./errors";
 import { mssqlDriver } from "./mssql";
 import { mysqlDriver } from "./mysql";
 import { oracleDriver } from "./oracle";
@@ -98,42 +100,70 @@ export async function* batches(s: Readable, chunk: number): AsyncGenerator<Recor
 export function connectorFor(engine: DbEngine, secret: Secret, options: ConnectorOptions): Connector {
   const t = { connectS: options.connectTimeoutSeconds, statementS: Math.ceil(options.statementTimeoutMs / 1000) };
   const perAttempt = { ...secret, ...options, connectTimeoutSeconds: Math.max(1, Math.floor(options.connectTimeoutSeconds * ATTEMPT_SHARE)) };
-  return connectorOver(engine, retryingConnect(() => DRIVERS[engine](perAttempt), t), t);
+  return connectorOver(engine, retryingConnect(() => DRIVERS[engine](perAttempt), t, { host: secret.host, database: secret.database }), t);
 }
 
 // A connect that stalls is retried once on a fresh driver: through Docker Desktop's host.docker.internal the dev stack saw
 // 8006 ms and 5248 ms stalls on two concurrent tests ending together (api log 2026-11-21), while 300+ cold connects
 // from the container took 6-43 ms. Each attempt gets 40 % of the connect timeout, so two leave room for the statements
 // inside the caller's deadline. Only a classified connect timeout, and only before the driver answered once.
+// A login the server refused by its pg_hba.conf (kofisdb, now and then, 30 Nov: kernel/db-retry.ts) is retried on a
+// fresh driver too, 3 attempts in all, retryDefaults' waits apart (1 s, 3 s), each retry one warn line naming the host
+// and database, each refusal and a connect that opened after refusals counted per target (kernel refusalStats); also
+// only before the driver answered once, so no statement of a pull runs twice (and every statement
+// here is read-only anyway).
 const ATTEMPTS = 2;
 const ATTEMPT_SHARE = 0.4;
 
-/** A driver that starts over once on a fresh one when the connect times out; its timeout error counts the time spent. */
-export function retryingConnect(make: () => Driver, t: { connectS: number; statementS: number }): Driver {
+/**
+ * A driver that starts over on a fresh one when the connect times out (once) or the server refuses this host by its
+ * pg_hba.conf (twice, after a wait); its timeout error counts the time spent. `target` names the server in the log.
+ */
+export function retryingConnect(make: () => Driver, t: { connectS: number; statementS: number }, target: DbTarget = { host: null, database: null }): Driver {
   let drv = make();
   let connected = false;
   const started = Date.now();
   let attempt = 1;
-  /** Whether `e` is a connect timeout to retry (swaps in a fresh driver), else the error to throw. */
-  function again(e: unknown): true | ConnectorError {
-    const c = classify(e, t);
-    if (connected || !isConnectTimeout(c)) return c;
+  let refusals = 0;
+  let closed = false;
+  /** The wait (ms) before a retry on a fresh driver, else the error to throw. */
+  function again(e: unknown, c: ConnectorError): number | ConnectorError {
+    if (connected) return c;
+    if (c.kind === "access") {
+      const delays = retryDefaults.delaysMs;
+      const next = delays[refusals];
+      noteRefusal(e, target, ++refusals, delays.length + 1, next ?? null); // counted per target (refusalStats)
+      return next ?? c;
+    }
+    if (!isConnectTimeout(c)) return c;
     if (attempt >= ATTEMPTS) return connectTimeoutError(c.code, Math.max(1, Math.round((Date.now() - started) / 1000)));
     attempt++;
+    return 0;
+  }
+  /** Swaps in a fresh driver after the wait, or throws; a connector closed meanwhile (a caller's deadline) stays closed. */
+  async function retry(e: unknown): Promise<void> {
+    const c = classify(e, t);
+    const r = again(e, c);
+    if (r instanceof ConnectorError) throw r;
+    if (r > 0) await retryDefaults.sleep(r);
+    if (closed) throw c;
     const stale = drv;
     drv = make();
     void stale.close().catch(() => {});
-    return true;
+  }
+  /** The driver answered: nothing is retried from now on; a connect that took refusals counts as recovered. */
+  function answered(): void {
+    if (!connected && refusals > 0) noteRecovered(target, refusals);
+    connected = true;
   }
   async function run<T>(f: (d: Driver) => Promise<T>): Promise<T> {
     for (;;) {
       try {
         const r = await f(drv);
-        connected = true;
+        answered();
         return r;
       } catch (e) {
-        const r = again(e);
-        if (r !== true) throw r;
+        await retry(e);
       }
     }
   }
@@ -144,16 +174,15 @@ export function retryingConnect(make: () => Driver, t: { connectS: number; state
       for (;;) {
         let first = true;
         try {
-          for await (const page of drv.stream(q, p, chunk)) { first = false; connected = true; yield page; }
+          for await (const page of drv.stream(q, p, chunk)) { first = false; answered(); yield page; }
           return;
         } catch (e) {
           if (!first) throw e;
-          const r = again(e);
-          if (r !== true) throw r;
+          await retry(e);
         }
       }
     },
-    close: () => drv.close(),
+    close: () => { closed = true; return drv.close(); },
   };
 }
 

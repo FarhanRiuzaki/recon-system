@@ -10,6 +10,7 @@ import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import type { Tx } from "../../kernel/db";
+import { isHbaRefusal } from "../../kernel/db-retry";
 import { log } from "../../kernel/log";
 import { ConnectorError } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
@@ -21,7 +22,7 @@ import {
   claim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, SKIP_FAILED, SKIP_IMPORTED, yesterday,
 } from "./staging/history";
 import { countRows, deleteRows, existingKeys, insertRows, keyOf } from "./staging/load";
-import { stagingForJobs } from "./staging/pool";
+import { STAGING_REFUSED, stagingForJobs } from "./staging/pool";
 import { tableExists } from "./staging/table";
 import { type CardRead, readDate } from "./source";
 
@@ -33,13 +34,18 @@ export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" |
 class ImportFailure extends Error {}
 
 /** Connector failures that mean the source couldn't be reached (Monitoring: Connection failing), not a bad query. */
-const UNREACHABLE = new Set(["timeout", "login", "tls", "host", "database"]);
+const UNREACHABLE = new Set(["timeout", "login", "access", "tls", "host", "database"]);
 /** Heartbeat of a running run (Monitoring calls a run stuck after HEARTBEAT_STALE_SECONDS without one). */
 const HEARTBEAT_MS = 30_000;
 
-/** A failure as one line for history and the check log: ours as written, a database's by its own message (never Drizzle's, which holds the SQL and the values). */
+/**
+ * A failure as one line for history and the check log: ours as written; staging refusing this host by its pg_hba.conf
+ * (still, after the pool's retries) as CONNECTION_FAILED and why, never the server's text (it names the host and user);
+ * any other database error by its own message (never Drizzle's, which holds the SQL and the values).
+ */
 function messageOf(e: unknown): string {
   if (e instanceof ImportFailure) return e.message;
+  if (isHbaRefusal(e)) return `${CONNECTION_FAILED} ${STAGING_REFUSED}`;
   const cause = (e as { cause?: { message?: string } }).cause?.message;
   const err = e as { name?: string; message?: string };
   return `${err.name ?? "Error"}: ${cause ?? err.message ?? "unknown error"}`.slice(0, 1000);
@@ -81,7 +87,20 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   const hash = batchHash(read.cards);
   const total = read.cards.reduce((n, c) => n + c.rows.length, 0);
   const st = stagingForJobs();
-  let d = await decide(st, spec.historySource, name, hash, !o.dryRun);
+  // staging still refusing this host after the pool's retries: a failed check saying so (Monitoring: Connection
+  // failing); nothing was written, the refused statement never reached the server
+  const refused = async (e: unknown): Promise<Outcome> => {
+    if (!isHbaRefusal(e)) throw e;
+    log.warn({ ...tag, kind: "access" }, "import staging refused");
+    await check(on, feed, date, o, "failed", { rows: total, message: messageOf(e) });
+    return "FAILED";
+  };
+  let d: Awaited<ReturnType<typeof decide>>;
+  try {
+    d = await decide(st, spec.historySource, name, hash, !o.dryRun);
+  } catch (e) {
+    return refused(e);
+  }
   if (o.force && d.action === SKIP_IMPORTED) d = { ...d, action: REVISION, historyId: null };
   if (d.action === IN_PROGRESS) {
     await check(on, feed, date, o, "skipped", { rows: total, historyId: d.historyId, message: "Another run is loading this date." });
@@ -97,7 +116,11 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   }
   let historyId: string | null = null;
   if (!o.dryRun) {
-    historyId = await claim(st, { source: spec.historySource, fileName: name, fileDate: date, fileSize: total, fileHash: hash, previousId: d.replaceIds[0] ?? null });
+    try {
+      historyId = await claim(st, { source: spec.historySource, fileName: name, fileDate: date, fileSize: total, fileHash: hash, previousId: d.replaceIds[0] ?? null });
+    } catch (e) {
+      return refused(e);
+    }
     if (!historyId) {
       await check(on, feed, date, o, "skipped", { rows: total, message: "Another run claimed this date just now." });
       return "SKIPPED";

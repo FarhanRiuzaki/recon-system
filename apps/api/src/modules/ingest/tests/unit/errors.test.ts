@@ -50,6 +50,22 @@ describe("classify", () => {
     expect(classify(fake({}), t).message).toBe("The source database refused the query.");
   });
 
+  it("a login refused by the server's pg_hba.conf (28000 naming it) sends it to the administrator; a wrong password stays a login error", () => {
+    // Bun.SQL's PostgresError for a FATAL at startup (seen against a server with such a pg_hba.conf)
+    const refused = (text: string) => fake({ name: "PostgresError", code: "ERR_POSTGRES_SERVER_ERROR", errno: "28000", severity: "FATAL", message: text });
+    const hba = classify(refused('no pg_hba.conf entry for host "10.102.187.10", user "recon_ro", database "core-db", no encryption'), t);
+    expect([hba.kind, hba.code]).toEqual(["access", "28000"]);
+    expect(hba.message).toBe("The database server's access rules (pg_hba.conf) refused this host, so it couldn't connect (28000). "
+      + "Try again in a moment; if it keeps happening, ask the database administrator to allow this host.");
+    expect(hba.message).not.toContain("recon_ro");
+    expect(hba.message).not.toContain("10.102.187.10");
+    expect(classify(refused('pg_hba.conf rejects connection for host "10.0.0.1", user "u", database "d", no encryption'), t).kind).toBe("access");
+    expect(classify(refused('role "recon_ro" is not permitted to log in'), t)).toMatchObject({ kind: "login", code: "28000", message: "The server refused the login (28000). Check the user and password." });
+    expect(classify(fake({ code: "ERR_POSTGRES_SERVER_ERROR", errno: "28P01", message: "password authentication failed" }), t))
+      .toMatchObject({ kind: "login", code: "28P01", message: "The server refused the login (28P01). Check the user and password." });
+    expect(classify(fake({ code: "ORA-28000" }), t).kind).toBe("login"); // Oracle's locked account, not PostgreSQL's 28000
+  });
+
   it("a statement timeout names the statement timeout; a ConnectorError passes through as it is", () => {
     expect(classify(fake({ errno: "57014" }), { connectS: 15, statementS: 120 }).message).toBe("The server did not answer within 120 s.");
     expect(classify(fake({ code: "ETIMEDOUT" }), { connectS: 15, statementS: 120 }).message).toBe("The server did not answer within 15 s.");
