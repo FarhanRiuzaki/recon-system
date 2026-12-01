@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
-  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, fileSpecWith, locationExample, locationOf, locationProblems, readProblems, testBody, typedConnection, withEngine,
+  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, fileSpecWith, locationExample, locationOf, locationProblems, lookAt, readProblems, testBody, typedConnection, withEngine,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -86,6 +86,12 @@ describe("testBody", () => {
     expect(b.location).toEqual({ path: "/x/{yyyyMMdd}/a.txt", offsetDays: 0 });
     expect(b.date).toBe("2026-11-29");
     expect("location" in testBody(d, null, "2026-11-29")).toBe(false);
+  });
+});
+
+describe("lookAt", () => {
+  it("keeps a location's path and offset only, as the detect route takes it", () => {
+    expect(lookAt({ path: "/a/{yyyyMMdd}.txt", offsetDays: 1, readySeconds: 60 } as never)).toEqual({ path: "/a/{yyyyMMdd}.txt", offsetDays: 1 });
   });
 });
 

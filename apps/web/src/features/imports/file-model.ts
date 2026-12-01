@@ -76,7 +76,10 @@ export const typedConnection = (d: ConnectionDraft): ImportFileConnectionTyped =
  * (its path and date offset; the API refuses any other key, such as a saved location's `readySeconds`).
  */
 export const testBody = (d: ConnectionDraft, location: Pick<ImportFileLocation, "path" | "offsetDays"> | null | undefined, date: string) =>
-  ({ connection: typedConnection(d), ...(location ? { location: { path: location.path, offsetDays: location.offsetDays }, date } : {}) });
+  ({ connection: typedConnection(d), ...(location ? { location: lookAt(location), date } : {}) });
+
+/** The part of a location a test or a detect looks at: its path and date offset (their routes refuse any other key). */
+export const lookAt = (l: Pick<ImportFileLocation, "path" | "offsetDays">) => ({ path: l.path, offsetDays: l.offsetDays });
 
 /** What changed from the saved server, besides the secret (whose emptiness means "keep"). */
 export const connectionDirty = (d: ConnectionDraft, saved: ImportFileConnectionDto | null): boolean => {

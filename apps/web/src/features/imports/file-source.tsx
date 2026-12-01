@@ -18,7 +18,7 @@ import { type Detected, FileRead } from "@/components/file-read/file-read";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl, misDate } from "./feed-api";
-import { connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, READ_DEFAULT, type ReadErrors, readProblems } from "./file-model";
+import { connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, lookAt, READ_DEFAULT, type ReadErrors, readProblems } from "./file-model";
 import { ServerTest } from "./file-connection";
 import { useFeedConnection } from "./file-connection-query";
 import { FilePreview } from "./file-preview";
@@ -42,10 +42,10 @@ export function LocationFields({ d, onChange, errors, idPrefix }: { d: LocationD
       {example && <p className="-mt-2 text-caption text-fg-2">For example, <span className="font-mono">{example}</span></p>}
       <div className="grid gap-4 md:grid-cols-2">
         <Field id={id("offset")} label="File date" required error={errors.offset} note="Days after the MIS date the file is named for: 0 when the file of D carries D, 1 when it carries D + 1.">
-          <InputAffix id={id("offset")} value={d.offset} inputMode="numeric" suffix="days after the MIS date" onChange={(e) => onChange({ ...d, offset: e.target.value })} className="md:w-28" />
+          <InputAffix id={id("offset")} value={d.offset} inputMode="numeric" suffix="days" onChange={(e) => onChange({ ...d, offset: e.target.value })} className="md:w-36" />
         </Field>
         <Field id={id("ready")} label="Ready after" required error={errors.ready} note="A file is read once its size held this long, so a file still being uploaded is never read half. 0: read at once.">
-          <InputAffix id={id("ready")} value={d.ready} inputMode="numeric" suffix="seconds" onChange={(e) => onChange({ ...d, ready: e.target.value })} className="md:w-28" />
+          <InputAffix id={id("ready")} value={d.ready} inputMode="numeric" suffix="seconds" onChange={(e) => onChange({ ...d, ready: e.target.value })} className="md:w-36" />
         </Field>
       </div>
     </div>
@@ -71,7 +71,7 @@ export function ReadTheFile({ read, onRead, location, feedId, connection, idPref
     setBusy(true);
     setError(null);
     try {
-      const r = await api<ImportFileDetectDto>(feedId ? feedUrl(feedId, "detect") : "/api/imports/file-detect", { method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location, date }) });
+      const r = await api<ImportFileDetectDto>(feedId ? feedUrl(feedId, "detect") : "/api/imports/file-detect", { method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location: lookAt(location), date }) });
       setFound(r);
       if (r.detect.supported && r.detect.format.kind !== "excel") onRead({ format: r.detect.format, columns: columnsFromDetect(r.detect.columns) });
     } catch (e) {
