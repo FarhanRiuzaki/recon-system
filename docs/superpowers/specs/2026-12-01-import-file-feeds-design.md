@@ -1,6 +1,6 @@
 # Import file feeds: FTP / SFTP files, zip packages and print reports
 
-Status: **draft for the owner's review** (1 Dec 2026). Builds on DEC-066 (Import section), the host feed design
+Status: **draft for the owner's review** (1 Dec 2026; owner answers to §15 folded in the same day). Builds on DEC-066 (Import section), the host feed design
 (2026-11-27-import-host-design.md) and revised source data (2026-11-30-recon-categories-and-monitoring-design.md §8).
 
 ## 1. Why
@@ -49,8 +49,8 @@ Connection (FTP | SFTP)  →  Location of one MIS date's file  →  [Package: zi
 - **FTP**: plain FTP sends the password unencrypted; the form offers *Explicit TLS (FTPS)* and says so when it is off
   (allowed, since some servers only speak plain FTP).
 - **Test connection** lists the folder a feed's location points at, so the user sees the files before saving.
-- One connection may serve many feeds (a server per biller or per switch); it is managed in Import › Connections
-  (**to confirm**: today a DB connection is per feed or the shared host one; FTP servers are shared far more often).
+- **One connection per feed** (owner, 1 Dec: the servers usually differ per source), set on the feed's own page as a
+  DB feed's connection is today (`import_connections` scope `feed`, engine `ftp` | `sftp`).
 - Retries on a refused or dropped connection as the DB connectors do (3 attempts, backoff), counted in the
   Connections panel of Monitoring (refusals per server).
 
@@ -64,9 +64,11 @@ Connection (FTP | SFTP)  →  Location of one MIS date's file  →  [Package: zi
 - **Ready** = the file exists and its size didn't change between two looks a minute apart (a file still being
   uploaded is never read half). An empty file is a real file (0 rows), as in import-biller.
 - **Due** and grace as for DB feeds; Monitoring's late / missing states apply unchanged.
-- The downloaded file is **kept** (the original bytes, with its SHA-256) for revisions, audits and the preview of a
-  past date: in the staging database's `import_file_history` row's archive, or on the app's file volume
-  (**to confirm** where, and for how long; the raw rows in stg are kept forever as today).
+- The downloaded file is **kept for 30 days** (owner, 1 Dec), the original bytes with their SHA-256, for audits, the
+  preview of a recent date and a re-read without the server: on a volume of its own, `IMPORT_FILES_DIR`
+  (`/data/import-files`, written by the worker, read by the API), one folder per feed and date; the janitor removes
+  files past `IMPORT_FILE_RETENTION_DAYS` (30). The stg rows and `import_file_history` are kept forever as today; a
+  revision compares the new file with the stg rows, so it never needs the old file.
 
 ## 6. Packages (zip)
 
@@ -161,9 +163,8 @@ on it, compares, confirms the change (a new feed version, in the activity log) a
 
 ## 10. Security and data
 
-- Card numbers are stored in full in stg (decision 3). They are **masked in every log line, error message and the
-  activity log**; the detect preview shows them masked by default with a per-row reveal for `import.manage` holders
-  (**to confirm**).
+- Card numbers are stored in full in stg (decision 3) and **shown in full in the detect preview** (owner, 1 Dec),
+  which only `import.manage` holders open. They are masked in every log line, error message and the activity log.
 - Sample files uploaded for detect are kept only for the editing session, never in the repository (the owner's
   samples folder is gitignored: the repository is public).
 - No user-supplied code runs: formats are data; paths and member names never reach the file system as paths.
@@ -173,7 +174,7 @@ on it, compares, confirms the change (a new feed version, in the activity log) a
 
 ## 11. Screens
 
-- **Import › Connections**: FTP / SFTP servers, test (folder listing, SFTP fingerprint), which feeds use each.
+- **Feed › Connection**: the feed's FTP / SFTP server, test (folder listing, SFTP fingerprint).
 - **New feed › Kind: File**, a wizard:
   1. Connection and location (path template, date offset, the server's matching files listed for a chosen date);
   2. Package (when zipped: password, member pattern, the members of a chosen date's zip);
@@ -208,12 +209,13 @@ Each step ships with its tests, docs and an independent review before it is depl
 - Zip: the prototype read members with Node's own zlib; ZipCrypto and WinZip AES can be done with Node's crypto, so no
   zip library is needed (**to confirm** after the build of step 3).
 
-## 15. Open questions
+## 15. Owner answers (1 Dec) and what stays open
 
-1. Connections shared across feeds (§4), or one per feed as DB feeds are today?
-2. Where downloaded files are kept, and for how long (§5)?
-3. Card numbers in the detect preview: masked with a reveal, or shown in full (§10)?
-4. Which stg table each sample format goes to, and which recon will read it (names, one feed per record kind)?
-5. FTP / SFTP servers and accounts for each source (the owner provides; never stored outside the app's encrypted
-   secrets).
-6. The build order (§13).
+1. Connections: one per feed (§4).
+2. Downloaded files: kept 30 days, where the app sees fit (§5: `IMPORT_FILES_DIR`).
+3. Card numbers in the preview: in full (§10).
+4. Table names: written by the user on the feed, as for host feeds (`stg_<name>`); which recon reads them is decided
+   per feed later.
+5. Open: the FTP / SFTP servers and accounts for each source (the owner provides them in the app; never stored outside
+   its encrypted secrets).
+6. Open: the build order (§13).
