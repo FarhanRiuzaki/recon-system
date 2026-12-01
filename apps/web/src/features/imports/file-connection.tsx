@@ -23,7 +23,7 @@ import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl, misDate } from "./feed-api";
 import {
-  connectionBody, type ConnectionDraft, connectionDraftOf, connectionDirty, type ConnectionErrors, connectionProblems, typedConnection, withEngine,
+  connectionBody, type ConnectionDraft, connectionDraftOf, connectionDirty, type ConnectionErrors, connectionProblems, testBody, withEngine,
 } from "./file-model";
 import type { FileFeed } from "./import-model";
 import { useFeedConnection } from "./file-connection-query";
@@ -104,7 +104,7 @@ export function ServerTest({ d, onChange, feedId, location, idPrefix, canTest = 
     setBusy(true);
     setError(null);
     try {
-      const body = JSON.stringify({ connection: typedConnection(d), ...(location ? { location, date } : {}) });
+      const body = JSON.stringify(testBody(d, location, date));
       setR(await api<ImportFileTestDto>(feedId ? feedUrl(feedId, "connection/test") : "/api/imports/file-connections/test", { method: "POST", body }));
     } catch (e) {
       setError(errorText(e));

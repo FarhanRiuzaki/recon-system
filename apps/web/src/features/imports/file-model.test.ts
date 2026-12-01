@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
-  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, fileSpecWith, locationExample, locationOf, locationProblems, readProblems, typedConnection, withEngine,
+  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, fileSpecWith, locationExample, locationOf, locationProblems, readProblems, testBody, typedConnection, withEngine,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -78,3 +78,14 @@ describe("a file feed's table and mapping", () => {
     expect(validateDraft(d, [FILE_CARD]).name).toBeDefined(); // a host feed's must end in _host
   });
 });
+
+describe("testBody", () => {
+  it("sends a saved location's path and offset only: the test route refuses readySeconds", () => {
+    const d = connectionDraftOf(null);
+    const b = testBody(d, { path: "/x/{yyyyMMdd}/a.txt", offsetDays: 0, readySeconds: 60 } as never, "2026-11-29");
+    expect(b.location).toEqual({ path: "/x/{yyyyMMdd}/a.txt", offsetDays: 0 });
+    expect(b.date).toBe("2026-11-29");
+    expect("location" in testBody(d, null, "2026-11-29")).toBe(false);
+  });
+});
+

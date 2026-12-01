@@ -71,6 +71,13 @@ export const connectionBody = (d: ConnectionDraft): ImportFileConnectionBody => 
 /** A test's or a preview's `connection`: the key expected is the confirmed one, else none (any key is shown). */
 export const typedConnection = (d: ConnectionDraft): ImportFileConnectionTyped => ({ ...fieldsOf(d), ...secretOf(d), hostKey: d.engine === "sftp" ? d.hostKey : null });
 
+/**
+ * The body of a connection test: the server as typed and, when a location is known, only the parts a test looks at
+ * (its path and date offset; the API refuses any other key, such as a saved location's `readySeconds`).
+ */
+export const testBody = (d: ConnectionDraft, location: Pick<ImportFileLocation, "path" | "offsetDays"> | null | undefined, date: string) =>
+  ({ connection: typedConnection(d), ...(location ? { location: { path: location.path, offsetDays: location.offsetDays }, date } : {}) });
+
 /** What changed from the saved server, besides the secret (whose emptiness means "keep"). */
 export const connectionDirty = (d: ConnectionDraft, saved: ImportFileConnectionDto | null): boolean => {
   const base = connectionDraftOf(saved);
