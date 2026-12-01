@@ -215,7 +215,9 @@ describe("statements", () => {
     expect(s).toContain("set status = 'closed', version = i.version + 1,");
     // "Source row deleted" when no record of the key counts any more (a mutable source's deleted_when), else "Source row replaced"
     expect(s).toContain("break_reason = case when exists (select 1 from \"records\" r where");
-    expect(s).toContain("and not exists (select 1 from \"records\" n where n.space_id = r.space_id and n.source_id = r.source_id and n.natural_key = r.natural_key and n.superseded_by is null)) then $");
+    expect(s).toContain("and not exists (select 1 from \"records\" n where n.space_id = r.space_id and n.source_id = r.source_id and n.natural_key = r.natural_key and n.superseded_by is null)) then case when exists (select 1 from \"records\" r join \"raw_rows\" t on t.space_id = r.space_id and t.id = r.superseded_by and t.business_date = r.business_date");
+    // a tombstone saying the row no longer passes the source's conditions (owner, 2 Dec) closes with that reason
+    expect(s).toContain("and t.void_reason = 'conditions')");
   });
 
   it("intake: one date's records past a seq, in seq order, current and filtered, without an item yet", () => {

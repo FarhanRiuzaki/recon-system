@@ -4,7 +4,7 @@ import { countsOf, rollbackImpact } from "./pull-history";
 
 const pull = (id: string, o: Partial<SourcePullDto> = {}): SourcePullDto => ({
   id, startedAt: "2026-11-25T10:00:00.000Z", finishedAt: "2026-11-25T10:00:01.000Z", status: "new", rows: 3, added: 3, quarantined: 0, leftOut: 0, deleted: 0,
-  watermark: null, error: null, rolledBackAt: null, rollback: "available", refused: 0, ...o,
+  watermark: null, error: null, rolledBackAt: null, rollback: "available", refused: 0, lookupSkipped: 0, ...o,
 });
 
 describe("what rolling back a pull removes (Pull history)", () => {
@@ -27,5 +27,11 @@ describe("rows deleted at the source (the version's Deleted rows)", () => {
     expect(rollbackImpact(pulls[0]!, pulls)).toEqual({ pulls: 1, records: 0, quarantined: 0, deleted: 2 });
     expect(countsOf(pulls[0]!)).toBe("2 deleted · 2 rows read");
     expect(countsOf(pull("p3", { added: 1, deleted: 1, rows: 2 }))).toBe("+1 record · 1 deleted · 2 rows read");
+  });
+});
+describe("rows a required lookup found no match for (spec 2026-12-01)", () => {
+  it("are said in the summary only when there are some", () => {
+    expect(countsOf(pull("p1", { added: 2, lookupSkipped: 3, rows: 5 }))).toBe("+2 records · 3 with no lookup match · 5 rows read");
+    expect(countsOf(pull("p2", { added: 3, rows: 3 }))).toBe("+3 records · 3 rows read");
   });
 });

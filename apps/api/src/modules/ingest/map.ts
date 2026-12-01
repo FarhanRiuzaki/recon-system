@@ -21,7 +21,8 @@
 // amount keeps its own sign. signedAmount gives the signed value the engine uses.
 import { RELATIVE_DAY, type FieldSpec, type SourceCondition, type SourceSpec, type ValueRef } from "@starterkit/shared/contracts/sources";
 import { amountUnit, CURRENCY_EXPONENT, currencyCode, DIRECTION_HINT, directionOf, toMinor } from "@starterkit/shared/sources";
-import { type Compiled, compileDerive, runDerive } from "./cel";
+import { lookupField } from "@starterkit/shared/lookups";
+import { celCompiler, type Compiled, compileDerive, runCompiled, runDerive } from "./cel";
 import { coerce, DEFAULT_SCALE, DEFAULT_TIMEZONE, formatScaled, localDate, type Value } from "./coerce";
 
 export type Calendar = { bdayIndex(date: string): number };
@@ -30,7 +31,12 @@ export type CalendarData = { weekend: number[]; holidays: string[] };
  * `arrivedDate`: the business date of the pull, file or snapshot the row came in (CEL `arrived_date`), for a source
  * whose rows carry no date (owner, 21 Nov); a snapshot's own date, else today in Asia/Jakarta when left out.
  */
-export type MapContext = { calendar: Calendar; fileName?: string; arrivedDate?: string };
+export type MapContext = { calendar: Calendar; fileName?: string; arrivedDate?: string; lookup?: LookupValues };
+/**
+ * A row's lookup values (spec 2026-12-01): per lookup of the spec, its columns' values (text, SQL NULL as null), or null
+ * when it found no match; `lookup.<name>.<column>` to the conditions and the mapping. A lookup left out reads as none.
+ */
+export type LookupValues = Record<string, Record<string, string | null> | null>;
 export type CoreRecord = {
   business_date: string;
   bday_index: number;
@@ -132,22 +138,34 @@ export function fileDateOf(name: string): string | null {
   return null;
 }
 
-type Prepared = { fields: FieldSpec[]; derive: [string, Compiled][]; cel: Map<string, Compiled> };
+type Prepared = {
+  fields: FieldSpec[]; derive: [string, Compiled][]; cel: Map<string, Compiled>;
+  /** Each lookup's keys: their `as` name and compiled `from` (over the row after derive). */
+  keys: { name: string; keys: { as: string; from: Compiled }[] }[];
+};
 const prepared = new WeakMap<SourceSpec, Prepared>();
 
-const celExprs = (spec: SourceSpec): [string, string][] => {
+/**
+ * The mapping's expressions read what derive reads and, as `lookup.<name>.<column>`, the row's lookup values (a map:
+ * a lookup without a match reads its columns as null). Derive and a lookup's keys run before the lookups, so they don't.
+ */
+const compileMapping = celCompiler([["row", "map"], ["file_name", "string"], ["file_date", "string"], ["arrived_date", "string"], ["lookup", "map"]]);
+
+/** Every CEL expression of a spec with its path and its compiler: derive, the lookups' keys (row only), the mapping (lookups too). */
+const celExprs = (spec: SourceSpec): [string, string, (e: string) => Compiled | { error: string }][] => {
   const { attrs, customer: _customer, ...core } = spec.mapping;
   const refs: [string, ValueRef | undefined][] = [...Object.entries(core), ...Object.entries(attrs).map(([k, r]): [string, ValueRef] => [`attrs.${k}`, r])];
   return [
-    ...Object.entries(spec.derive).map(([k, e]): [string, string] => [`derive.${k}`, e]),
-    ...refs.flatMap(([k, r]): [string, string][] => (r && "cel" in r ? [[`mapping.${k}`, r.cel]] : [])),
+    ...Object.entries(spec.derive).map(([k, e]): [string, string, typeof compileDerive] => [`derive.${k}`, e, compileDerive]),
+    ...(spec.lookups ?? []).flatMap((l, i) => l.keys.map((k, j): [string, string, typeof compileDerive] => [`lookups.${i}.keys.${j}.from`, k.from, compileDerive])),
+    ...refs.flatMap(([k, r]): [string, string, typeof compileMapping][] => (r && "cel" in r ? [[`mapping.${k}`, r.cel, compileMapping]] : [])),
   ];
 };
 
 /** The first CEL expression of a spec that can't be used: "derive.net: <why>", or null. Run when a spec is saved. */
 export function specCelError(spec: SourceSpec): string | null {
-  for (const [path, expr] of celExprs(spec)) {
-    const c = compileDerive(expr);
+  for (const [path, expr, compile] of celExprs(spec)) {
+    const c = compile(expr);
     if ("error" in c) return `${path}: ${c.error}`;
   }
   return null;
@@ -156,12 +174,17 @@ export function specCelError(spec: SourceSpec): string | null {
 function prepare(spec: SourceSpec): Prepared {
   let p = prepared.get(spec);
   if (!p) {
-    const must = (e: string) => {
-      const c = compileDerive(e);
+    const must = (e: string, compile: (e: string) => Compiled | { error: string } = compileDerive) => {
+      const c = compile(e);
       if ("error" in c) throw new Error(`Invalid CEL in the spec: ${c.error}`);
       return c;
     };
-    p = { fields: spec.fields, derive: Object.entries(spec.derive).map(([k, e]) => [k, must(e)]), cel: new Map(celExprs(spec).map(([, e]) => [e, must(e)])) };
+    const { attrs, customer: _customer, ...core } = spec.mapping;
+    const mapping = [...Object.values(core), ...Object.values(attrs)].flatMap((r) => (r && "cel" in r ? [r.cel] : []));
+    p = {
+      fields: spec.fields, derive: Object.entries(spec.derive).map(([k, e]) => [k, must(e)]), cel: new Map(mapping.map((e) => [e, must(e, compileMapping)])),
+      keys: (spec.lookups ?? []).map((l) => ({ name: l.name, keys: l.keys.map((k) => ({ as: k.as, from: must(k.from) })) })),
+    };
     prepared.set(spec, p);
   }
   return p;
@@ -180,7 +203,18 @@ const sha256 = (s: string) => new Bun.CryptoHasher("sha256").update(s).digest("h
 const INT64_MAX = 9223372036854775807n;
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
-export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): MapResult {
+/**
+ * A row's first steps (toRecord and lookupKeysOf share them): every declared field typed, the conditions on columns,
+ * the computed columns in order. `left`: a column's condition leaves it out; `reasons`: a column can't be typed (the
+ * computed ones not run then); else the typed values and the row as expressions read it, `reasons` holding the
+ * computed columns that failed.
+ */
+type Staged = {
+  kind: "ok"; p: Prepared; typed: Record<string, Value>; row: Record<string, string>; byName: Map<string, FieldSpec>; reasons: Record<string, string>;
+  vars: () => DeriveVarsLike; fileDate: string | null; leaves: (ready: (n: string) => boolean) => boolean; keep: SourceCondition[];
+};
+type DeriveVarsLike = { row: Record<string, string>; file_name: string; file_date: string; arrived_date: string };
+function stage(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): { kind: "left" } | { kind: "bad"; reasons: Record<string, string> } | Staged {
   const p = prepare(spec);
   const reasons: Record<string, string> = {};
   const typed: Record<string, Value> = {};
@@ -195,11 +229,12 @@ export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, c
   // source that needs the day before uses a snapshot (dated by its run) or a date column
   const arrived = ctx.arrivedDate ?? localDate(new Date().toISOString(), DEFAULT_TIMEZONE);
   // the source's conditions (owner, 21 Nov: load a clean data mart): a row they leave out is never a record, nor
-  // quarantined for a column it fails, whatever else it holds; a column's condition first, a computed column's after it
+  // quarantined for a column it fails, whatever else it holds; a column's condition first, a computed column's after it,
+  // a lookup's last (once the row has its lookup values)
   const keep = spec.keep ?? [];
   const leaves = (ready: (n: string) => boolean) => keep.some((c) => ready(c.field) && !holds(c, typed[c.field], byName.get(c.field), arrived));
-  if (keep.length && leaves((n) => byName.has(n) && !(n in reasons))) return { ok: false, reasons: {}, left: true };
-  if (Object.keys(reasons).length) return { ok: false, reasons };
+  if (keep.length && leaves((n) => byName.has(n) && !(n in reasons))) return { kind: "left" };
+  if (Object.keys(reasons).length) return { kind: "bad", reasons };
 
   const fileDate = ctx.fileName ? fileDateOf(ctx.fileName) : null;
   const vars = () => ({ row, file_name: ctx.fileName ?? "", file_date: fileDate ?? "", arrived_date: arrived });
@@ -210,6 +245,50 @@ export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, c
     typed[name] = s;
     row[name] = s;
   }
+  return { kind: "ok", p, typed, row, byName, reasons, vars, fileDate, leaves, keep };
+}
+
+/**
+ * The key values a row sends to each lookup of the spec (spec 2026-12-01 §3: each key's `from` over the row after the
+ * computed columns): null when the row never reaches the lookups (a condition on a column or a computed column leaves
+ * it out, or a column or computed column can't be read: toRecord says which); `reasons` when a key can't be made (the
+ * row is quarantined). A lookup with an empty key value gets null: it is not asked, and reads as no match.
+ */
+export function lookupKeysOf(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext):
+  null | { reasons: Record<string, string> } | { keys: Record<string, string[] | null> } {
+  const st = stage(raw, spec, ctx);
+  if (st.kind !== "ok" || Object.keys(st.reasons).length) return null;
+  if (st.keep.length && st.leaves((n) => !st.byName.has(n) && n in st.typed)) return null;
+  const reasons: Record<string, string> = {};
+  const keys: Record<string, string[] | null> = {};
+  for (const l of st.p.keys) {
+    const vals: string[] = [];
+    let empty = false;
+    for (const k of l.keys) {
+      const r = runDerive(k.from, st.vars());
+      const v = !r.ok ? null : r.value === null || r.value === undefined ? "" : typeof r.value === "string" ? r.value : String(r.value);
+      if (!r.ok) reasons[`lookup.${l.name}`] = `lookup.${l.name}: key ${k.as}: ${r.reason}`;
+      else if (v === "") empty = true;
+      else vals.push(v!);
+    }
+    keys[l.name] = empty ? null : vals;
+  }
+  return Object.keys(reasons).length ? { reasons } : { keys };
+}
+
+export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): MapResult {
+  const st = stage(raw, spec, ctx);
+  if (st.kind === "left") return { ok: false, reasons: {}, left: true };
+  if (st.kind === "bad") return { ok: false, reasons: st.reasons };
+  const { p, typed, byName, reasons, fileDate, leaves, keep } = st;
+  // the row's lookup values as fields (text; none without a match), read by the conditions and the mapping
+  const lookup: Record<string, Record<string, string | null>> = {};
+  for (const l of spec.lookups ?? []) {
+    const got = ctx.lookup?.[l.name] ?? null;
+    lookup[l.name] = Object.fromEntries(l.columns.map((c) => [c, got?.[c] ?? null]));
+    for (const c of l.columns) typed[lookupField(l.name, c)] = got?.[c] ?? null;
+  }
+  const vars = () => ({ ...st.vars(), lookup });
   if (keep.length && leaves((n) => !byName.has(n) && n in typed)) return { ok: false, reasons: {}, left: true };
   for (const k of spec.key_fields) if (typed[k] === null || typed[k] === "" || typed[k] === undefined) reasons[k] = `${k} is required (a key field)`;
   if (Object.keys(reasons).length) return { ok: false, reasons };
@@ -217,9 +296,12 @@ export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, c
   /** The value a mapping ref points to (a CEL result keeps bigint/boolean/string), or a reason. */
   const resolve = (key: string, ref: ValueRef): { v: Value | number; f?: FieldSpec } | string => {
     if ("field" in ref) return { v: typed[ref.field] ?? null, f: byName.get(ref.field) };
-    const r = runDerive(p.cel.get(ref.cel)!, vars());
+    const r = runCompiled(p.cel.get(ref.cel)!, vars());
     if (!r.ok) return `${key}: ${r.reason}`;
     const v = r.value;
+    // null only from an expression reading lookup values (an optional lookup without a match, a NULL in its answer):
+    // a row value is never null, so any other null is a fault of the expression, quarantined as it always was
+    if (v === null && spec.lookups?.length && /\blookup\b/.test(ref.cel)) return { v: null };
     return typeof v === "string" || typeof v === "bigint" || typeof v === "boolean" || typeof v === "number" ? { v } : `${key}: the expression has no value`;
   };
   const fail = (key: string, why: string) => { reasons[key] = `${key}: ${why}`; return null; };
@@ -316,8 +398,27 @@ export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, c
   const sorted = Object.fromEntries(Object.entries(raw).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
   return {
     ok: true,
-    record: { business_date, bday_index: ctx.calendar.bdayIndex(business_date), amount_minor, amount_text, currency, direction, event_time, ext_ref, account_ref, attrs, row_hash: sha256(JSON.stringify(sorted)), natural_key },
+    record: { business_date, bday_index: ctx.calendar.bdayIndex(business_date), amount_minor, amount_text, currency, direction, event_time, ext_ref, account_ref, attrs, row_hash: hashOf(sorted, spec, lookup), natural_key },
   };
+}
+
+/**
+ * row_hash: the raw row (keys sorted), and for a mutable source with lookups its lookup values too (spec 2026-12-01),
+ * so the same row read again with another answer (a value that changed, an optional lookup that now matches) is a new
+ * version replacing the record. An immutable source keeps the raw row's hash: its records are never replaced, so another
+ * answer on a re-read would only add the same transaction twice; its first answer stays, kept with its raw row.
+ */
+function hashOf(sorted: Record<string, string | null>, spec: SourceSpec, lookup: Record<string, Record<string, string | null>>): string {
+  return sha256(spec.mutable && spec.lookups?.length ? JSON.stringify([sorted, (spec.lookups ?? []).map((l) => [l.name, lookup[l.name] ?? null])]) : JSON.stringify(sorted));
+}
+
+/**
+ * The natural key of a row of a mutable source (the key fields typed, computed ones run), as toRecord writes it, or the
+ * reasons a key field can't be read; null for a source without key fields. A row that no longer passes the source's
+ * conditions or a required lookup voids its key's record with it (owner, 2 Dec), as a deleted row does.
+ */
+export function naturalKeyOf(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): null | { ok: true; natural_key: string; row_hash: string } | { ok: false; reasons: Record<string, string> } {
+  return spec.key_fields.length ? keyOfRow(raw, spec, ctx) : null;
 }
 
 /**
@@ -337,6 +438,11 @@ export function deletedRow(raw: Record<string, string | null>, spec: SourceSpec,
   const m = coerce(text, mf);
   if (!m.ok) return { ok: false, reasons: { [mf.name]: m.reason } };
   if (m.value === null) return null;
+  return keyOfRow(raw, spec, ctx);
+}
+
+/** The natural key of `raw` (only its key fields typed, computed ones run) and its raw hash, or why a key field can't be read. */
+function keyOfRow(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): { ok: true; natural_key: string; row_hash: string } | { ok: false; reasons: Record<string, string> } {
   const p = prepare(spec);
   const byName = new Map<string, FieldSpec>(p.fields.map((f) => [f.name, f]));
   const keys = new Set(spec.key_fields);

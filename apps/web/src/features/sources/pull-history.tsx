@@ -21,13 +21,15 @@ function PullChip({ status }: { status: SourcePullDto["status"] }) {
   return <StatusChip health={c.health} label={c.label} description={c.description} />;
 }
 
-/** "+12 records · 1 deleted · 3 quarantined · 2 left out · 15 rows read", the parts that aren't zero. */
+/** "+12 records · 1 deleted · 3 quarantined · 4 with no lookup match · 2 left out · 15 rows read", the parts that aren't zero. */
 export function countsOf(p: SourcePullDto): string {
   return [
     p.added ? `+${formatNumber(p.added)} ${p.added === 1 ? "record" : "records"}` : null,
     // rows read deleted at the source (the version's Deleted rows): each voided the record of its match key
     p.deleted ? `${formatNumber(p.deleted)} deleted` : null,
     p.quarantined ? `${formatNumber(p.quarantined)} quarantined` : null,
+    // rows a required lookup found no match for (spec 2026-12-01); absent for a source without lookups
+    p.lookupSkipped ? `${formatNumber(p.lookupSkipped)} with no lookup match` : null,
     p.leftOut ? `${formatNumber(p.leftOut)} left out` : null,
     p.rows ? `${formatNumber(p.rows)} ${p.rows === 1 ? "row" : "rows"} read` : null,
   ].filter(Boolean).join(" · ");

@@ -44,3 +44,16 @@ describe("the review step lists every setting the checker approves (maker-checke
     expect(readiness(mutable.spec, pv(0, 4)).find((c) => c.check === "Deleted rows")).toMatchObject({ ready: false, details: expect.stringMatching(/^Every sample row has a value in gone_at/) });
   });
 });
+
+describe("lookups in the review (spec 2026-12-01)", () => {
+  it("a source without lookups says so in one row; with some, each lookup's parts and its connection's server, never a secret", () => {
+    const d = wm({});
+    expect(value(summaryRows(d, true, "date"), "Lookups")).toEqual({ label: "Lookups", value: "No lookups", step: 2 });
+    expect(readiness(d.spec, null).some((c) => c.check === "Lookups")).toBe(false);
+    const l = { name: "otorisasi", connection: "c1", keys: [{ as: "ref", from: "row.u" }], query: "SELECT k.ref, t.by AS auth_by FROM :keys k JOIN t ON t.r = k.ref", columns: ["auth_by"], required: true };
+    const rows = summaryRows({ ...d, spec: { ...d.spec, lookups: [l] } }, false, "date", new Map([["c1", "ro@dwh:1433/dwh, SQL Server"]]));
+    expect(value(rows, "Lookup otorisasi: connection")).toEqual({ label: "Lookup otorisasi: connection", value: "ro@dwh:1433/dwh, SQL Server" });
+    expect(value(rows, "Lookup otorisasi: without a match")?.value).toBe("The row is skipped");
+    expect(readiness({ ...d.spec, lookups: [l] }, null).find((c) => c.check === "Lookups")).toMatchObject({ ready: false, details: "Not tested on the sample yet." });
+  });
+});

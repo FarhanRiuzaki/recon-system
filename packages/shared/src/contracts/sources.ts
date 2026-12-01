@@ -4,6 +4,7 @@ import {
   AMOUNT_UNITS, ATTR_NAME, CONNECT_TIMEOUT_DEFAULT, CONNECT_TIMEOUT_MAX, LOOKBACK_IDS_MAX, READ_EVERY, CONNECTION_FIELDS, currencyCode, dateFormatProblem, DB_ENGINES, DB_TABLE_NAME, FIELD_TYPES, FILE_ENCODINGS, HEALTH_DEADLINE, REVIEW_COMMENT_MAX, SNAPSHOT_STATUSES, SOURCE_CODE, SOURCE_FILE_STATUSES, SOURCE_HEALTH,
   SOURCE_KINDS, SOURCE_NAME_MAX, SOURCE_STATE_FILTERS, SOURCE_STATUSES, VERSION_STATUSES, WATERMARK_ID_COLUMNS_MAX,
 } from "../sources";
+import { LOOKUP_COLUMNS_MAX, LOOKUP_ENGINES, LOOKUP_IDENT, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUPS_MAX, formColumns, keysPlaceholders, lookupFieldOf } from "../lookups";
 import { ListQuery, sortParam } from "./common";
 import { categorySelection } from "./recon-categories";
 
@@ -212,6 +213,48 @@ export const SourceCondition = z.union([
 ]);
 export type SourceCondition = z.infer<typeof SourceCondition>;
 
+
+const lookupIdent = z.string().regex(LOOKUP_IDENT, "Use a-z, 0-9 and _ in lower case, starting with a letter");
+/**
+ * A lookup of a source version (spec 2026-12-01 §3): another database asked per row by a key of the row's values. `keys`
+ * are the values sent, in order: each `as` names its column of `:keys`, `from` is a CEL expression over the row after
+ * the computed columns (`row.auth_code`), `type` how it is sent (text when left out). `query` is one SELECT reading
+ * `:keys` (bound as parameters, never spliced; its column `_k` numbers the key rows): it answers at most one row per key,
+ * carrying `k._k` back so each answer row finds its row, and the `columns` it brings become `lookup.<name>.<column>` for
+ * the conditions and the mapping. `required`: a row without a
+ * match is skipped (counted); else its columns read empty. `connection` = the lookup connection of this source it
+ * queries. `form`: what the form mode wrote the query from (kept to go back to the form while the query is still its).
+ */
+export const SourceLookup = z.strictObject({
+  name: z.string().regex(LOOKUP_NAME, "Use a-z, 0-9 and _ in lower case, starting with a letter, up to 32 characters"),
+  connection: z.uuid(),
+  keys: z.array(z.strictObject({ as: lookupIdent, from: cel, type: z.enum(LOOKUP_KEY_TYPES).optional() })).min(1).max(LOOKUP_KEYS_MAX),
+  query,
+  columns: z.array(lookupIdent).max(LOOKUP_COLUMNS_MAX),
+  required: z.boolean(),
+  form: z.strictObject({
+    table: z.string().regex(DB_TABLE_NAME, "Use table or schema.table: letters, digits and _"),
+    match: z.array(z.string().regex(LOOKUP_TABLE_COLUMN, "Use a column name: letters, digits and _")).min(1).max(LOOKUP_KEYS_MAX),
+    columns: z.array(z.string().regex(LOOKUP_TABLE_COLUMN, "Use a column name: letters, digits and _")).max(LOOKUP_COLUMNS_MAX),
+    where: z.string().trim().max(2000).optional(),
+    pick: z.enum(["one", "max"]),
+  }).optional(),
+}).superRefine((l, ctx) => {
+  const issue = (message: string, path: PropertyKey[]) => ctx.addIssue({ code: "custom", message, path });
+  l.keys.forEach((k, i) => { if (l.keys.findIndex((x) => x.as === k.as) !== i) issue(`Key "${k.as}" is named twice`, ["keys", i, "as"]); });
+  l.columns.forEach((c, i) => {
+    if (l.columns.indexOf(c) !== i) issue(`Column "${c}" is listed twice`, ["columns", i]);
+    else if (l.keys.some((k) => k.as === c)) issue(`"${c}" is a key: the answer carries it already, so bring other columns`, ["columns", i]);
+  });
+  const n = keysPlaceholders(l.query);
+  if (n !== 1) issue(n ? "Name :keys once in the query" : "The query reads the keys from :keys, such as FROM :keys k JOIN …", ["query"]);
+  if (l.form) {
+    if (l.form.match.length !== l.keys.length) issue("Pick the table column each key matches", ["form", "match"]);
+    if (formColumns(l.form).join() !== l.columns.join()) issue("The columns differ from the ones the form brings", ["columns"]);
+  }
+});
+export type SourceLookup = z.infer<typeof SourceLookup>;
+
 export const SourceSpec = z.strictObject({
   fields: z.array(FieldSpec).min(1).max(500),
   mapping: Mapping,
@@ -227,6 +270,11 @@ export const SourceSpec = z.strictObject({
   deleted_when: z.strictObject({ field: name }).optional(),
   /** Rows to load: every condition must hold (none = every row). */
   keep: z.array(SourceCondition).max(20).optional(),
+  /**
+   * Other databases asked per row (spec 2026-12-01): each lookup's columns are `lookup.<name>.<column>` to the
+   * conditions and the mapping. Left out = none (a spec saved before lookups hashes as it did).
+   */
+  lookups: z.array(SourceLookup).max(LOOKUPS_MAX).optional(),
   /**
    * The currency of every row when the source has no currency column (ISO code). Optional (owner, 21 Nov): an amount
    * with no currency is read at its own decimal places, as written.
@@ -258,14 +306,17 @@ export const SourceSpec = z.strictObject({
     if (f && f.type !== "integer" && f.type !== "decimal") issue(`The amount needs an integer or a decimal column; "${f.name}" is ${f.type}`, ["mapping", "amount_minor"]);
   }
   if (s.mapping.currency && s.currency !== undefined) issue("This source has a currency column; leave the currency of every row empty", ["currency"]);
-  const known = (n: string) => fields.has(n) || Object.hasOwn(s.derive, n);
+  (s.lookups ?? []).forEach((l, i) => { if (s.lookups!.findIndex((x) => x.name === l.name) !== i) issue(`Lookup "${l.name}" is named twice`, ["lookups", i, "name"]); });
+  /** A lookup column the spec declares (`lookup.<name>.<column>`). */
+  const lookedUp = (n: string) => { const f = lookupFieldOf(n); return !!f && !!s.lookups?.some((l) => l.name === f.name && l.columns.includes(f.column)); };
+  const known = (n: string) => fields.has(n) || Object.hasOwn(s.derive, n) || lookedUp(n);
   const { attrs, customer: _customer, ...core } = s.mapping;
   const refs: [PropertyKey[], ValueRef | undefined][] = [
     ...Object.entries(core).map(([k, r]): [PropertyKey[], ValueRef | undefined] => [["mapping", k], r]),
     ...Object.entries(attrs).map(([k, r]): [PropertyKey[], ValueRef] => [["mapping", "attrs", k], r]),
   ];
   for (const [path, r] of refs) if (r && "field" in r && !known(r.field)) issue(`"${r.field}" is not a column or computed column`, path);
-  s.key_fields.forEach((k, i) => known(k) || issue(`"${k}" is not a column or computed column`, ["key_fields", i]));
+  s.key_fields.forEach((k, i) => (fields.has(k) || Object.hasOwn(s.derive, k)) || issue(`"${k}" is not a column or computed column`, ["key_fields", i]));
   if (s.mutable && !s.key_fields.length) issue("A mutable source needs key fields", ["key_fields"]);
   if (s.deleted_when) {
     const f = s.deleted_when.field;
@@ -280,14 +331,19 @@ export const SourceSpec = z.strictObject({
   }
   (s.keep ?? []).forEach((c, i) => {
     if (!known(c.field)) return issue(`"${c.field}" is not a column or computed column`, ["keep", i, "field"]);
-    const type = s.fields.find((f) => f.name === c.field)?.type ?? "string"; // a computed column is text
+    const type = s.fields.find((f) => f.name === c.field)?.type ?? "string"; // a computed column or a lookup's is text
     if ((c.op === "gt" || c.op === "gte" || c.op === "lt" || c.op === "lte") && !["integer", "decimal", "date", "datetime"].includes(type)) {
       issue(`Greater or less than compares numbers and dates; "${c.field}" is ${type}`, ["keep", i, "op"]);
     }
     if ("value" in c && RELATIVE_DAY.test(c.value) && type !== "date" && type !== "datetime") issue(`"${c.value}" is a day; "${c.field}" is ${type}`, ["keep", i, "value"]);
   });
-  // a row that stops meeting a condition would stay as it was, since nothing replaces it
-  if (s.mutable && s.keep?.length) issue("Rows that can change can't be left out by conditions: a row that stops meeting them would stay as it was. Filter in the recon instead.", ["keep"]);
+  // rows that can change may have conditions and required lookups (owner, 2 Dec): a row read again that no longer passes
+  // them voids its key's record, as a row deleted at the source does (ingest service.ts writeLines)
+  // a lookup never moves a row's date: the business date comes from the row itself
+  const bd = s.mapping.business_date;
+  if (("field" in bd && bd.field.startsWith("lookup.")) || ("cel" in bd && /\blookup\b/.test(bd.cel))) {
+    issue("The business date comes from the row itself, never from a lookup", ["mapping", "business_date"]);
+  }
   if (s.mutable && s.input.kind === "db_snapshot") issue("A snapshot source is replaced whole per business date, so it can't be mutable", ["mutable"]);
   if (s.input.kind === "db_watermark") {
     const i = s.input;
@@ -349,12 +405,18 @@ export type UpdateSourceVersionBody = z.infer<typeof UpdateSourceVersionBody>;
  * takes (default: today in Asia/Jakarta); up to 200 rows are pulled through the stored connection. `spec` = unsaved
  * edits to preview instead of the version's saved spec, checked exactly like a save (nothing is stored).
  */
+/**
+ * `lookups`: run the spec's lookups on the sample ("Test on the sample", spec 2026-12-01 §6), counted against the
+ * connection tests' 20 a minute per user; left out, a spec's lookups don't run (their columns read empty, none skips a
+ * row), so the live preview never asks the other database.
+ */
+const lookupsRun = z.boolean().optional();
 export const PreviewSourceBody = z.union([
-  z.strictObject({ sample: z.string().min(1).max(64 * 1024), fileName: z.string().trim().min(1).max(255).optional(), spec: SourceSpec.optional() }),
+  z.strictObject({ sample: z.string().min(1).max(64 * 1024), fileName: z.string().trim().min(1).max(255).optional(), spec: SourceSpec.optional(), lookups: lookupsRun }),
   /** `fresh`: pull the rows again instead of the sample read in the last 2 minutes (Preview again). */
-  z.strictObject({ businessDate: isoDate.optional(), spec: SourceSpec.optional(), fresh: z.boolean().optional() }),
+  z.strictObject({ businessDate: isoDate.optional(), spec: SourceSpec.optional(), fresh: z.boolean().optional(), lookups: lookupsRun }),
   /** A sample detection kept (`…/sources/detect`): a picked file's id, or `inbox:` + the Inbox files file it read. */
-  z.strictObject({ sampleId: z.string().min(1).max(2048), spec: SourceSpec.optional() }),
+  z.strictObject({ sampleId: z.string().min(1).max(2048), spec: SourceSpec.optional(), lookups: lookupsRun }),
 ]);
 export type PreviewSourceBody = z.infer<typeof PreviewSourceBody>;
 
@@ -390,6 +452,33 @@ export type SourceColumnsDto = z.infer<typeof SourceColumnsDto>;
  */
 export const TypedConnection = SetConnectionBody.extend({ database: z.string().trim().max(128), password: z.string().max(1024).optional() });
 export type TypedConnection = z.infer<typeof TypedConnection>;
+
+/**
+ * POST /api/spaces/{spaceId}/sources/{sourceId}/lookup-connections: a new connection for one lookup of the source (spec
+ * 2026-12-01 §5; one per lookup, never shared). Stored as a source's connection is: host, port, database, user and
+ * password encrypted together, never answered but the password. `from`: a connection of this source whose password is
+ * used when `password` is left out, only for the same engine, host, port, database and user (REC-F2a: a stored password
+ * never goes to other settings; else 400). The account should be read-only: the app sends only checked SELECTs, in a
+ * read-only transaction on PostgreSQL; SQL Server is sent nothing but the checked SELECT.
+ */
+export const LookupConnectionBody = z.strictObject({
+  engine: z.enum(LOOKUP_ENGINES),
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65_535),
+  database: z.string().trim().min(1).max(128),
+  user: z.string().trim().min(1).max(128),
+  password: z.string().max(1024).optional(),
+  options: ConnectionOptions.prefault({}),
+  from: z.uuid().optional(),
+});
+export type LookupConnectionBody = z.infer<typeof LookupConnectionBody>;
+/** A lookup connection as answered: its engine and options; its server to a source admin or config checker; never the password. */
+export const LookupConnectionDto = z.object({
+  id: z.string(), engine: z.enum(LOOKUP_ENGINES), options: ConnectionOptions,
+  /** The server it reads: a source admin's and a config checker's (who approves it) only; absent for any other role. */
+  server: z.object({ host: z.string(), port: z.number().int(), database: z.string(), user: z.string() }).optional(), createdAt: z.string(),
+});
+export type LookupConnectionDto = z.infer<typeof LookupConnectionDto>;
 
 /**
  * POST …/connection/test: the values being typed, never stored. A file inbox source: the folder and pattern (both, or
@@ -615,6 +704,8 @@ export const SourceDto = SourceRowDto.extend({
   /** The published recons that read this source, with the fields each reads (the owner space only; [] through a share). */
   usedBy: z.array(z.object({ id: z.string(), spaceId: z.string(), name: z.string(), fields: z.array(z.string()) })),
   connection: SourceConnectionDto.nullable(),
+  /** The lookup connections the open draft and the published version name (the owner space only; [] through a share). */
+  lookupConnections: z.array(LookupConnectionDto),
   shares: z.array(SourceShareDto),
   published: SourceVersionDto.nullable(),
   draft: SourceVersionDto.nullable(),
@@ -656,6 +747,23 @@ export const SourcePreviewDto = z.object({
   columns: z.array(PreviewColumnDto),
   records: z.array(PreviewRecordDto),
   quarantine: z.array(PreviewQuarantineDto),
+  /**
+   * The spec's lookups run on the sample (absent for a spec without lookups): rows a required lookup found no match for
+   * (`skipped`), per lookup the distinct keys sent and how many matched, and the first rows with their lookup values and
+   * what became of them (`kept` a record, `skipped` by a lookup, `left_out` by the conditions, `quarantined`).
+   */
+  lookups: z.object({
+    skipped: z.number().int(),
+    each: z.array(z.object({ name: z.string(), sent: z.number().int(), matched: z.number().int() })),
+    rows: z.array(z.object({
+      line: z.number().int(),
+      outcome: z.enum(["kept", "skipped", "left_out", "quarantined"]),
+      /** The lookup that skipped it (`skipped` only). */
+      by: z.string().nullable(),
+      /** Per lookup: its column values, or null without a match (or no key sent: an empty key value). */
+      values: z.record(z.string(), z.record(z.string(), z.string().nullable()).nullable()),
+    })),
+  }).optional(),
 });
 export type SourcePreviewDto = z.infer<typeof SourcePreviewDto>;
 
@@ -693,6 +801,8 @@ export const SourcePullDto = z.object({
   rollback: z.enum(["available", "pending", "unknown_start"]).nullable(),
   /** Connection attempts the source database refused before the pull connected (kept even when a retry got in); 0 normally. */
   refused: z.number().int(),
+  /** Rows left out because a required lookup found no match for them (spec 2026-12-01 §4). */
+  lookupSkipped: z.number().int(),
 });
 export type SourcePullDto = z.infer<typeof SourcePullDto>;
 /** A stored record: its recon fields, its stored columns and where it came from (a file by name, a pull, a snapshot). */
@@ -732,6 +842,8 @@ export const SourceFileDto = z.object({
   rowsQuarantined: z.number().int(),
   /** Rows of the file read deleted at the source (the spec's `deleted_when`) that voided a current record. */
   rowsDeleted: z.number().int(),
+  /** Rows left out because a required lookup found no match for them (spec 2026-12-01 §4). */
+  lookupSkipped: z.number().int(),
   receivedAt: z.string(),
 });
 export type SourceFileDto = z.infer<typeof SourceFileDto>;

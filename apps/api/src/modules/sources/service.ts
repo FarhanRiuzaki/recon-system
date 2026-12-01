@@ -10,8 +10,9 @@ import type {
   ConnectionTestDto, CreateSourceBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceColumnsDto, SourceConnectionDto,
   SourceDto, SourceListQuery, SourceRowDto, SourceShareDto, SourceSummaryDto, SourcePreviewDto, SourceSpec, SourceVersionDetailDto, SourceVersionDto, SourceVersionListQuery,
   SourceCatalogBody, SourceCatalogDto, SourceVersionRowDto, TestConnectionBody, TypedConnection, UpdateSourceVersionBody,
-  DetectBody, DetectDto,
+  DetectBody, DetectDto, LookupConnectionBody, LookupConnectionDto,
 } from "@starterkit/shared/contracts/sources";
+import type { LookupEngine } from "@starterkit/shared/lookups";
 import { SourceSpec as SourceSpecSchema } from "@starterkit/shared/contracts/sources";
 import type { LiveSourceDto } from "@starterkit/shared/contracts/recon";
 import { amountUnit, type DbEngine, isLocalHost, type SourceKind, type SourceStateFilter, type SourceStatus, type VersionStatus } from "@starterkit/shared/sources";
@@ -26,7 +27,7 @@ import { log } from "../../kernel/log";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
-import { CATALOG_COUNT_CAP, type Column, type Connector, ConnectorError, connectorFor, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
+import { CATALOG_COUNT_CAP, checkLookupSelect, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
 import { reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
@@ -36,7 +37,7 @@ import { users } from "../users";
 import {
   canStep, defaultRefused, fieldChanges, readsDifferently, shortVersion, specHash, specIssue, specWarnings, type TestFound, testFailure, testSentence, usedBySentence,
 } from "./rules";
-import { calendars, sourceConnections, sourceShares, sourceVersions, sources } from "./schema";
+import { calendars, lookupConnections, sourceConnections, sourceShares, sourceVersions, sources } from "./schema";
 
 type SourceRow = typeof sources.$inferSelect;
 type VersionRow = typeof sourceVersions.$inferSelect;
@@ -207,7 +208,7 @@ export function sourceSummary(ctx: Ctx): Promise<SourceSummaryDto> {
  * The source with its published version; for the owner space also its open draft, connection (without the credential)
  * and shares. Through a share: the published version only.
  */
-async function detailDto(tx: InTx, s: SourceRow, spaceId: string, admin = false): Promise<SourceDto> {
+async function detailDto(tx: InTx, s: SourceRow, spaceId: string, admin = false, seesServers = admin): Promise<SourceDto> {
   const own = s.spaceId === spaceId;
   const versions = await tx.select().from(sourceVersions)
     .where(and(ofSource(s), inArray(sourceVersions.status, own ? ["published", "draft", "in_review"] : ["published"])));
@@ -223,6 +224,10 @@ async function detailDto(tx: InTx, s: SourceRow, spaceId: string, admin = false)
     .where(and(eq(sourceShares.spaceId, s.spaceId), eq(sourceShares.sourceId, s.id))).orderBy(asc(spaces.name)) : [];
   const { states, owners } = await readModel(tx, [{ s, spec: published?.spec }], spaceId);
   const state = states.get(s.id);
+  // the lookup connections the draft and the published version name (their servers to a source admin or config checker)
+  const named = own ? [...new Set(versions.flatMap((v) => ((v.spec as SourceSpec | null)?.lookups ?? []).map((l) => l.connection)))] : [];
+  const lookups = named.length ? await tx.select().from(lookupConnections)
+    .where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), inArray(lookupConnections.id, named))).orderBy(lookupConnections.createdAt) : [];
   const extras = (await rowExtras(tx, [{ s, spec: published?.spec }], spaceId, admin, states)).get(s.id);
   return {
     ...rowDto(s, published?.version ?? null, spaceId, owners, state, extras),
@@ -230,6 +235,7 @@ async function detailDto(tx: InTx, s: SourceRow, spaceId: string, admin = false)
     nextRunAt: state?.nextRunAt ?? null,
     drift: state?.drift ?? null,
     connection: connection ? { ...connectionDto(connection), ...(server ? { server } : {}) } : null,
+    lookupConnections: lookups.map((c) => lookupConnectionDto(c, seesServers)),
     shares,
     usedBy: own ? await reconsUsingSource(tx, s.id) : [],
     // the 14 business dates up to the one in progress (the Overview's volume chart); none without a published version
@@ -242,7 +248,7 @@ async function detailDto(tx: InTx, s: SourceRow, spaceId: string, admin = false)
 /** GET /v1/spaces/:spaceId/sources/:sourceId; 404 for a source the space may not read. */
 export function sourceDetail(ctx: Ctx, id: string): Promise<SourceDto> {
   return inSpace(ctx, async (tx, spaceId) => {
-    return detailDto(tx, await visibleSource(tx, spaceId, id), spaceId, isSourceAdmin(ctx));
+    return detailDto(tx, await visibleSource(tx, spaceId, id), spaceId, isSourceAdmin(ctx), seesLookupServers(ctx));
   });
 }
 
@@ -398,6 +404,66 @@ async function writeConnection(tx: InTx, ctx: Ctx, s: SourceRow, b: SetConnectio
   return connectionDto(row!);
 }
 
+// ---------------------------------------------------------------- lookup connections (spec 2026-12-01 §5)
+
+type LookupConnRow = typeof lookupConnections.$inferSelect;
+/** A lookup connection as answered: its server (never the password). */
+/** A lookup connection as answered: its server (never the password) only to `seesServer` (seesLookupServers). */
+const lookupConnectionDto = (c: LookupConnRow, seesServer: boolean): LookupConnectionDto => {
+  const base = { id: c.id, engine: c.engine as LookupEngine, options: c.options as LookupConnectionDto["options"], createdAt: c.createdAt.toISOString() };
+  if (!seesServer) return base;
+  const { host, port, database, user } = JSON.parse(decryptSecret(c.secretEnc)) as Secret;
+  return { ...base, server: { host, port, database, user } };
+};
+/** Who sees where a lookup asks (host, port, database, user): its source admins, and the config checkers who approve it. */
+const seesLookupServers = (ctx: Ctx) => !!ctx.space?.roles.some((r) => r === "source_admin" || r === "config_checker") || isSuperadmin(ctx.user.roles);
+
+/**
+ * The connection `b` names as typed, its password left out only for a `from` connection of this source with the same
+ * engine, host, port, database and user (REC-F2a: a stored password never goes to other settings); 400 otherwise, 404
+ * for a `from` that isn't one of this source's.
+ */
+async function lookupTarget(tx: InTx, s: SourceRow, b: LookupConnectionBody): Promise<{ secret: Secret; from: string | null }> {
+  const secret: Secret = { host: b.host, port: b.port, database: b.database, user: b.user, password: b.password ?? "" };
+  if (secret.password) return { secret, from: null };
+  if (!b.from) throw new ApiError("bad_request", "Enter the password.");
+  const [c] = await tx.select().from(lookupConnections).where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), eq(lookupConnections.id, b.from)));
+  if (!c) throw notFound("lookup connection");
+  const stored = JSON.parse(decryptSecret(c.secretEnc)) as Secret;
+  const same = c.engine === b.engine && (["host", "port", "database", "user"] as const).every((k) => stored[k] === secret[k]);
+  if (!same) throw new ApiError("bad_request", "Type the password again to connect with the changed settings.");
+  return { secret: { ...secret, password: stored.password }, from: c.id };
+}
+
+/**
+ * POST …/sources/:sourceId/lookup-connections: a new connection for one lookup of the source, stored encrypted as the
+ * source's own is; the `source.lookup_connection_create` entry carries the engine and options only. A draft names it
+ * by id, so the published version keeps its connection until the draft is approved.
+ */
+export function createLookupConnection(ctx: Ctx, id: string, b: LookupConnectionBody): Promise<LookupConnectionDto> {
+  return inSpace(ctx, async (tx, spaceId) => {
+    const s = await ownSource(tx, spaceId, id);
+    const { secret, from } = await lookupTarget(tx, s, b);
+    const [row] = await tx.insert(lookupConnections).values({
+      id: Bun.randomUUIDv7(), spaceId, sourceId: s.id, engine: b.engine, options: b.options, secretEnc: encryptSecret(JSON.stringify(secret)),
+    }).returning() as [LookupConnRow];
+    const tlsOff = !b.options.tls && !isLocalHost(b.host) ? { tlsOff: { host: b.host } } : {};
+    await recordActivity(tx, ctx, { action: "source.lookup_connection_create", target: target(s), after: { id: row.id, engine: b.engine, options: b.options, from, ...tlsOff } });
+    return lookupConnectionDto(row, true);
+  });
+}
+
+/**
+ * POST …/sources/:sourceId/lookup-connections/test: connects with the typed values (the password left out: `from`'s,
+ * under lookupTarget's rule) and runs SELECT 1, as the source connection's test does: one sentence and the driver's
+ * code on a failure, logged without the login or the password; nothing stored. The same 20 a minute per user.
+ */
+export async function testLookupConnection(ctx: Ctx, id: string, b: LookupConnectionBody): Promise<ConnectionTestDto> {
+  await limited(connectionTests, ctx);
+  const { secret } = await inSpace(ctx, async (tx, spaceId) => lookupTarget(tx, await ownSource(tx, spaceId, id), b));
+  return probe(ctx, { engine: b.engine, secret, options: b.options, typed: true, defaulted: null });
+}
+
 /** Version `versionId` of source `s`; 404 when it is not one. */
 async function versionOf(tx: InTx, s: SourceRow, versionId: string): Promise<VersionRow> {
   const [v] = await tx.select().from(sourceVersions).where(and(ofSource(s), eq(sourceVersions.id, versionId)));
@@ -468,6 +534,25 @@ async function checkSpec(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<void
   if (spec.input.kind === "db_snapshot" && !(await isCron(spec.input.schedule))) {
     throw new ApiError("bad_request", "The snapshot schedule is not a cron expression (minute hour day month weekday, Asia/Jakarta).");
   }
+  await checkLookups(tx, s, spec);
+}
+
+/**
+ * A spec's lookups (spec 2026-12-01 §5), at a save and an unsaved preview: each names a lookup connection of this
+ * source, and its query is one plain SELECT reading `:keys` on that connection's engine (checked again before every run).
+ */
+async function checkLookups(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<void> {
+  const list = spec.lookups ?? [];
+  if (!list.length) return;
+  const conns = new Map((await tx.select({ id: lookupConnections.id, engine: lookupConnections.engine }).from(lookupConnections)
+    .where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), inArray(lookupConnections.id, list.map((l) => l.connection))))).map((c) => [c.id, c.engine]));
+  for (const [i, l] of list.entries()) {
+    const engine = conns.get(l.connection);
+    if (!engine) throw new ApiError("bad_request", `Check lookups.${i}.connection: Set the lookup's connection: this source has no such lookup connection.`);
+    try { checkLookupSelect(engine as DbEngine, l.query); } catch (e) {
+      throw e instanceof ConnectorError ? new ApiError("bad_request", `Check lookups.${i}.query: ${e.message}`) : e;
+    }
+  }
 }
 
 /** The input of a stored spec as the contract reads it (defaults filled in, so a seeded spec compares like a saved one). */
@@ -488,6 +573,13 @@ async function sameReading(tx: InTx, ctx: Ctx, s: SourceRow, v: VersionRow, next
     saved = p?.spec ? inputOf(p.spec) : null;
   }
   if (readsDifferently(next.input, saved)) throw new ApiError("bad_request", "Only a source admin changes how the source is read.");
+  // the lookups read other databases, as the input reads this one: a source admin's too (spec 2026-12-01 §5)
+  let lookups = v.spec ? (v.spec as SourceSpec).lookups ?? [] : null;
+  if (lookups === null) {
+    const [p] = await tx.select({ spec: sourceVersions.spec }).from(sourceVersions).where(and(ofSource(s), eq(sourceVersions.status, "published")));
+    lookups = (p?.spec as SourceSpec | null | undefined)?.lookups ?? [];
+  }
+  if (specHash(next.lookups ?? []) !== specHash(lookups)) throw new ApiError("bad_request", "Only a source admin changes the lookups.");
 }
 
 /**
@@ -777,7 +869,10 @@ export async function queryColumns(ctx: Ctx, id: string, b: QueryColumnsBody): P
  * a version in any state with a spec.
  */
 export async function previewVersion(ctx: Ctx, id: string, versionId: string, b: PreviewSourceBody): Promise<SourcePreviewDto> {
-  const { spec, cal, conn, sourceId } = await inSpace(ctx, async (tx, spaceId) => {
+  // the lookups ask another database: only on "Test on the sample", and as many a minute as connection tests
+  const runLookups = b.lookups === true;
+  if (runLookups) await limited(connectionTests, ctx);
+  const { spec, cal, conn, sourceId, lookups } = await inSpace(ctx, async (tx, spaceId) => {
     const s = await ownSource(tx, spaceId, id);
     const v = await versionOf(tx, s, versionId);
     if (b.spec) {
@@ -790,16 +885,18 @@ export async function previewVersion(ctx: Ctx, id: string, versionId: string, b:
     if (spec === null) throw new ApiError("bad_request", "This version has no fields and mapping yet. Save them, then preview.");
     const [cal] = await tx.select({ weekend: calendars.weekend, holidays: calendars.holidays }).from(calendars).where(eq(calendars.code, spec.calendar));
     if (!cal) throw new ApiError("bad_request", `There is no calendar ${spec.calendar}. Pick one of the calendars set up for this install.`);
-    return { spec, cal, conn: spec.input.kind === "file_inbox" ? null : await storedConnection(tx, s), sourceId: s.id };
+    return { spec, cal, conn: spec.input.kind === "file_inbox" ? null : await storedConnection(tx, s), sourceId: s.id, lookups: runLookups ? await lookupsOf(tx, s, spec) : null };
   });
+  // the spec's lookups run on the sample as a pull runs them ("Test on the sample"), over interactive connectors
+  return withLookups(lookups, async (runner) => {
   const input = spec.input;
   if (input.kind === "file_inbox") {
     if ("sampleId" in b) {
       const s = await sampleFile(ctx, b.sampleId);
-      return previewStream(spec, Bun.file(s.file).stream(), cal, s.name, config().EXCEL_MAX_MB);
+      return previewStream(spec, Bun.file(s.file).stream(), cal, s.name, config().EXCEL_MAX_MB, runner);
     }
     if (!("sample" in b)) throw new ApiError("bad_request", "Paste a sample of the file to preview it.");
-    return previewSample(spec, b.sample, cal, b.fileName);
+    return previewSample(spec, b.sample, cal, b.fileName, runner);
   }
   if ("sampleId" in b) throw new ApiError("bad_request", "A database source previews rows pulled through its connection: send no sample.");
   if ("sample" in b) throw new ApiError("bad_request", "A database source previews rows pulled through its connection: send no sample.");
@@ -820,7 +917,35 @@ export async function previewVersion(ctx: Ctx, id: string, versionId: string, b:
     if (lb && "problem" in lb) throw new ApiError("bad_request", `Check input.${lb.field}: ${lb.problem}`);
     return c.sample(from, columns, PREVIEW_PULL_ROWS);
   }));
-  return previewRows(spec, rows, cal, input.kind === "db_snapshot" ? day : undefined);
+  return previewRows(spec, rows, cal, input.kind === "db_snapshot" ? day : undefined, runner);
+  });
+}
+
+/** The lookups of `spec` over this source's stored lookup connections (interactive timeouts); null without lookups. */
+async function lookupsOf(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<LookupRunner | null> {
+  if (!spec.lookups?.length) return null;
+  const rows = await tx.select({ id: lookupConnections.id, engine: lookupConnections.engine, options: lookupConnections.options, secretEnc: lookupConnections.secretEnc }).from(lookupConnections)
+    .where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), inArray(lookupConnections.id, spec.lookups.map((l) => l.connection))));
+  return lookupRunner(spec, new Map(rows.map((c): [string, LookupConnection] => [c.id, { engine: c.engine as LookupEngine, connect: () => interactiveConnector(c) }])));
+}
+
+/**
+ * `fn` with `runner` (closed after), within the interactive deadline when there are lookups; a lookup that fails is 400
+ * with its sentence (the preview stops, as the pull would).
+ */
+async function withLookups<T>(runner: LookupRunner | null, fn: (r: LookupRunner | null) => Promise<T>): Promise<T> {
+  if (!runner) return fn(null);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([fn(runner), new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new ConnectorError("timeout", null, `The lookups did not answer within ${INTERACTIVE_SECONDS} s.`)), INTERACTIVE_SECONDS * 1000);
+    })]);
+  } catch (e) {
+    throw e instanceof ConnectorError ? new ApiError("bad_request", e.message) : e;
+  } finally {
+    clearTimeout(timer);
+    void runner.close();
+  }
 }
 
 /**
@@ -879,6 +1004,7 @@ export function approveVersion(ctx: Ctx, id: string, versionId: string): Promise
       .where(and(ofSource(s), eq(sourceVersions.status, "published"))).returning({ version: sourceVersions.version, spec: sourceVersions.spec });
     const [row] = await tx.update(sourceVersions).set({ status: "published", checkerId: ctx.user.id, publishedAt: NOW, reviewComment: null, updatedAt: NOW })
       .where(eq(sourceVersions.id, v.id)).returning() as [VersionRow];
+    await dropUnusedLookupConnections(tx, s);
     if (s.status !== "active") await tx.update(sources).set({ status: "active", updatedAt: NOW }).where(eq(sources.id, s.id));
     await scheduleSource({ spaceId, sourceId: s.id }, row.spec as SourceSpec);
     // records keep the amount they were stored with (each names its source version); a new unit reads later rows only
@@ -887,6 +1013,21 @@ export function approveVersion(ctx: Ctx, id: string, versionId: string): Promise
     await recordActivity(tx, ctx, { action: "source.version_approve", target: target(s), after: { version: v.version, specHash: v.specHash, retired: retired?.version ?? null, ...unitChanged } });
     return versionDto(row);
   });
+}
+
+/**
+ * The lookup connections of `s` no version names any more (made in a wizard, then replaced or dropped before the version
+ * was sent), deleted when a version is approved: no draft is open then (a source has one open version at most), so
+ * none is being set up. Those a retired version names stay with it, so its page still says where it asked; they go
+ * with the source. Older than an hour only, in case a connection was saved a moment before.
+ */
+async function dropUnusedLookupConnections(tx: InTx, s: SourceRow): Promise<void> {
+  const vs = await tx.select({ spec: sourceVersions.spec }).from(sourceVersions).where(ofSource(s));
+  const named = new Set(vs.flatMap((v) => ((v.spec as SourceSpec | null)?.lookups ?? []).map((l) => l.connection)));
+  const all = await tx.select({ id: lookupConnections.id }).from(lookupConnections)
+    .where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), sql`${lookupConnections.createdAt} < now() - interval '1 hour'`));
+  const unused = all.map((c) => c.id).filter((id) => !named.has(id));
+  if (unused.length) await tx.delete(lookupConnections).where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), inArray(lookupConnections.id, unused)));
 }
 
 /** Sends a version in review back to draft with the checker's comment; `checkerId` = who sent it back (approve overwrites it). */

@@ -40,3 +40,9 @@ describe("leftOut (rows the source's conditions don't load)", () => {
     expect(leftOut(f(0, 0, 0))).toBe(0);
   });
 });
+
+describe("leftOut with lookups (spec 2026-12-01)", () => {
+  it("doesn't count the rows a required lookup skipped: they have their own column", () => {
+    expect(leftOut({ rowsTotal: 10, rowsOk: 6, rowsQuarantined: 1, lookupSkipped: 2 } as Parameters<typeof leftOut>[0])).toBe(1);
+  });
+});

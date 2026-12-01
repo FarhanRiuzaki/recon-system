@@ -271,7 +271,7 @@ export function mappingProblems(s: SourceSpec): { id: string; reason: string }[]
   const b = s.mapping.business_date;
   if ("field" in b && !b.field) out.push({ id: ctl("mapping.business_date"), reason: "Pick where the business date comes from." });
   // a recon field still reading a column that is gone (the sample or the table was read again without it)
-  const names = new Set([...s.fields.map((f) => f.name), ...Object.keys(s.derive)]);
+  const names = new Set([...s.fields.map((f) => f.name), ...Object.keys(s.derive), ...(s.lookups ?? []).flatMap((l) => l.columns.map((c) => `lookup.${l.name}.${c}`))]);
   for (const [k, r] of Object.entries(s.mapping)) {
     if (k === "attrs" || !r || typeof r !== "object" || !("field" in r || "cel" in r)) continue;
     const ref = r as ValueRef;

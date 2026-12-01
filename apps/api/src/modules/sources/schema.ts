@@ -45,6 +45,27 @@ export const sourceConnections = pgTable("source_connections", {
 ]);
 
 /**
+ * A lookup's own connection (spec 2026-12-01 §5, owner 1 Dec: one per lookup, never shared): `secret_enc` =
+ * encryptSecret(JSON { host, port, database, user, password }), never answered but the password-free server. A source
+ * version's lookup names it by id, so a draft that changes it gets a new one and the published version keeps its own
+ * until the draft is approved. Space-owned under row level security (drizzle custom SQL: recon_enable_space_rls).
+ */
+export const lookupConnections = pgTable("lookup_connections", {
+  id: uuid("id").primaryKey(),
+  spaceId: uuid("space_id").notNull(),
+  sourceId: uuid("source_id").notNull(),
+  engine: text("engine").notNull(),
+  secretEnc: text("secret_enc").notNull(),
+  options: jsonb("options").notNull(),
+  ...stamps,
+}, (t) => [
+  unique("lookup_connections_space_id_id_key").on(t.spaceId, t.id),
+  index("lookup_connections_source").on(t.spaceId, t.sourceId),
+  foreignKey({ name: "lookup_connections_source_fkey", columns: [t.spaceId, t.sourceId], foreignColumns: [sources.spaceId, sources.id] }).onDelete("cascade"),
+  check("lookup_connections_engine_check", sql`${t.engine} in ('postgres', 'mssql')`),
+]);
+
+/**
  * Versions of a source's spec: at most one open (draft or in review) and one published per source (partial unique
  * indexes); publishing retires the one before.
  */

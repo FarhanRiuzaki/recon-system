@@ -19,8 +19,8 @@
 import type { DbEngine } from "@starterkit/shared/sources";
 import type { Readable } from "node:stream";
 import {
-  CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogFilter, type CatalogTable, catalogSql, type Column, type Cursor, databasesSql, describeSql, type From, type Lookback, lookbackOf, minusIds, minusSeconds, nullProbeSql, pingSql,
-  rowsSql, serverSql, tableCountSql, tablesSql,
+  CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogFilter, type CatalogTable, catalogSql, type Column, type Cursor, databasesSql, describeSql, type From, type Lookback, lookbackOf,
+  type LookupKeyCol, lookupDescribeSql, lookupSql, minusIds, minusSeconds, nullProbeSql, pingSql, rowsSql, serverSql, tableCountSql, tablesSql,
 } from "./dialect";
 import { type DbTarget, noteRecovered, noteRefusal, retryDefaults } from "../../../kernel/db-retry";
 import { classify, ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, specError } from "./errors";
@@ -29,7 +29,7 @@ import { mysqlDriver } from "./mysql";
 import { oracleDriver } from "./oracle";
 import { postgresDriver } from "./postgres";
 
-export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf } from "./dialect";
+export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf, type LookupKeyCol } from "./dialect";
 export { ConnectorError, type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES } from "./errors";
 
 /** The stored credential (sources.source_connections.secret_enc, decrypted). */
@@ -73,6 +73,13 @@ export type Connector = {
   pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number; julianDate?: number }): AsyncGenerator<Row[]>;
   /** The first `limit` rows of `from`, no watermark predicate (preview). */
   sample(from: From, columns: string[], limit: number): Promise<Row[]>;
+  /** A lookup's answer columns (spec 2026-12-01): its SELECT described with one empty key row; a spec error when it has none or one twice. */
+  lookupColumns(query: string, keys: LookupKeyCol[]): Promise<Column[]>;
+  /**
+   * A lookup for `rows` (a value per key each), its answer `cols` as text: its checked SELECT alone (PostgreSQL in its
+   * READ ONLY transaction; SQL Server gets nothing but the SELECT).
+   */
+  lookupRows(query: string, keys: LookupKeyCol[], rows: string[][], cols: Column[]): Promise<Row[]>;
   /** The server's version, the login and the database (Oracle: its name) the session is in. */
   server(): Promise<{ version: string; user: string; database: string | null }>;
   /** The databases this login can open (Oracle: the schemas it can read in), CATALOG_DATABASES_MAX at most. */
@@ -279,8 +286,23 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     }
   }
 
+  async function lookupColumns(query: string, keys: LookupKeyCol[]): Promise<Column[]> {
+    const b = lookupDescribeSql(d, query, keys);
+    const cols = await wrap(drv.describe(b.sql, b.params));
+    if (!cols.length) throw specError("The query returns no columns. Select the keys and the columns to bring.");
+    const twice = cols.find((c, i) => cols.findIndex((x) => x.name.toLowerCase() === c.name.toLowerCase()) !== i);
+    if (twice) throw specError(`The query returns column "${twice.name}" twice. Give each column its own name.`);
+    return cols;
+  }
+
   return {
     test: async () => { await wrap(drv.rows(pingSql(d), [])); },
+    lookupColumns,
+    async lookupRows(query, keys, rows, cols) {
+      const b = lookupSql(d, query, keys, rows, cols); // PostgreSQL and SQL Server only (a spec error for another)
+      const names = cols.map((c) => ({ ...c, name: c.name.toLowerCase() }));
+      return (await wrap(drv.rows(b.sql, b.params))).map((r) => text(r, names));
+    },
     introspect,
     pullWatermark,
     pullSnapshot,

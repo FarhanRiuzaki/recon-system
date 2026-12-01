@@ -6,7 +6,7 @@ import type { ValueRef } from "@starterkit/shared/contracts/sources";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
 import type { SourcePreviewDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 import { KIND_LABEL, scheduleText, type WatermarkKind } from "../source-text";
-import { deletedText, inputRows, keepText, UNIT_LABEL } from "../spec-draft";
+import { deletedText, inputRows, keepText, lookupRows, type LookupServers, UNIT_LABEL } from "../spec-draft";
 import type { Draft } from "./model";
 import { statusTone } from "@/lib/shared/categories";
 
@@ -47,6 +47,10 @@ export function readiness(s: SourceSpec, preview: SourcePreviewDto | null, publi
       : preview && preview.lines > 0 && preview.deleted === preview.lines
         ? { check: "Deleted rows", ready: false, details: `Every sample row has a value in ${s.deleted_when.field}, so every row would read as deleted. Pick a column that stays empty until a row is deleted.` }
         : { check: "Deleted rows", ready: true, details: `A row read with a value in ${s.deleted_when.field} stops counting; read again without one, it counts again.${preview ? ` ${preview.deleted} of ${preview.lines} sample rows read as deleted.` : ""}` }]),
+    // lookups (spec 2026-12-01): said only when the version has some, with what the sample run gave
+    ...(!s.lookups?.length ? [] : [preview?.lookups
+      ? { check: "Lookups", ready: true, details: `${preview.lookups.each.map((e) => `${e.name} found ${e.matched} of ${e.sent} keys`).join("; ")}; ${preview.lookups.skipped} sample row${preview.lookups.skipped === 1 ? "" : "s"} skipped.` }
+      : { check: "Lookups", ready: false, details: "Not tested on the sample yet." }]),
     !preview
       ? { check: "Preview", ready: false, details: "Not previewed with this version's columns." }
       : preview.quarantined === 0
@@ -64,8 +68,9 @@ const STEP_OF_INPUT: Record<string, number> = { watermark: 1, id_columns: 1 };
  * rows to load and computed columns. Change opens the step that sets the answer; the connection step is a source
  * admin's only, so for anyone else its rows have no Change.
  */
-export function summaryRows(d: Draft, canConnect: boolean, wmKind: WatermarkKind | null): { label: string; value: string; step?: number }[] {
+export function summaryRows(d: Draft, canConnect: boolean, wmKind: WatermarkKind | null, servers: LookupServers = new Map()): { label: string; value: string; step?: number }[] {
   const s = d.spec;
+  const lookups = canConnect ? { step: 2 } : {};
   const stored = Object.keys(s.mapping.attrs);
   const conn = canConnect ? { step: 0 } : {};
   return [
@@ -85,15 +90,21 @@ export function summaryRows(d: Draft, canConnect: boolean, wmKind: WatermarkKind
       const b = computeSteps(expr);
       return { label: `Computed: ${name}`, value: b ? `${b.source}${b.steps.length ? ` → ${b.steps.map(stepText).join(" → ")}` : ""}` : `Expression ${expr}`, step: 1 };
     }),
+    // the lookups a source admin set (never a secret: the connection is its server), or that there are none
+    ...(s.lookups?.length
+      ? s.lookups.flatMap((l) => lookupRows(l, servers).map((r) => ({ label: `Lookup ${l.name}: ${r.label.toLowerCase()}`, value: r.value, ...lookups })))
+      : [{ label: "Lookups", value: "No lookups", ...lookups }]),
   ];
 }
 
-export function ReviewStep({ d, version, spaceName, preview, onEdit, canConnect, wmKind, publishedTable = null }: {
+export function ReviewStep({ d, version, spaceName, preview, onEdit, canConnect, wmKind, publishedTable = null, servers }: {
   d: Draft; version: number; spaceName: string; preview: SourcePreviewDto | null; onEdit: (step: number) => void; canConnect: boolean;
   /** The watermark's kind (its look back's default). */
   wmKind: WatermarkKind | null;
   /** The published version's table, to say a change of it. */
   publishedTable?: string | null;
+  /** The lookup connections' servers, by id (the summary names where each lookup asks). */
+  servers?: LookupServers;
 }) {
   const s = d.spec;
   return (
@@ -116,7 +127,7 @@ export function ReviewStep({ d, version, spaceName, preview, onEdit, canConnect,
       </Panel>
       <Panel title="Summary" description={`${d.name}${d.code.trim().toLowerCase() === d.name.trim().toLowerCase() ? "" : ` · ${d.code}`} · version ${version}`}
         footnote={`Any config checker in ${spaceName} who didn't work on this version approves it. Nothing is ingested until version ${version} is approved.`}>
-        <ReviewList onChange={onEdit} rows={summaryRows(d, canConnect, wmKind)} />
+        <ReviewList onChange={onEdit} rows={summaryRows(d, canConnect, wmKind, servers)} />
       </Panel>
     </div>
   );

@@ -24,7 +24,7 @@ describe("source text (display only: the API judged the health)", () => {
   it("files (Figma 95:8429): a resend names the file it repeats by its sha256; a version 2 says what it added", () => {
     const f = (o: Partial<SourceFileDto>): SourceFileDto => ({
       id: "f1", name: "act20261102.txt", sha256: "9f2c000000000000000000000000000000000000000000000000000000a71e", size: 1, status: "ingested", reason: null, version: 1,
-      versionOf: null, businessDate: "2026-11-02", rowsTotal: 12, rowsOk: 10, rowsNew: 10, rowsQuarantined: 2, rowsDeleted: 0, receivedAt: "2026-11-02T23:11:00.000Z", ...o,
+      versionOf: null, businessDate: "2026-11-02", rowsTotal: 12, rowsOk: 10, rowsNew: 10, rowsQuarantined: 2, rowsDeleted: 0, lookupSkipped: 0, receivedAt: "2026-11-02T23:11:00.000Z", ...o,
     });
     expect(shortSha(f({}).sha256)).toBe("9f2c…a71e");
     expect(fileResult(f({ status: "rejected", versionOf: "f1" }), f({}))).toBe("Same content as the file from 3 Nov, 06:11 WIB; nothing changed.");

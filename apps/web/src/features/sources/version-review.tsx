@@ -29,7 +29,7 @@ import { APPROVALS_KEY, SOURCES_KEY } from "@/lib/shared/queries";
 import { versionChip } from "@/lib/shared/source-status";
 import { VERSION_SHAPE } from "./shapes";
 import { at } from "./source-text";
-import { changes, reviewReason, sampleHead, specDiff } from "./spec-draft";
+import { changes, lookupServers, reviewReason, sampleHead, specDiff } from "./spec-draft";
 import { PreviewResult } from "./steps/fields";
 import type { Preview } from "./steps/model";
 import { EDIT_REASON, newVersionHref, sourceApi, sourceHref, sourcesHref, useSource, useSpaceRoles, useVersion } from "./use-sources";
@@ -84,7 +84,7 @@ export function VersionReview({ spaceId, id, versionId }: { spaceId: string; id:
   const published = s.published;
   // a published or retired version shows its own settings: comparing a retired one with the newer published one reads backwards
   const isPublished = published?.id === v.id || v.status === "retired";
-  const rows = v.spec ? specDiff(isPublished ? null : (published?.spec ?? null), v.spec, s.engine) : [];
+  const rows = v.spec ? specDiff(isPublished ? null : (published?.spec ?? null), v.spec, s.engine, lookupServers(s.lookupConnections)) : [];
   const sentBack = v.status === "draft" && !!v.reviewComment;
   const st = versionChip(v);
   const maker = mayDo(roles, "editSource");

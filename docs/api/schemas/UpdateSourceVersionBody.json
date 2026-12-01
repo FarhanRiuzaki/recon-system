@@ -545,6 +545,126 @@
             ]
           }
         },
+        "lookups": {
+          "maxItems": 3,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z][a-z0-9_]{0,31}$"
+              },
+              "connection": {
+                "type": "string",
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              },
+              "keys": {
+                "minItems": 1,
+                "maxItems": 5,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "as": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,62}$"
+                    },
+                    "from": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 2000
+                    },
+                    "type": {
+                      "type": "string",
+                      "enum": [
+                        "text",
+                        "integer",
+                        "decimal",
+                        "date"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "as",
+                    "from"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "query": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000
+              },
+              "columns": {
+                "maxItems": 30,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,62}$"
+                }
+              },
+              "required": {
+                "type": "boolean"
+              },
+              "form": {
+                "type": "object",
+                "properties": {
+                  "table": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z_][A-Za-z0-9_$#]{0,127}(\\.[A-Za-z_][A-Za-z0-9_$#]{0,127})?$"
+                  },
+                  "match": {
+                    "minItems": 1,
+                    "maxItems": 5,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+                    }
+                  },
+                  "columns": {
+                    "maxItems": 30,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,127}$"
+                    }
+                  },
+                  "where": {
+                    "type": "string",
+                    "maxLength": 2000
+                  },
+                  "pick": {
+                    "type": "string",
+                    "enum": [
+                      "one",
+                      "max"
+                    ]
+                  }
+                },
+                "required": [
+                  "table",
+                  "match",
+                  "columns",
+                  "pick"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "name",
+              "connection",
+              "keys",
+              "query",
+              "columns",
+              "required"
+            ],
+            "additionalProperties": false
+          }
+        },
         "currency": {
           "type": "string"
         },

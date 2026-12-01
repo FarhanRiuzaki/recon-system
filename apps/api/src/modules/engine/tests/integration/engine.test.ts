@@ -16,7 +16,7 @@ import { sourceDb } from "../../../../../test/helpers/source-db";
 import { db } from "../../../../kernel/db";
 import { QUEUES } from "../../../../kernel/jobs";
 import { ensureMonthPartitions } from "../../../../kernel/partitions";
-import { ingestHandlers, records } from "../../../ingest";
+import { ingestHandlers, rawRows, records } from "../../../ingest";
 import { reconConfigVersions } from "../../../recon";
 import { calendars, sourceShares } from "../../../sources";
 import { matchGroups, matchMembers, reconDays, reconItems, reconRuns } from "../../schema";
@@ -412,6 +412,23 @@ describe("cases on records written directly", () => {
     // the deleted rows' items closed with the deletion's reason; side B's item, reopened, is unmatch now
     expect((await itemsOf(r.configId)).map((i) => [i.side, i.ref, i.status, i.reason])).toEqual([
       ["a", "P", "closed", "Source row deleted"], ["b", "P", "break", "No counterpart"], ["a", "U", "closed", "Source row deleted"],
+    ]);
+  });
+
+  it("a row that no longer passes its source's conditions (owner, 2 Dec): its match is reversed and its item closes with that reason", async () => {
+    const [sa, sb] = [await source(A, plainSource()), await source(A, plainSource())];
+    const [pa] = await put(sa, [{ ref: "P", amount: 100n }]);
+    await put(sb, [{ ref: "P", amount: 100n }]);
+    await db.update(records).set({ naturalKey: sql`${records.extRef}` }).where(eq(records.sourceId, sa.sourceId));
+    const r = await recon(A, spec(sa.sourceId, sb.sourceId, exact()));
+    expect((await runRecon(probe, { ...r, mode: "manual", from: D })).counters.passes).toMatchObject({ 1: { matched: 1 } });
+    // ingest voided it: a tombstone raw row saying why (raw_rows.void_reason), named by the record's superseded_by
+    const tomb = Bun.randomUUIDv7();
+    await db.insert(rawRows).values({ id: tomb, spaceId: A, sourceId: sa.sourceId, origin: "pull", originId: Bun.randomUUIDv7(), lineNo: 1, payload: {}, rowHash: tomb, businessDate: D, voidReason: "conditions" });
+    await db.update(records).set({ supersededBy: tomb }).where(eq(records.id, pa!));
+    await runRecon(probe, { ...r, mode: "manual", from: D });
+    expect((await itemsOf(r.configId)).map((i) => [i.side, i.ref, i.status, i.reason])).toEqual([
+      ["a", "P", "closed", "Source row no longer passes the source's conditions"], ["b", "P", "break", "No counterpart"],
     ]);
   });
 

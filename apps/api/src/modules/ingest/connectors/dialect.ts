@@ -10,10 +10,11 @@
 // - Keyset (updated_at, ids…) > ($wm, $ids…): a row comparison on PostgreSQL, spelled out elsewhere (no row values in
 //   SQL Server and Oracle); ordered by the source's own columns through the alias `t`, never by the text aliases (S7);
 //   a text id ordered and compared through one binary expression on both sides outside PostgreSQL (idExpr).
-// - A custom SELECT (IT's) is one SELECT or WITH without a word that writes or runs code (FORBIDDEN), wrapped as a
+// - A custom SELECT (IT's) is one SELECT or WITH read token by token (select-check.ts): nothing that writes or runs code, wrapped as a
 //   subquery; `:business_date` becomes a date parameter, `:julian_mis_date` (import feeds) an integer one.
 import { DATE_LOOKBACK_MIN_SECONDS, DB_TABLE_NAME, type DbEngine, LOOKBACK_IDS_DEFAULT } from "@starterkit/shared/sources";
 import { specError } from "./errors";
+import { bindParams, checkSelect, paramCount, tokenize } from "./select-check";
 
 export type Dialect = DbEngine;
 /** What decides a column's text form and how its watermark text is read back. */
@@ -65,27 +66,9 @@ export function familyOf(d: Dialect, type: string): Family {
   return FAMILIES[d].find(([, re]) => re.test(t))?.[0] ?? "text";
 }
 
-/**
- * Words that change data or schema, run code or reach another server: none may stand in a query's code (outside string
- * literals), whatever the login may do. The owner's rule for the DWH ("SELECT only, enforced in code"), the list of
- * import-host's src/dwh.py; it holds for every source query. A word inside a quoted identifier ([CREATE]) counts too.
- */
-const FORBIDDEN = /\b(INSERT|UPDATE|DELETE|MERGE|TRUNCATE|DROP|ALTER|CREATE|EXEC|EXECUTE|GRANT|REVOKE|DENY|INTO|BACKUP|RESTORE|DBCC|SHUTDOWN|KILL|OPENROWSET|OPENQUERY|OPENDATASOURCE)\b/i;
-
-/**
- * IT's SELECT trimmed, or a spec error: one statement (no `;`), no comments, starting with SELECT or WITH, and none of
- * the FORBIDDEN words in its code (string literals blanked first, `''` escapes included).
- */
-export function checkSelect(d: Dialect, query: string): string {
-  const q = query.trim();
-  if (q.includes(";")) throw specError("The query must be one SELECT, without ';'.");
-  if (/--|\/\*/.test(q) || (d === "mysql" && q.includes("#"))) throw specError("The query must have no comments (-- or /* */ or #).");
-  if (!/^(select|with)\b/i.test(q)) throw specError("The query must start with SELECT or WITH.");
-  if (d === "mssql" && /^with\b/i.test(q)) throw specError("SQL Server can't run a WITH query as a subquery: write it as one SELECT.");
-  const word = FORBIDDEN.exec(q.replace(/'(?:[^']|'')*'/g, "''"));
-  if (word) throw specError(`The query must be a plain SELECT: ${word[1]!.toUpperCase()} isn't allowed.`);
-  return q;
-}
+// IT's SELECT is checked token by token (select-check.ts): one SELECT or WITH, nothing that writes, runs code or acts
+// on the server, whatever the login may do (the owner's DWH rule, AGENTS.md §3); a lookup's the same way.
+export { checkSelect } from "./select-check";
 
 /** A text watermark `seconds` earlier, its fraction digits and form kept ("…T00:00:30.123456Z" − 60 → "…T23:59:30.123456Z"). */
 export function minusSeconds(wm: string, seconds: number): string {
@@ -181,12 +164,11 @@ function fromSql(d: Dialect, from: From, p: (v: string | null) => string): strin
   }
   const q = checkSelect(d, from.query);
   const { businessDate, julianDate } = from;
-  const bind = (code: string) => code.replace(/(?<!:):(business_date|julian_mis_date)\b/g, (m, name: string) => {
-    if (name === "business_date") return businessDate === undefined ? m : dateParam(d, p(businessDate));
-    return julianDate === undefined ? m : intParam(d, p(String(julianDate)));
-  });
-  // a parameter's name inside a string literal is text, not a parameter: only the code between literals is bound
-  return `(${q.split(/('(?:[^']|'')*')/).map((part, i) => (i % 2 ? part : bind(part))).join("")})`;
+  // bound on the query's tokens: a parameter's name inside a literal or a quoted name is text, not a parameter
+  return `(${bindParams(d, q, {
+    ...(businessDate === undefined ? {} : { business_date: () => dateParam(d, p(businessDate)) }),
+    ...(julianDate === undefined ? {} : { julian_mis_date: () => intParam(d, p(String(julianDate))) }),
+  })})`;
 }
 
 /**
@@ -448,4 +430,63 @@ export function rowsSql(d: Dialect, o: { from: From; columns: Column[]; keyset?:
       : d === "oracle" ? ` FETCH FIRST ${o.limit} ROWS ONLY` : ` LIMIT ${o.limit}`;
   }
   return { sql, params };
+}
+
+// ------------------------------------------------------------------------------------------------ source lookups
+// A lookup (spec 2026-12-01) is a SELECT written by a person against another database, run per batch of rows with the
+// batch's keys in place of `:keys`: a derived table of VALUES rows, every value a bound parameter cast to the key's type
+// (never text spliced into the SQL). The answer is read through a wrapper that turns each column into text as a pull
+// does (asText), so a lookup value is spelled as the source's own values are.
+
+/** The column of `:keys` numbering its rows: the answer carries it back, so each answer row finds its row (spec §3). */
+export const KEY_NO = "_k";
+
+/**
+ * A lookup's SELECT trimmed, or a spec error naming why (spec §5): checkSelect's rules (WITH not on SQL Server: the
+ * answer is read through a subquery) and `:keys` once. Checked when a version is saved and again before every batch.
+ */
+export function checkLookupSelect(d: Dialect, query: string): string {
+  const q = checkSelect(d, query);
+  const keys = paramCount(d, q, "keys");
+  if (keys !== 1) throw specError(keys ? "Name :keys once in the query." : "The query reads the keys from :keys, such as FROM :keys k JOIN ….");
+  if (!tokenize(d, q).some((t) => (t.kind === "word" || t.kind === "qident") && t.text.replace(/^["[]|["\]]$/g, "").toLowerCase() === KEY_NO)) {
+    throw specError(`The query must answer k.${KEY_NO}, the number of each key row, so each answer row finds its row: SELECT k.${KEY_NO}, ….`);
+  }
+  return q;
+}
+
+/** A key of a lookup: its column name in `:keys` and how its values are sent. */
+export type LookupKeyCol = { as: string; type: "text" | "integer" | "decimal" | "date" };
+
+/** Placeholder `ph` as a key of `type` (text as varchar on SQL Server, so a varchar index still seeks; nvarchar when a value needs it). */
+function keyCast(d: Dialect, type: LookupKeyCol["type"], ph: string, unicode: boolean): string {
+  if (d === "postgres") return `CAST(${ph} AS ${{ text: "text", integer: "bigint", decimal: "numeric", date: "date" }[type]})`;
+  return `CAST(${ph} AS ${{ text: unicode ? "nvarchar(4000)" : "varchar(8000)", integer: "bigint", decimal: "decimal(38,10)", date: "date" }[type]})`;
+}
+
+/** `query` (checked) with `:keys` as the derived table of `rows` (each a value per key, in the keys' order). */
+function boundLookup(d: Dialect, query: string, keys: LookupKeyCol[], rows: (string | null)[][], p: (v: string | null) => string): string {
+  if (d !== "postgres" && d !== "mssql") throw specError("A lookup reads PostgreSQL or SQL Server.");
+  const q = checkLookupSelect(d, query);
+  if (!rows.length) throw new Error("a lookup needs at least one key");
+  const unicode = keys.map((_, j) => rows.some((r) => /[^\x00-\x7f]/.test(r[j] ?? "")));
+  // each row numbered (an integer this code writes, never a value from a row): the answer is joined back on it, never on
+  // the key values, which SQL Server may compare without case or trailing spaces
+  const table = () => `(SELECT * FROM (VALUES ${rows.map((r, n) => `(${[String(n + 1), ...keys.map((k, j) => keyCast(d, k.type, p(r[j] ?? null), unicode[j]!))].join(", ")})`).join(", ")}) `
+    + `AS v(${[KEY_NO, ...keys.map((k) => k.as)].map((n) => quoteIdent(d, n)).join(", ")}))`;
+  return bindParams(d, q, { keys: table });
+}
+
+/** The lookup with one empty key row and no answer row: its result columns come from the driver's metadata. */
+export function lookupDescribeSql(d: Dialect, query: string, keys: LookupKeyCol[]): Built {
+  const { params, p } = binder(d);
+  return { sql: `SELECT * FROM (${boundLookup(d, query, keys, [keys.map(() => null)], p)}) t WHERE 1 = 0`, params };
+}
+
+/** The lookup for `rows`, its answer columns `cols` (as describe read them) each as text under its name in lower case. */
+export function lookupSql(d: Dialect, query: string, keys: LookupKeyCol[], rows: string[][], cols: Column[]): Built {
+  const { params, p } = binder(d);
+  const inner = boundLookup(d, query, keys, rows, p);
+  const out = cols.map((c) => `${asText(d, c, `q.${quoteIdent(d, c.name)}`)} AS ${quoteIdent(d, c.name.toLowerCase())}`).join(", ");
+  return { sql: `SELECT ${out} FROM (${inner}) q`, params };
 }

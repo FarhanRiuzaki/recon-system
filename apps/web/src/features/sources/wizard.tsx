@@ -13,7 +13,7 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { DeniedIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BRAND } from "@starterkit/shared/brand";
-import type { ConnectionTestDto, DetectDto, SourceCatalogDto, SourceColumnsDto, SourceDto, SourcePreviewDto, SourceSpec, SourceVersionDto } from "@starterkit/shared/contracts/sources";
+import type { ConnectionTestDto, DetectDto, LookupConnectionDto, SourceCatalogDto, SourceColumnsDto, SourceDto, SourcePreviewDto, SourceSpec, SourceVersionDto } from "@starterkit/shared/contracts/sources";
 import { DetailNotFound } from "@/components/detail-not-found";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { LoadingShape } from "@/components/route-skeleton";
@@ -23,7 +23,7 @@ import { ApiError, api, errorText, isNotFound } from "@/lib/client/api";
 import { useLeaveGuard } from "@/lib/client/use-leave-guard";
 import { APPROVALS_KEY, SOURCES_KEY } from "@/lib/shared/queries";
 import { WIZARD_SHAPE } from "./shapes";
-import { ARRIVED_DATE, attrNameOf, fieldError, fieldMessage, fieldsOfColumns, looksLikeHeader, mergeFields, sampleColumns, sampleHead, storedNameProblem } from "./spec-draft";
+import { ARRIVED_DATE, attrNameOf, fieldError, fieldMessage, fieldsOfColumns, looksLikeHeader, lookupServers, mergeFields, sampleColumns, sampleHead, storedNameProblem } from "./spec-draft";
 import { type CatalogTable, credKey, goneBlocked, goneFields, IDLE, type ListState, type Suggestion, suggest, type TablesPage, tableValue } from "./steps/catalog";
 import { suggestCore, withUnit } from "./steps/core-suggest";
 import { ConnectionStep } from "./steps/connection";
@@ -39,11 +39,14 @@ import {
   EDIT_REASON, NEW_SOURCE_REASON, sourceApi, sourceHref, sourcesHref, useSource, useSpaceRoles, useStartVersion, newVersionHref, versionHref,
 } from "./use-sources";
 
-const STEPS = ["Connection", "Fields and mapping", "Review and submit"] as const;
-const NEXT = ["Next: fields and mapping", "Next: review", "Submit for approval"] as const;
+const STEPS = ["Connection", "Fields and mapping", "Lookups", "Review and submit"] as const;
+const NEXT = ["Next: fields and mapping", "Next: lookups", "Next: review", "Submit for approval"] as const;
+/** The steps by name (the Lookups step, spec 2026-12-01 §6, sits between Fields and mapping and Review). */
+const FIELDS = 1, LOOKUPS = 2, REVIEW = 3;
 const DESCRIPTION = (space: string) => [
   `Recons in ${space} read from this source.`,
   "Check what was detected, fix types and formats, and say which columns the recon uses. The preview updates as you change things.",
+  "Optional: ask another database per row, to load only the rows it confirms or to complete them with its values.",
   "Check the summary, then send the version for approval. A config checker other than you approves it before anything is ingested.",
 ] as const;
 
@@ -54,6 +57,9 @@ const ReviewStep = dynamic(loadReview, { ssr: false, loading: () => <Panel><div 
 // Fields and mapping (step 2) the same way, with the parts it loads itself
 const loadFields = () => import("./steps/fields");
 const FieldsStep = dynamic(() => loadFields().then((m) => m.FieldsStep), { ssr: false, loading: () => <Panel><div className="h-40" /></Panel> });
+// Lookups (step 3, optional) the same way: most sources have none, so its code never loads before the step opens (preloaded)
+const loadLookups = () => import("./steps/lookups");
+const LookupsStep = dynamic(() => loadLookups().then((m) => m.LookupsStep), { ssr: false, loading: () => <Panel><div className="h-40" /></Panel> });
 /** A catalog list's failure as its state: the API's sentence, and when Retry may run again after a 429. */
 const failed = (e: unknown) => ({ status: "error" as const, message: errorText(e), retryAt: e instanceof ApiError && e.retryAfter ? Date.now() + e.retryAfter * 1000 : null });
 /** Next after a pass whose values changed since (copy-guide, REC-F2b); before any pass it is off without a sentence. */
@@ -62,7 +68,7 @@ const CHANGED = { db: "The connection changed since you connected. Connect again
 const SEARCH_DEBOUNCE_MS = 250;
 
 
-const step0 = (n: number | null, admin: boolean) => Math.min(2, Math.max(admin ? 0 : 1, (n ?? (admin ? 1 : 2)) - 1));
+const step0 = (n: number | null, admin: boolean) => Math.min(REVIEW, Math.max(admin ? 0 : 1, (n ?? (admin ? 1 : 2)) - 1));
 
 /** /spaces/[spaceId]/sources/new: a source admin's three steps; the source and its draft are made at the first test. */
 export function NewSourceWizard({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
@@ -164,7 +170,9 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
 }) {
   const router = useRouter();
   const qc = useQueryClient();
-  useEffect(() => { void loadReview(); void loadFields().then((m) => m.preloadFieldParts()); }, []);
+  useEffect(() => { void loadReview(); void loadLookups(); void loadFields().then((m) => m.preloadFieldParts()); }, []);
+  /** The source's lookup connections the wizard knows: its versions' (the API names them) and those saved in this visit. */
+  const [lookupConns, setLookupConns] = useState<LookupConnectionDto[]>(source?.s.lookupConnections ?? []);
   const [d, setDraft] = useState(initial);
   const [edited, setEdited] = useState(false);
   const [done, setDone] = useState(false);
@@ -262,7 +270,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
   // A new source moves to its edit route once it exists (owner rule, 21 Nov: what was entered never goes away), so a
   // reload opens its saved draft there instead of an empty wizard at …/new.
   useEffect(() => {
-    window.history.replaceState(window.history.state, "", !source && ids ? newVersionHref(spaceId, ids.sourceId, (step + 1) as 1 | 2 | 3) : `?step=${step + 1}`);
+    window.history.replaceState(window.history.state, "", !source && ids ? newVersionHref(spaceId, ids.sourceId, (step + 1) as 1 | 2 | 3 | 4) : `?step=${step + 1}`);
     if (moved.current) heading.current?.focus();
     moved.current = true;
   }, [step, ids, source, spaceId]);
@@ -569,13 +577,14 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
   const seq = useRef(0);
   /** One preview of the spec on screen (a file's sample, or rows pulled from the source database); the latest wins. */
   /** `fresh`: pull the rows again (Preview again) instead of the sample the API read in the last 2 minutes. */
-  const runPreview = async (fresh = false) => {
+  /** `lookups`: run the spec's lookups too (Test on the sample, spec 2026-12-01: never the live preview's). */
+  const runPreview = async (fresh = false, lookups = false) => {
     // a database source previews even before the mapping is complete: a refused spec still gives the examples
     if (!ids || (file && !previewable)) return;
     const n = ++seq.current;
     setPreview((p) => ({ ...p, pending: true }));
     try {
-      const body = { ...previewBody({ file, sampleId, sample: sample.text, fileName, businessDate, spec }), ...(!file && fresh ? { fresh } : {}) };
+      const body = { ...previewBody({ file, sampleId, sample: sample.text, fileName, businessDate, spec }), ...(!file && fresh ? { fresh } : {}), ...(lookups ? { lookups } : {}) };
       const result = await api<SourcePreviewDto>(sourceApi(spaceId, ids.sourceId, `/versions/${encodeURIComponent(ids.versionId)}/preview`), { method: "POST", body: JSON.stringify(body) });
       if (n !== seq.current) return;
       setFieldErr(null);
@@ -606,7 +615,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
       // any refusal of the spec (400), named or not: the examples never wait for the setup to be complete
       if (!file && e instanceof ApiError && e.code === "bad_request") {
         const plain: SourceSpec = { ...spec, mapping: { business_date: ARRIVED_DATE, attrs: {} }, derive: {}, key_fields: [], mutable: false };
-        delete plain.keep; delete plain.currency;
+        delete plain.keep; delete plain.currency; delete plain.lookups;
         // a sample read has no watermark predicate: one not picked yet is stood in for by the first column, and the look
         // back is left to the column's default (one that doesn't fit the watermark is the first preview's error)
         const first = spec.fields[0]?.name ?? "";
@@ -635,7 +644,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
 
   useEffect(() => {
     // Review and submit opened directly (a reload there): its Preview check needs one preview
-    if (step !== 2 || file || !autoPreview.current || !previewable || !ids) return;
+    if (step !== REVIEW || file || !autoPreview.current || !previewable || !ids) return;
     autoPreview.current = false;
     void runPreview();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -725,7 +734,16 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
       setBusy("next");
       const ok = await save();
       setBusy(null);
-      if (ok) setStep(2);
+      if (ok) setStep(LOOKUPS);
+      return;
+    }
+    if (step === LOOKUPS) {
+      // optional: with no lookup Next goes straight on; a lookup added must be complete (its connection saved)
+      if (!show((await import("./steps/lookups-model")).lookupProblems(spec))) return;
+      setBusy("next");
+      const ok = await save();
+      setBusy(null);
+      if (ok) setStep(REVIEW);
       return;
     }
     setBusy("submit");
@@ -767,7 +785,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
   // sentence (docs/recon/ux-form-rules.md, exception to ui-standard §5b); step 2: a field whose column is gone
   const ready0 = !!tested?.result.ok && tested.key === connKey(d) && pullProblems(d, { replace }).length === 0;
   const relocked = !!tested?.result.ok && tested.key !== connKey(d);
-  const blocked = step === 0 ? (ready0 ? null : relocked ? CHANGED[file ? "file" : "db"] : "") : step === 1 && gone.used.length ? goneBlocked(gone.used.length, tableNow) : null;
+  const blocked = step === 0 ? (ready0 ? null : relocked ? CHANGED[file ? "file" : "db"] : "") : step === FIELDS && gone.used.length ? goneBlocked(gone.used.length, tableNow) : null;
   /** A draft source nobody submitted or shared (DELETE …/sources/{id} takes it): made here, or opened as such. */
   const deletable = !!ids && (!source || (source.s.publishedVersion === null && !source.v.submitterId && !source.s.shares.length));
   async function discard() {
@@ -789,7 +807,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
       <Wizard title="Setup progress" steps={steps}>
         <form noValidate aria-label={title} onSubmit={(e) => { e.preventDefault(); if (blocked === null && !working) void next(); }} className="grid gap-section">
           {/* the Setup progress rail shows the step (owner, 21 Nov): the heading stays for screen readers and as the focus target of a step change */}
-          <h2 ref={heading} tabIndex={-1} className="sr-only">Step {step + 1} of 3 · {STEPS[step]}</h2>
+          <h2 ref={heading} tabIndex={-1} className="sr-only">Step {step + 1} of {STEPS.length} · {STEPS[step]}</h2>
           {step === 0 && d.restored && !ids && (
             <Notice live>What you entered before the page closed is back. Enter the password again: it is never kept in this browser.</Notice>
           )}
@@ -812,8 +830,13 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
               gone={gone} suggested={suggested} coreHint={d.hint ?? {}} mapperPreview={{ spaceId, ids, sampleId }}
               onUseHeader={() => { set((x) => (x.spec.input.kind === "file_inbox" ? { ...x, spec: { ...x.spec, fields: [], mapping: { ...x.spec.mapping, attrs: {} }, input: { ...x.spec.input, format: { ...x.spec.input.format, header: true } } } } : x)); setHeaderHint(false); }} />
           )}
-          {step === 2 && ids && <ReviewStep d={{ ...d, spec }} version={ids.version} spaceName={spaceName} preview={previewable ? preview.result : null} canConnect={admin} wmKind={watermarkKind(d, columns)} onEdit={setStep}
-            publishedTable={publishedTableOf(source?.s ?? null)} />}
+          {step === LOOKUPS && ids && (
+            <LookupsStep spec={d.spec} setSpec={(fn) => set((x) => ({ ...x, spec: fn(x.spec) }))} err={err} canChange={admin} spaceId={spaceId} sourceId={ids.sourceId}
+              connections={lookupConns} onConnection={(c) => setLookupConns((x) => [...x.filter((y) => y.id !== c.id), c])}
+              preview={preview} onTest={previewable || !file ? () => void runPreview(false, true) : null} />
+          )}
+          {step === REVIEW && ids && <ReviewStep d={{ ...d, spec }} version={ids.version} spaceName={spaceName} preview={previewable ? preview.result : null} canConnect={admin} wmKind={watermarkKind(d, columns)} onEdit={setStep}
+            publishedTable={publishedTableOf(source?.s ?? null)} servers={lookupServers(lookupConns)} />}
           {formError && <p role="alert" className="text-body-sm text-down-ink">{formError}</p>}
           <FormFooter
             primary={<BlockedButton type="submit" reason={blocked || null} disabled={(working && blocked === null) || blocked === ""} aria-busy={busy === "next" || busy === "submit" || (step === 0 && busy === "columns") || undefined}>

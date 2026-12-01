@@ -1,0 +1,422 @@
+"use client";
+
+import { useState } from "react";
+import { Combobox, type ComboOption, EmptyState, Field, InfoTip, Notice, Panel, Segmented, StatusChip, Switch } from "@starterkit/ui/ds";
+import { formatNumber } from "@starterkit/ui/lib/format";
+import { Button } from "@starterkit/ui/ui/button";
+import { Icon } from "@starterkit/ui/ui/icon";
+import { AddIcon, CheckIcon, EditIcon, RemoveIcon, SearchIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
+import { Input } from "@starterkit/ui/ui/input";
+import { PasswordInput } from "@starterkit/ui/ui/password-input";
+import { Select } from "@starterkit/ui/ui/select";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
+import { Textarea } from "@starterkit/ui/ui/textarea";
+import type { ConnectionTestDto, LookupConnectionDto, SourceLookup, SourcePreviewDto, SourceSpec } from "@starterkit/shared/contracts/sources";
+import {
+  LOOKUP_ENGINES, LOOKUP_KEY_TYPE_LABEL, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, type LookupEngine, LOOKUPS_MAX, type LookupKeyType,
+} from "@starterkit/shared/lookups";
+import { CONNECT_TIMEOUT_DEFAULT } from "@starterkit/shared/sources";
+import { api, errorText } from "@/lib/client/api";
+import { type StatusMeaning, statusTone } from "@/lib/shared/categories";
+import { lookupServers } from "../spec-draft";
+import { sourceApi } from "../use-sources";
+import { ctl, type Preview } from "./model";
+import { attrFor, identOf, LOOKUP_USES, type LookupUse, newLookup, removeLookup, renameLookup, rowFields, rowOf, rowRef, setUse, storedAs, lookupUseOf, withForm } from "./lookups-model";
+
+const ENGINE_LABEL: Record<LookupEngine, string> = { postgres: "PostgreSQL", mssql: "SQL Server" };
+const DEFAULT_PORT: Record<LookupEngine, string> = { postgres: "5432", mssql: "1433" };
+const OUTCOME: Record<NonNullable<SourcePreviewDto["lookups"]>["rows"][number]["outcome"], { label: string; tone: StatusMeaning }> = {
+  kept: { label: "Kept", tone: "ready" }, skipped: { label: "Skipped", tone: "skipped" }, left_out: { label: "Left out", tone: "skipped" }, quarantined: { label: "Quarantined", tone: "failed" },
+};
+
+export type LookupsStepProps = {
+  spec: SourceSpec;
+  setSpec: (fn: (s: SourceSpec) => SourceSpec) => void;
+  err: (id: string) => string | undefined;
+  /** A source admin changes the lookups (they read other databases, as the source's own reading is theirs); anyone else reads them. */
+  canChange: boolean;
+  spaceId: string;
+  sourceId: string;
+  /** The source's lookup connections known here (the draft's, and those saved in this visit). */
+  connections: LookupConnectionDto[];
+  onConnection: (c: LookupConnectionDto) => void;
+  preview: Preview;
+  /** Runs the preview with the lookups (Test on the sample); null when there is no sample to run it on yet. */
+  onTest: (() => void) | null;
+};
+
+/**
+ * Step 3, Lookups (spec 2026-12-01 §6): optional. Each lookup asks another database, per row, by a key of the row's
+ * values, and filters the rows (no match = skipped) or completes them with its columns. A lookup names its own
+ * connection (saved here, kept by the source), the keys it sends, the SQL it runs (written by the form, or edited by
+ * hand), and whether a row without a match is skipped. "Test on the sample" runs them on the preview's rows.
+ */
+export function LookupsStep(p: LookupsStepProps) {
+  const { spec, setSpec, canChange } = p;
+  const list = spec.lookups ?? [];
+  const add = () => setSpec((s) => ({ ...s, lookups: [...(s.lookups ?? []), newLookup(s)] }));
+  const full = list.length >= LOOKUPS_MAX;
+  return (
+    <div className="grid gap-section">
+      <Panel title="Lookups" description={list.length ? `${list.length} of ${LOOKUPS_MAX} · asked per row, while the rows are read` : "Optional · no lookups: every row is read as it comes"}
+        actions={canChange && list.length > 0 && (
+          <Button type="button" variant="create" size="sm" onClick={add} disabled={full} title={full ? `A source takes ${LOOKUPS_MAX} lookups at most.` : undefined}><Icon icon={AddIcon} />Add a lookup</Button>
+        )}>
+        {list.length === 0 ? (
+          <EmptyState icon={SearchIcon} title="No lookups"
+            description="Most sources need none. Add one to load only the rows another database confirms, or to complete each row with a value from there, such as who authorised it."
+            action={canChange ? <Button type="button" variant="create" onClick={add}><Icon icon={AddIcon} />Add a lookup</Button> : undefined} />
+        ) : (
+          <p className="flex items-center gap-1 text-body-sm text-fg-2">
+            Each lookup asks its database once per batch of up to 500 rows. A query that fails stops the pull, and the next one tries again.
+            <InfoTip label="Lookups">
+              The values a stored row used are kept with it, so why it was loaded can be answered later. A lookup&rsquo;s columns can fill the record here,
+              and Rows to load in Fields and mapping can test them.
+            </InfoTip>
+          </p>
+        )}
+      </Panel>
+      {list.map((l, i) => <LookupCard key={i} i={i} l={l} {...p} />)}
+      {list.length > 0 && <TestPanel {...p} />}
+    </div>
+  );
+}
+
+type Conn = { engine: LookupEngine; host: string; port: string; database: string; user: string; password: string; tls: boolean; connectTimeoutSeconds: number };
+const EMPTY: Conn = { engine: "postgres", host: "", port: DEFAULT_PORT.postgres, database: "", user: "", password: "", tls: true, connectTimeoutSeconds: CONNECT_TIMEOUT_DEFAULT };
+const connOf = (c: LookupConnectionDto | undefined): Conn => (c ? {
+  engine: c.engine, host: c.server?.host ?? "", port: c.server ? String(c.server.port) : DEFAULT_PORT[c.engine], database: c.server?.database ?? "", user: c.server?.user ?? "",
+  password: "", tls: c.options.tls, connectTimeoutSeconds: c.options.connectTimeoutSeconds,
+} : EMPTY);
+
+function LookupCard({ i, l, spec, setSpec, err, canChange, spaceId, sourceId, connections, onConnection }: LookupsStepProps & { i: number; l: SourceLookup }) {
+  const at = (path: string) => ctl(`lookups.${i}.${path}`);
+  const set = (fn: (l: SourceLookup) => SourceLookup) => setSpec((s) => ({ ...s, lookups: (s.lookups ?? []).map((x, j) => (j === i ? fn(x) : x)) }));
+  const stored = connections.find((c) => c.id === l.connection);
+  const servers = lookupServers(connections);
+  const [nameText, setNameText] = useState(l.name);
+  // the name as stored changed elsewhere (a lookup removed above this one moves this card up): the field follows it
+  const [named, setNamed] = useState(l.name);
+  if (named !== l.name) { setNamed(l.name); setNameText(l.name); }
+  const mode = l.form ? "form" : "sql";
+  const fields: ComboOption[] = rowFields(spec).map((n) => ({ value: n, label: n }));
+  const setKeys = (keys: SourceLookup["keys"], match?: string[]) => set((x) => {
+    const next = { ...x, keys };
+    return x.form ? withForm(next, { ...x.form, match: match ?? keys.map((k, j) => x.form!.match[j] ?? rowOf(k.from) ?? k.as) }) : next;
+  });
+  const columnsOf = (cols: string[]) => cols.map((c) => ({ value: c, label: c }));
+
+  return (
+    <Panel title={`Lookup ${l.name}`} description={stored ? servers.get(stored.id) : "Its connection isn't saved yet"}
+      actions={canChange && (
+        // an edit of the draft, as removing a condition (Rows to load): nothing stored goes; Leave or Back keeps the saved draft
+        <Button type="button" variant="remove" size="icon-sm" aria-label={`Remove lookup ${l.name}`} title={`Remove lookup ${l.name}`} onClick={() => setSpec((s) => removeLookup(s, l.name))}><Icon icon={RemoveIcon} /></Button>
+      )} bodyClassName="grid gap-5">
+      <fieldset disabled={!canChange} className="grid min-w-0 gap-5">
+        <div className="grid gap-4 md:grid-cols-2">
+          <Field id={at("name")} label="Name" required error={err(at("name"))} note={`Conditions and stored values read it as lookup.${l.name}.<column>.`}>
+            <Input id={at("name")} value={nameText} className="font-mono" autoComplete="off" spellCheck={false}
+              onChange={(e) => {
+                const v = e.target.value.toLowerCase();
+                setNameText(v);
+                if (/^[a-z][a-z0-9_]{0,31}$/.test(v) && !(spec.lookups ?? []).some((x, j) => j !== i && x.name === v)) setSpec((s) => renameLookup(s, l.name, v));
+              }} />
+          </Field>
+          <div className="grid content-start gap-2">
+            <span className="text-label text-fg">Without a match</span>
+            <span className="inline-flex items-center gap-2">
+              <Switch id={at("required")} checked={l.required} aria-describedby={`${at("required")}-note`} onChange={(e) => set((x) => ({ ...x, required: e.target.checked }))} />
+              <label htmlFor={at("required")} className="text-body text-fg">Skip the row</label>
+            </span>
+            <span id={`${at("required")}-note`} className="text-caption text-fg-3">
+              {l.required
+                ? `A row the lookup finds nothing for isn't loaded; it is counted in the pull.${spec.mutable ? " Read again without a match, a row voids the record it had." : ""}`
+                : "A row the lookup finds nothing for is loaded with its lookup values empty."}
+            </span>
+            {err(at("required")) && <p role="alert" className="text-body-sm text-down-ink">{err(at("required"))}</p>}
+          </div>
+        </div>
+
+        <ConnectionPart key={l.connection || `new-${i}`} id={at("connection")} error={err(at("connection"))} stored={stored} summary={stored ? servers.get(stored.id) ?? null : null} spaceId={spaceId} sourceId={sourceId} canChange={canChange}
+          onSaved={(c) => { onConnection(c); set((x) => ({ ...x, connection: c.id })); }} />
+
+        <section aria-labelledby={`${at("keys")}-title`} className="grid gap-3">
+          <h3 id={`${at("keys")}-title`} className="text-title-3 text-fg">Keys sent</h3>
+          <p className="text-body-sm text-fg-2">The row values the lookup finds its row by, in order. Its query reads them from <code className="font-mono text-mono">:keys</code>, one column each.</p>
+          <ol id={at("keys")} className="grid gap-2">
+            {l.keys.map((k, j) => {
+              const own = rowOf(k.from);
+              const why = err(at(`keys.${j}.as`)) ?? err(at(`keys.${j}.from`)) ?? err(ctl(`lookups.${i}.keys.${j}`));
+              return (
+                <li key={j} className="grid gap-1">
+                  <div className="grid gap-2 rounded-md bg-tray px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto] md:items-center">
+                    <Combobox id={at(`keys.${j}.from`)} label={`Key ${j + 1}: row value`} options={fields} value={own ? { value: own, label: own } : null} placeholder="Pick a column"
+                      onChange={(o) => o && setKeys(l.keys.map((x, m) => (m === j ? { ...x, from: rowRef(o.value), as: x.as.startsWith("key") || !x.as ? identOf(o.value) : x.as } : x)))} />
+                    <Input id={at(`keys.${j}.as`)} aria-label={`Key ${j + 1}: column name in :keys`} className="font-mono" value={k.as} autoComplete="off" spellCheck={false}
+                      onChange={(e) => setKeys(l.keys.map((x, m) => (m === j ? { ...x, as: e.target.value.toLowerCase() } : x)))} />
+                    <Select aria-label={`Key ${j + 1}: sent as`} value={k.type ?? "text"} onChange={(e) => setKeys(l.keys.map((x, m) => (m === j ? withType(x, e.target.value as LookupKeyType) : x)))}>
+                      {LOOKUP_KEY_TYPES.map((t) => <option key={t} value={t}>{LOOKUP_KEY_TYPE_LABEL[t]}</option>)}
+                    </Select>
+                    <Button type="button" variant="remove" size="icon-sm" aria-label={`Remove key ${j + 1}`} disabled={l.keys.length === 1}
+                      onClick={() => setKeys(l.keys.filter((_, m) => m !== j), l.form?.match.filter((_, m) => m !== j))}><Icon icon={RemoveIcon} /></Button>
+                  </div>
+                  {why && <p role="alert" className="text-caption text-down-ink">{why}</p>}
+                </li>
+              );
+            })}
+          </ol>
+          {canChange && l.keys.length < LOOKUP_KEYS_MAX && (
+            <span><Button type="button" variant="create" size="sm" onClick={() => {
+              const used = new Set(l.keys.map((k) => rowOf(k.from)));
+              const next = rowFields(spec).find((n) => !used.has(n)) ?? rowFields(spec)[0] ?? "key";
+              setKeys([...l.keys, { as: identOf(next, `key_${l.keys.length + 1}`), from: rowRef(next) }]);
+            }}><Icon icon={AddIcon} />Add a key</Button></span>
+          )}
+        </section>
+
+        <section aria-labelledby={`${at("query")}-title`} className="grid gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id={`${at("query")}-title`} className="text-title-3 text-fg">What it asks</h3>
+            {l.form ? (
+              <Segmented label="Write the lookup with" value={mode} options={[{ value: "form", label: "Form" }, { value: "sql", label: "SQL" }]}
+                onChange={(m) => { if (m === "sql") set((x) => ({ ...x, form: undefined })); }} />
+            ) : (
+              <span className="text-caption text-fg-3">Written in SQL</span>
+            )}
+          </div>
+          {l.form ? <FormPart l={l} at={at} err={err} set={set} columnsOf={columnsOf} /> : (
+            <>
+              <Field id={at("query")} label="Query" required error={err(at("query"))}
+                note={`One SELECT with :keys as a table, answering k._k (each key row's number) and the columns it brings, one row per key: SELECT k._k, t.auth_by FROM :keys k JOIN dbo.auth_log t ON t.auth_code = k.${l.keys[0]?.as ?? "auth_code"}.`}>
+                <Textarea id={at("query")} rows={7} className="font-mono text-mono" value={l.query} spellCheck={false} onChange={(e) => set((x) => ({ ...x, query: e.target.value }))} />
+              </Field>
+              <Field id={at("columns")} label="Columns it brings" error={err(at("columns"))} note="The answer's other columns, in lower case. None: the lookup only tells whether a row matches.">
+                <Combobox multiple id={at("columns")} label="Columns it brings" options={[]} value={columnsOf(l.columns)} placeholder="Type a column name and press Enter"
+                  onCreate={(text) => ({ value: text.trim().toLowerCase(), label: text.trim().toLowerCase() })} onChange={(v) => set((x) => ({ ...x, columns: [...new Set(v.map((o) => o.value))] }))} />
+              </Field>
+              {canChange && <p className="text-caption text-fg-3">The form can&rsquo;t show a query edited by hand. Remove the lookup and add it again to start from the form.</p>}
+            </>
+          )}
+          {mode === "form" && (
+            <>
+              <details id={at("query")} tabIndex={-1} open={!!err(at("query"))} className="rounded-md bg-tray px-3 py-2 outline-none">
+                <summary className="cursor-pointer text-body-sm text-fg-2">The SQL the form writes</summary>
+                <pre className="mt-2 overflow-x-auto whitespace-pre font-mono text-mono text-fg-2 scroll-quiet">{l.query}</pre>
+              </details>
+              {err(at("query")) && <p role="alert" className="text-body-sm text-down-ink">{err(at("query"))}</p>}
+            </>
+          )}
+        </section>
+
+        {l.columns.length > 0 && (
+          <section aria-labelledby={`${at("use")}-title`} className="grid gap-2">
+            <h3 id={`${at("use")}-title`} className="text-title-3 text-fg">Use the values</h3>
+            <p className="text-body-sm text-fg-2">Each column can fill a field of the record or be stored with it. Rows to load, in Fields and mapping, can also test it.</p>
+            <ul className="grid gap-2">
+              {l.columns.map((c) => {
+                const use = lookupUseOf(spec, l.name, c);
+                return (
+                  <li key={c} className="grid gap-2 md:grid-cols-[minmax(0,14rem)_minmax(0,18rem)_minmax(0,1fr)] md:items-center">
+                    <label htmlFor={at(`use.${c}`)} className="font-mono text-mono text-fg">lookup.{l.name}.{c}</label>
+                    <Select id={at(`use.${c}`)} value={use} onChange={(e) => setSpec((s) => setUse(s, l.name, c, e.target.value as LookupUse))}>
+                      {LOOKUP_USES.map(([v, label]) => <option key={v} value={v}>{label}</option>)}
+                    </Select>
+                    {use === "attr" && <span className="text-caption text-fg-3">as <span className="font-mono">{storedAs(spec, l.name, c) ?? attrFor(l.name, c)}</span></span>}
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        )}
+      </fieldset>
+    </Panel>
+  );
+}
+
+/** A key's type; a date or number key read from a typed column keeps its row expression. */
+const withType = (k: SourceLookup["keys"][number], t: LookupKeyType) => {
+  const { type: _drop, ...rest } = k;
+  return t === "text" ? rest : { ...rest, type: t };
+};
+
+function FormPart({ l, at, err, set, columnsOf }: {
+  l: SourceLookup; at: (p: string) => string; err: (id: string) => string | undefined; set: (fn: (l: SourceLookup) => SourceLookup) => void; columnsOf: (c: string[]) => ComboOption[];
+}) {
+  const form = l.form!;
+  const setForm = (patch: Partial<typeof form>) => set((x) => withForm(x, { ...x.form!, ...patch }));
+  return (
+    <div className="grid gap-4">
+      <Field id={at("form.table")} label="Table" required error={err(at("form.table"))} note="table or schema.table in the lookup's database, such as dbo.auth_log.">
+        <Input id={at("form.table")} className="font-mono" value={form.table} autoComplete="off" spellCheck={false} onChange={(e) => setForm({ table: e.target.value.trim() })} />
+      </Field>
+      <div className="grid gap-2">
+        <span className="text-label text-fg">Matched by</span>
+        <ul className="grid gap-2">
+          {l.keys.map((k, j) => (
+            <li key={j} className="grid gap-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-mono text-mono text-fg-2">t.</span>
+                <Input id={at(`form.match.${j}`)} aria-label={`Table column key ${k.as} matches`} className="w-56 font-mono" value={form.match[j] ?? ""} autoComplete="off" spellCheck={false}
+                  onChange={(e) => setForm({ match: l.keys.map((_, m) => (m === j ? e.target.value.trim() : form.match[m] ?? "")) })} />
+                <span className="text-body-sm text-fg-2">= key</span>
+                <span className="font-mono text-mono text-fg">{k.as}</span>
+              </div>
+              {err(at(`form.match.${j}`)) && <p role="alert" className="text-caption text-down-ink">{err(at(`form.match.${j}`))}</p>}
+            </li>
+          ))}
+        </ul>
+      </div>
+      <Field id={at("form.columns")} label="Columns to bring" error={err(at("form.columns"))} note="The table's columns each row gets. None: the lookup only tells whether a row matches.">
+        <Combobox multiple id={at("form.columns")} label="Columns to bring" options={[]} value={columnsOf(form.columns)} placeholder="Type a column name and press Enter"
+          onCreate={(text) => ({ value: text.trim(), label: text.trim() })} onChange={(v) => setForm({ columns: [...new Set(v.map((o) => o.value))] })} />
+      </Field>
+      <div className="grid gap-4 md:grid-cols-2">
+        <Field id={at("form.where")} label="Only table rows where" optional error={err(at("form.where"))} note="SQL on the table t, such as t.status = 'A'.">
+          <Input id={at("form.where")} className="font-mono" value={form.where ?? ""} autoComplete="off" spellCheck={false}
+            onChange={(e) => setForm({ where: e.target.value || undefined })} />
+        </Field>
+        <Field id={at("form.pick")} label="Several table rows for one key" note={form.pick === "max" ? "Each column takes its highest value." : "The pull stops with an error: nothing is picked at random."}>
+          <Select id={at("form.pick")} value={form.pick} onChange={(e) => setForm({ pick: e.target.value as "one" | "max" })} disabled={!form.columns.length}>
+            <option value="one">Refuse them</option>
+            <option value="max">Take the highest value</option>
+          </Select>
+        </Field>
+      </div>
+    </div>
+  );
+}
+
+/** The lookup's connection: saved (its server, Change), or the form to type, test and use one. */
+function ConnectionPart({ id, error, stored, summary, spaceId, sourceId, canChange, onSaved }: {
+  id: string; error: string | undefined; stored: LookupConnectionDto | undefined; summary: string | null; spaceId: string; sourceId: string; canChange: boolean;
+  onSaved: (c: LookupConnectionDto) => void;
+}) {
+  const [editing, setEditing] = useState(!stored);
+  const [c, setC] = useState<Conn>(() => connOf(stored));
+  const [busy, setBusy] = useState<null | "test" | "save">(null);
+  const [tested, setTested] = useState<ConnectionTestDto | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  const put = (patch: Partial<Conn>) => { setC((x) => ({ ...x, ...patch })); setTested(null); setFailed(null); };
+  // a stored password goes again only with the same engine, host, port, database and user (REC-F2a)
+  const sv = stored?.server;
+  const same = !!sv && stored!.engine === c.engine && sv.host === c.host.trim() && String(sv.port) === c.port && sv.database === c.database.trim() && sv.user === c.user.trim();
+  const body = () => ({
+    engine: c.engine, host: c.host.trim(), port: Number(c.port), database: c.database.trim(), user: c.user.trim(),
+    ...(c.password ? { password: c.password } : same ? { from: stored!.id } : {}), options: { tls: c.tls, connectTimeoutSeconds: c.connectTimeoutSeconds },
+  });
+  const missing = !c.host.trim() || !c.port || !c.database.trim() || !c.user.trim() || (!c.password && !same);
+  async function run(kind: "test" | "save") {
+    setBusy(kind);
+    setFailed(null);
+    try {
+      if (kind === "test") setTested(await api<ConnectionTestDto>(sourceApi(spaceId, sourceId, "/lookup-connections/test"), { method: "POST", body: JSON.stringify(body()) }));
+      else {
+        const made = await api<LookupConnectionDto>(sourceApi(spaceId, sourceId, "/lookup-connections"), { method: "POST", body: JSON.stringify(body()) });
+        onSaved(made);
+        setEditing(false);
+        setC((x) => ({ ...x, password: "" }));
+      }
+    } catch (e) {
+      setFailed(errorText(e));
+    } finally {
+      setBusy(null);
+    }
+  }
+  const f = (name: string) => `${id}-${name}`;
+  if (!editing && stored) {
+    return (
+      <section aria-labelledby={f("title")} className="grid gap-2">
+        <h3 id={f("title")} className="text-title-3 text-fg">Connection</h3>
+        <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-fg">
+          <span className="min-w-0 break-words">{summary} · TLS {stored.options.tls ? "on" : "off"}</span>
+          {canChange && <Button type="button" variant="link" size="sm" onClick={() => { setEditing(true); requestAnimationFrame(() => document.getElementById(f("host"))?.focus()); }}>
+            <Icon icon={EditIcon} />Change<span className="sr-only"> connection</span>
+          </Button>}
+        </p>
+      </section>
+    );
+  }
+  return (
+    <section aria-labelledby={f("title")} className="grid gap-4" id={id} tabIndex={-1}>
+      <h3 id={f("title")} className="text-title-3 text-fg">Connection</h3>
+      <Notice>Use a read-only account. The app sends only one checked SELECT at a time, in a read-only transaction on PostgreSQL.</Notice>
+      <Segmented label="Engine" value={c.engine} options={LOOKUP_ENGINES.map((e) => ({ value: e, label: ENGINE_LABEL[e] }))}
+        onChange={(engine) => put({ engine, port: c.port === DEFAULT_PORT[c.engine] || !c.port ? DEFAULT_PORT[engine] : c.port })} />
+      <div className="grid grid-cols-[minmax(0,1fr)_7rem] gap-4 md:grid-cols-[minmax(0,1fr)_9rem]">
+        <Field id={f("host")} label="Host" required><Input id={f("host")} className="font-mono" value={c.host} autoComplete="off" spellCheck={false} onChange={(e) => put({ host: e.target.value })} /></Field>
+        <Field id={f("port")} label="Port" required><Input id={f("port")} inputMode="numeric" className="font-mono" value={c.port} autoComplete="off" onChange={(e) => put({ port: e.target.value.replace(/\D/g, "") })} /></Field>
+      </div>
+      <div className="grid gap-4 md:grid-cols-3">
+        <Field id={f("database")} label="Database" required><Input id={f("database")} className="font-mono" value={c.database} autoComplete="off" spellCheck={false} onChange={(e) => put({ database: e.target.value })} /></Field>
+        <Field id={f("user")} label="Username" required note="A read-only account."><Input id={f("user")} className="font-mono" value={c.user} autoComplete="off" spellCheck={false} onChange={(e) => put({ user: e.target.value })} /></Field>
+        <Field id={f("password")} label="Password" required={!same} note={same ? "Left empty: the saved password." : undefined}>
+          <PasswordInput id={f("password")} value={c.password} autoComplete="off" onChange={(e) => put({ password: e.target.value })} />
+        </Field>
+      </div>
+      <span className="inline-flex items-center gap-2">
+        <Switch id={f("tls")} checked={c.tls} onChange={(e) => put({ tls: e.target.checked })} />
+        <label htmlFor={f("tls")} className="text-body text-fg">Encrypt the connection (TLS)</label>
+      </span>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" variant="secondary" disabled={missing || busy !== null} aria-busy={busy === "test" || undefined} onClick={() => void run("test")}>
+          {busy === "test" && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Test
+        </Button>
+        <Button type="button" disabled={missing || busy !== null || !tested?.ok} aria-busy={busy === "save" || undefined} title={!tested?.ok ? "Test the connection first." : undefined} onClick={() => void run("save")}>
+          {busy === "save" && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Use this connection
+        </Button>
+        {stored && <Button type="button" variant="ghost" disabled={busy !== null} onClick={() => { setEditing(false); setC(connOf(stored)); setTested(null); setFailed(null); }}>Cancel</Button>}
+      </div>
+      {tested && (
+        <p role="status" className={`flex items-start gap-1.5 text-body-sm ${tested.ok ? "text-healthy-ink" : "text-down-ink"}`}>
+          {tested.ok && <Icon icon={CheckIcon} className="mt-0.5 size-4 shrink-0" />}{tested.message}
+        </p>
+      )}
+      {(failed ?? error) && <p role="alert" className="text-body-sm text-down-ink">{failed ?? error}</p>}
+      {!tested && !failed && <p className="text-caption text-fg-3">Test the connection, then use it. A changed connection is saved as a new one, so the published version keeps its own until this one is approved.</p>}
+    </section>
+  );
+}
+
+/** Test on the sample (spec §6): the preview's rows through the lookups, each with its values and what became of it. */
+function TestPanel({ spec, preview, onTest }: LookupsStepProps) {
+  const r = preview.result?.lookups;
+  const list = spec.lookups ?? [];
+  return (
+    <Panel flush title="Test on the sample" description={r ? `${formatNumber(preview.result!.lines)} sample rows · ${formatNumber(r.skipped)} skipped by a lookup · ${formatNumber(preview.result!.skipped)} left out by the conditions` : "Runs the lookups on the preview's rows · nothing is stored"}
+      actions={<Button type="button" variant="secondary" size="sm" disabled={!onTest || preview.pending} aria-busy={preview.pending || undefined} onClick={() => onTest?.()}
+        title={!onTest ? "Read a sample in Fields and mapping first." : undefined}>
+        {preview.pending && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Test on the sample
+      </Button>}>
+      {preview.error && <div className="px-4 py-3"><p role="alert" className="text-body-sm text-down-ink">{preview.error}</p></div>}
+      {!r && !preview.error && <p className="px-4 py-6 text-body-sm text-fg-2">Run the test to see which sample rows each lookup finds, and which are kept.</p>}
+      {r && (
+        <div className="grid gap-3">
+          <ul className="flex flex-wrap gap-x-6 gap-y-1 px-4 pt-3 text-body-sm text-fg-2">
+            {r.each.map((e) => <li key={e.name}><span className="font-mono text-mono text-fg">{e.name}</span>: {formatNumber(e.matched)} of {formatNumber(e.sent)} keys found</li>)}
+          </ul>
+          <div className="min-w-0 overflow-x-auto scroll-quiet">
+            <Table aria-label="Sample rows through the lookups">
+              <TableHeader><TableRow>
+                <TableHead>Row</TableHead><TableHead>Result</TableHead>
+                {list.flatMap((l) => (l.columns.length ? l.columns.map((c) => <TableHead key={`${l.name}.${c}`} className="font-mono">{l.name}.{c}</TableHead>) : [<TableHead key={l.name} className="font-mono">{l.name}</TableHead>]))}
+              </TableRow></TableHeader>
+              <TableBody>
+                {r.rows.map((row) => (
+                  <TableRow key={row.line}>
+                    <TableCell className="tabular-nums">{row.line}</TableCell>
+                    <TableCell><StatusChip health={statusTone(OUTCOME[row.outcome].tone)} label={row.by ? `${OUTCOME[row.outcome].label} by ${row.by}` : OUTCOME[row.outcome].label} /></TableCell>
+                    {list.flatMap((l) => {
+                      const v = row.values[l.name];
+                      if (!l.columns.length) return [<TableCell key={l.name} className="text-fg-2">{v ? "Found" : "No match"}</TableCell>];
+                      return l.columns.map((c) => <TableCell key={`${l.name}.${c}`} className="max-w-56 truncate font-mono text-mono text-fg-2">{v ? (v[c] ?? "∅") : "No match"}</TableCell>);
+                    })}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </div>
+      )}
+    </Panel>
+  );
+}

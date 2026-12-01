@@ -29,13 +29,15 @@ function withOp(c: SourceCondition, op: Op): SourceCondition {
 /**
  * Rows to load (owner, 21 Nov: the source hands the recon a clean data mart): conditions every row must meet, such as
  * status is Successful or the value date is today or later. Other rows are left out: not stored, not quarantined, only
- * counted. Not for rows that can change (a row that stops meeting them would stay as it was).
+ * counted. On rows that can change (owner, 2 Dec), a row read again that no longer meets them voids the record it had.
  */
 export function RowsToLoad({ spec, setSpec, err, examples }: {
   spec: SourceSpec; setSpec: (fn: (s: SourceSpec) => SourceSpec) => void; err: (id: string) => string | undefined; examples: Map<string, string[]>;
 }) {
   const keep = spec.keep ?? [];
-  const columns: ComboOption[] = [...spec.fields.map((f) => f.name), ...Object.keys(spec.derive)].map((n) => ({ value: n, label: n }));
+  // a lookup's columns too (spec 2026-12-01): compared as text, once the row has its lookup values
+  const columns: ComboOption[] = [...spec.fields.map((f) => f.name), ...Object.keys(spec.derive), ...(spec.lookups ?? []).flatMap((l) => l.columns.map((c) => `lookup.${l.name}.${c}`))]
+    .map((n) => ({ value: n, label: n }));
   const typeOf = (n: string) => spec.fields.find((f) => f.name === n)?.type;
   const setAt = (i: number, c: SourceCondition | null) =>
     setSpec((x) => ({ ...x, keep: (x.keep ?? []).flatMap((y, j) => (j !== i ? [y] : c ? [c] : [])) }));
@@ -45,12 +47,12 @@ export function RowsToLoad({ spec, setSpec, err, examples }: {
   };
   return (
     <Panel title="Rows to load" description={keep.length ? "Only rows that meet every condition are loaded" : "Every row is loaded"}
-      actions={!spec.mutable && spec.fields.length > 0 && <Button type="button" variant="create" size="sm" onClick={add}><Icon icon={AddIcon} />Add a condition</Button>}
+      actions={spec.fields.length > 0 && <Button type="button" variant="create" size="sm" onClick={add}><Icon icon={AddIcon} />Add a condition</Button>}
       bodyClassName="grid gap-3">
       <p className="flex items-center gap-1 text-body-sm text-fg-2">
-        {spec.mutable
-          ? "Rows that can change are all loaded: a row that stops meeting a condition would stay as it was. Filter in the recon instead."
-          : keep.length ? "Other rows are left out: not stored and not quarantined, only counted." : "Add a condition to load only the rows the recons need, such as successful transactions."}
+        {keep.length
+          ? `Other rows are left out: not stored and not quarantined, only counted.${spec.mutable ? " A row read again that no longer meets them voids the record it had." : ""}`
+          : "Add a condition to load only the rows the recons need, such as successful transactions."}
         <InfoTip label="Rows to load">
           Conditions keep the source clean before any recon reads it. Text is compared without case, so Successful and SUCCESSFUL are the same.
           A date can be today, today-1 or today+7: the day the rows arrive, or the date a snapshot is taken for.

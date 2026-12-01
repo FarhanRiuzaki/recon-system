@@ -83,6 +83,11 @@
       "type": "integer",
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
+    },
+    "lookupSkipped": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
     }
   },
   "required": [
@@ -99,7 +104,8 @@
     "error",
     "rolledBackAt",
     "rollback",
-    "refused"
+    "refused",
+    "lookupSkipped"
   ],
   "additionalProperties": false
 }

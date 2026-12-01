@@ -1,6 +1,6 @@
 # Source lookups: filter or complete a source's rows from another database
 
-Status: **draft for the owner's review** (1 Dec 2026). Agreed in discussion the same day; nothing built yet.
+Status: **built** (2 Dec 2026, review fixes and the owner's mutable-source rule the same day), not deployed. Approved by the owner on 1 Dec with the answers to §8 below; what was built is in §9.
 
 ## 1. Why
 
@@ -44,11 +44,11 @@ lookups:
       - { as: card_number, from: row.card_number }
       - { as: amount,      from: row.amount }
     query: |
-      SELECT k.auth_code, k.card_number, k.amount, MAX(t.auth_by) AS auth_by
+      SELECT k._k, MAX(t.auth_by) AS auth_by
       FROM :keys k
       JOIN dbo.auth_log t
         ON t.auth_code = k.auth_code AND t.card_number = k.card_number AND t.amount = k.amount
-      GROUP BY k.auth_code, k.card_number, k.amount
+      GROUP BY k._k
     required: true                        # no match = the row is skipped (decision 4); false = the columns read null
 keep:
   - lookup.otorisasi.auth_by == "S"       # the existing Keep conditions, now able to read lookup values
@@ -59,8 +59,9 @@ mapping:
 - `:keys` stands for the batch's keys as a table with the `as` column names. The app fills it with **bound parameters**
   (`(VALUES (@p1, @p2, @p3), …) AS k(auth_code, card_number, amount)` on SQL Server, the same with `$n` on
   PostgreSQL), never with text spliced into the SQL.
-- The answer must carry every `as` column, so each answer row joins back to its stg row. Its other columns become
-  `lookup.<name>.<column>`.
+- `:keys` also numbers its rows in a column `_k`; the answer must carry `k._k` back, so each answer row joins back to
+  its stg row (on the number, never on the key values, which SQL Server may compare without case or trailing spaces).
+  Its other columns become `lookup.<name>.<column>`. (Changed 2 Dec, review fix 5: it first joined on the `as` columns.)
 - `from` is a CEL expression over the row after `derive`, so a key may be cleaned first (trim, pad, scale an amount).
 - **The form mode** (pick the table, the key columns, the columns to bring, an optional condition) writes this same
   query. The user can switch to SQL and edit it; going back to the form is offered only while the SQL is still what the
@@ -89,8 +90,10 @@ mapping:
   `MERGE`, DDL, `EXEC`, `SELECT … INTO`, several statements, comments that hide a second statement and temp-table
   writes are refused when the version is saved and again before every run. This also applies when the target is the
   DWH (the DWH is SELECT-only for every project).
-- **Read-only execution**: on PostgreSQL in a `READ ONLY` transaction; on SQL Server inside a transaction that is
-  always rolled back. The lookup connection should use a **read-only account**, and the form says so.
+- **Read-only execution**: on PostgreSQL in a `READ ONLY` transaction. SQL Server (the DWH) is sent nothing but the
+  checked SELECT: no `BEGIN`, `ROLLBACK`, `SET` or `COMMIT`, not even in a transaction rolled back (the user's global
+  DWH rule, 2 Dec); there the strict check is the protection. The lookup connection should use a **read-only account**,
+  and the form says so.
 - **Bounded**: a per-query timeout (default 30 s on the worker), the batch size, and a cap on answer rows (at most one
   per key sent).
 - The connection's secret is encrypted, never answered or logged, and reused only for the same engine, host, port,
@@ -134,8 +137,91 @@ On the source version wizard, after **Conditions**: a **Lookups** step.
   - the guards on new routes;
   - a source without lookups unchanged.
 
-## 8. Open points
+## 8. Open points (answered by the owner, 1 Dec)
 
-1. The limit of **3 lookups per source** and **500 rows per batch**: enough?
-2. Should a **lookup connection be shared** between sources of the same space (one place to change a password), or
-   stay one per lookup? Proposal: one per source version's lookup for now, as the source connection is today.
+1. **3 lookups per source version**, batches of **500 rows** (fewer on SQL Server so that keys × key columns stay under
+   its 2,100 parameters, with a margin: 2,000).
+2. **One connection per lookup**, as the source connection is: not shared between sources.
+
+## 9. Built (2 Dec)
+
+- **Contract** (`packages/shared/src/contracts/sources.ts`, `packages/shared/src/lookups.ts`): `SourceSpec.lookups`
+  (optional, nothing defaulted, so a spec without lookups parses and hashes as before), each `{ name, connection, keys:
+  [{ as, from, type? }] (1–5), query, columns, required, form? }`. `lookup.<name>.<column>` is a field to `keep` and the
+  mapping (a `{ field }` ref, or `lookup.<name>.<column>` in a mapping CEL expression); not to the match key. On a
+  mutable source a row that stops passing voids its record (see "Mutable sources" below). A key's `type`
+  (text, whole number, decimal, date) is how it is bound: `CAST($n AS bigint)` …, text as `varchar(8000)` on SQL Server
+  (nvarchar when a value needs it) so a varchar index still seeks.
+- **Lookup connections**: table `lookup_connections` (sources module; space-owned, forced RLS with the one space policy,
+  migration `0101_source_lookups.sql`), secret encrypted as `source_connections`. Routes `POST …/sources/{id}/lookup-
+  connections` (201, `source.lookup_connection_create` with engine and options only) and `POST …/lookup-connections/test`
+  (the source tests' 20 a minute), guard `connectSource`; a password left out only with `from` = a connection of the same
+  source with the same engine, host, port, database and user (REC-F2a). A draft that changes a connection gets a new one,
+  so the published version keeps its own until the draft is approved. `SourceDto.lookupConnections` answers the
+  connections the draft and the published version name (their server to source admins and config checkers, never the
+  password).
+- **Lookups are a source admin's**, as the input is: a config maker saves them as they are (400 otherwise).
+- **SELECT only** (`checkLookupSelect`, `ingest/connectors/dialect.ts`, over `select-check.ts`, see the review fixes):
+  `:keys` exactly once and `k._k` answered; at every save (400 `Check lookups.N.query: …`) and again for every batch. WITH
+  is refused on SQL Server (the answer is read through a subquery). Execution: PostgreSQL in its READ ONLY transaction
+  (as every connector statement); SQL Server gets the checked SELECT alone (`connectors/mssql.ts`). `LOOKUP_TIMEOUT_MS` (default 30 s) per query
+  on the worker; 8 s in all for the wizard's test.
+- **At run time** (`ingest/lookup.ts`): typing, the conditions on columns and computed columns, the computed columns,
+  then each lookup once per batch of distinct keys (500, SQL Server fewer), then the conditions on lookup values and
+  the mapping. Answers are read as text as a pull reads its rows; keys are compared in one spelling (`0012` = `12`). A
+  missing column, a key not sent, two rows for one key, a SQL error or a timeout fail the run with "Lookup <name>: …":
+  a pull's page is not written and the cursor stays (the pull is failed, never paused); a file is not recorded and is
+  read again at the next scan (its transaction is kept alive while a lookup runs); a snapshot fails and the active one
+  stays. A row whose key value isn't of its type is quarantined; an empty key value is no match.
+- **Counted and kept**: `source_pulls.lookup_skipped`, `source_files.lookup_skipped` (left out by a required lookup;
+  `left_out` keeps counting the conditions only), `raw_rows.lookups` (the values a stored row used). Snapshots don't
+  count them apart (as they don't count rows left out by conditions).
+- **Web**: a fourth wizard step, **Lookups** (optional, empty by default, loaded on demand), between Fields and mapping
+  and Review: name, connection (engine, host, port, database, user, password, TLS, Test, Use this connection, the
+  read-only note), keys, Form | SQL (back to the form only while the SQL is the form's), skip rows without a match, what
+  each column fills (an attribute or a core field), and Test on the sample (each sample row's values and what became of
+  it). Rows to load offers `lookup.<name>.<column>`; the review step and the version diff list the lookups ("No
+  lookups" otherwise); pull history and the files list show the rows with no lookup match only when there are some.
+- **Review fixes (2 Dec)**, after an independent review:
+  1. SELECT only is now read token by token for both dialects (`ingest/connectors/select-check.ts`), for a database
+     source's own SELECT and for lookups alike: quoted names (`"…"`, `[…]`), literals with `''`, `N'…'`; refused: any
+     comment, `$`/E-/U&-quotes, Oracle's `q'…'`, a backslash in a literal, variables, anything unterminated, a `;`, a
+     second top-level SELECT (SQL Server runs one without `;`), parentheses closing below zero or left open, a CTE that
+     isn't a SELECT, and a much larger denylist of statement words and server functions (DISABLE, ENABLE, WRITETEXT,
+     COMMIT, BEGIN, SET, DECLARE, WAITFOR, BULK, DBCC, COPY, `xp_`, `sp_`, `dblink`, `pg_advisory`, `lo_`, `nextval` …),
+     matched on tokens, quoted names included. Comments stay refused (as before) rather than read. SQL Server is sent
+     nothing but the checked SELECT, one parameterised request per call, as before: a rolled-back transaction wrapper
+     was tried and removed the same day (BEGIN, ROLLBACK, SET and COMMIT aren't SELECTs, and the DWH may get only
+     SELECTs), so on SQL Server this check, with a read-only login, is the protection.
+  2. Parameters (`:keys`, `:business_date`, `:julian_mis_date`) are bound on tokens, never inside text or a quoted name.
+  3. A required lookup finding none of 20 or more keys of a batch fails the pull or file (its table empty or reloading).
+  4. A key value the other database's type can't hold (bigint, year 1–9999, decimal(38,10) on SQL Server, varchar 8,000 /
+     nvarchar 4,000) quarantines its row only.
+  5. The join back is on `_k`.
+  6. A mapping expression giving null quarantines as before, unless it reads `lookup.*` in a spec with lookups.
+  7. A mutable source with lookups hashes its rows with their lookup values (another answer on a re-read is a new
+     version); an immutable one keeps the raw row's hash, since its records are never replaced and another answer would
+     only add the transaction twice. The business date can't come from a lookup.
+  8. The live preview never runs lookups; Test on the sample does (`lookups: true`, the connection tests' 20 a minute). A
+     file whose lookup fails is recorded failed and read again after 15 minutes, then hourly (`source_files.attempts`,
+     `retry_at`, migration 0102). A file's lookups all run before its write transaction (the answers kept for the run),
+     so no transaction is held open on another database.
+  9. Lookup servers (host, port, database, user) are answered to source admins and config checkers only.
+  10. A pull row counts only its own source database's refusals; a lookup's are logged.
+  11. Lookup connections no version names any more (and older than an hour) are deleted when a version is approved;
+      those a retired version names stay with it, so its page still says where it asked.
+- **Mutable sources (owner, 2 Dec)**: conditions and required lookups are allowed on rows that can change. A row read
+  again that no longer passes them, whose key has a current record, voids it as a deleted row does (a tombstone raw
+  row with `void_reason` `conditions`, `superseded_by`, day counters, `onRecordChanged`); the recon closes its items
+  "Source row no longer passes the source's conditions" and reverses matches as for a deletion (manual ones by the
+  deletion rule). The void counts in the pull's or file's `deleted` (no new counter). A signed-off date's row is
+  quarantined as final. Passing again later, it counts again as a new version. A key with no record is skipped as
+  before. Rollback restores voided records as it does deleted ones.
+- **Tests**: `apps/api/src/modules/ingest/tests/unit/select-check.test.ts` (every attack refused on both paths, valid
+  queries accepted), `apps/api/src/modules/ingest/tests/unit/lookup.test.ts` (each SELECT-only refusal, the binding for 1–5
+  keys on both engines, SQL Server's batches of ≤ 2,000 parameters, the join back, required/optional, the rolled-back
+  path), `ingest/tests/integration/lookups.test.ts` (PostgreSQL end to end: counters, raw-row values, failures leaving the
+  cursor, read-only execution, batches, files, a source without lookups), `sources/tests/integration/lookups.test.ts`
+  (routes, guards, RLS, save checks, the preview, a version without lookups drafted, approved and pulled as before), and
+  the shared and web tests. SQL Server is exercised through a stand-in driver (no SQL Server in the test setup).
+

@@ -11,7 +11,7 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
   return guardedTitle(space?.roles.length ? "Edit source" : "Page not found");
 }
 
-/** The wizard over the source's open draft (`?step=1|2|3`; a config maker starts at 2). */
+/** The wizard over the source's open draft (`?step=1|2|3|4`; a config maker starts at 2). */
 export default async function Page({ params, searchParams }: { params: Params; searchParams: Promise<SearchParams> }) {
   await requirePagePermission(null);
   const { spaceId, sourceId } = await params;

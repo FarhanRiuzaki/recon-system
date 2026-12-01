@@ -77,6 +77,20 @@ describe("fieldError", () => {
 });
 
 describe("specDiff", () => {
+  it("lookups (spec 2026-12-01): none says so for a version shown whole, nothing when neither has any; a change names the lookup's part", () => {
+    expect(specDiff(null, spec()).find((r) => r.key === "lookups")).toEqual({ key: "lookups", label: "Lookups", before: null, after: "No lookups" });
+    expect(specDiff(spec(), spec()).some((r) => r.key.startsWith("lookup"))).toBe(false);
+    const l = { name: "otorisasi", connection: "c1", keys: [{ as: "sid", from: "row.sid" }], query: "SELECT k.sid, t.by AS auth_by FROM :keys k JOIN t ON t.s = k.sid", columns: ["auth_by"], required: true };
+    const rows = specDiff(spec(), { ...spec(), lookups: [l] }, null, new Map([["c1", "ro@dwh:1433/dwh, SQL Server"]]));
+    expect(rows.find((r) => r.key === "lookups")).toMatchObject({ before: "No lookups", after: "otorisasi" });
+    expect(rows.find((r) => r.key === "lookup:otorisasi:connection")).toMatchObject({ label: "Lookup otorisasi: connection", before: null, after: "ro@dwh:1433/dwh, SQL Server" });
+    const optional = specDiff({ ...spec(), lookups: [l] }, { ...spec(), lookups: [{ ...l, required: false }] });
+    expect(optional.map((r) => r.key)).toEqual(["lookups", "lookup:otorisasi:required"]);
+    expect(JSON.stringify(rows)).not.toContain("password");
+  });
+  it("fieldError reads a lookup's path", () => {
+    expect(fieldError("Check lookups.0.query: The query must be a plain SELECT: DELETE isn't allowed.")).toEqual({ path: "lookups.0.query", reason: "The query must be a plain SELECT: DELETE isn't allowed." });
+  });
   it("one row per field, mapping or setting that changed; nothing for what stayed", () => {
     const after = spec({
       fields: [{ name: "sid", type: "string", nullable: false, trim: true }, { name: "bal", type: "decimal", nullable: true, trim: true, format: { scale: 4 } }, { name: "on", type: "date", nullable: true, trim: true, format: { date: "yyyyMMdd" } }],
@@ -157,6 +171,7 @@ describe("activitySentence", () => {
     expect(activitySentence(e("source.connection_set", { engine: "postgres" }, { engine: "mysql" }))).toBe("Ayu replaced the connection.");
     expect(activitySentence(e("source.connection_set", { engine: "postgres", tlsOff: { host: "core-db.bank.internal" } }))).toBe("Ayu set the connection. TLS turned off for core-db.bank.internal.");
     expect(activitySentence(e("source.version_create", { version: 2, from: 1 }))).toBe("Ayu started version 2 from version 1.");
+    expect(activitySentence(e("source.lookup_connection_create", { id: "c", engine: "mssql" }))).toBe("Ayu added a lookup connection to SQL Server.");
     expect(activitySentence(e("source.version_update", { version: 2, specHash: "58bc7319" }))).toBe("Ayu edited version 2.");
     expect(activitySentence(e("source.version_submit", { version: 2, specHash: "58bc" }))).toBe("Ayu submitted version 2.");
     expect(activitySentence(e("source.version_approve", { version: 2, retired: 1 }))).toBe("Ayu approved version 2; version 1 retired.");

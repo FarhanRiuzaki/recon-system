@@ -85,6 +85,11 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "lookupSkipped": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          },
           "receivedAt": {
             "type": "string"
           }
@@ -104,6 +109,7 @@
           "rowsNew",
           "rowsQuarantined",
           "rowsDeleted",
+          "lookupSkipped",
           "receivedAt"
         ],
         "additionalProperties": false

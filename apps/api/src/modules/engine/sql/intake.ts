@@ -4,7 +4,7 @@
 import type { Filter } from "@starterkit/shared/contracts/recon";
 import { type SQL, sql } from "drizzle-orm";
 import { approvalRequests } from "../../approvals";
-import { records } from "../../ingest";
+import { rawRows, records } from "../../ingest";
 import { actionRuns, postingGroupItems, postingGroups } from "../../integrations";
 import { matchGroups, matchMembers, reconDays, reconItems } from "../schema";
 import { datesOf, filterSql, type StepCtx } from "./pass";
@@ -103,7 +103,7 @@ export function closeReplacedSql(c: StepCtx, s: 0 | 1): SQL {
       where i.space_id = ${c.spaceId} and not c1.frozen and ${status}
       for update of i skip locked),
   up as (update ${reconItems} i set status = 'closed', version = i.version + 1,
-      break_reason = case when ${deletedAtSource(side, sql`x.rec`, sql`x.bd`)} then ${DELETED} else ${REPLACED} end
+      break_reason = case when ${deletedAtSource(side, sql`x.rec`, sql`x.bd`)} then ${goneReason(side, sql`x.rec`, sql`x.bd`)} else ${REPLACED} end
       from t x where i.space_id = ${c.spaceId} and i.id = x.id and i.business_date = x.bd and i.status in ('open', 'not_required', 'break') and i.version = x.v returning i.business_date as bd)
   select (select count(*) from up)::int as n, ${datesOf("up")}`;
 }
@@ -111,6 +111,21 @@ export function closeReplacedSql(c: StepCtx, s: 0 | 1): SQL {
 export const REPLACED = "Source row replaced";
 /** The reason an item closes when its mutable source deleted the row (the spec's `deleted_when`): no record of its key counts. */
 export const DELETED = "Source row deleted";
+/**
+ * The reason an item closes when its mutable source's row, read again, no longer passes the source's conditions or a
+ * required lookup (owner, 2 Dec): the source voided its record as a deletion does, with a tombstone saying so.
+ */
+export const LEFT_OUT = "Source row no longer passes the source's conditions";
+
+/**
+ * Why record `rec` (of `bd`, side `side`) no longer counts when deletedAtSource says no record of its key does: left out
+ * by the source's conditions when the raw row that voided it says so (raw_rows.void_reason), else deleted at the source.
+ */
+function goneReason(side: StepCtx["sides"][0], rec: SQL, bd: SQL): SQL {
+  return sql`case when exists (select 1 from ${records} r join ${rawRows} t on t.space_id = r.space_id and t.id = r.superseded_by and t.business_date = r.business_date
+      where r.space_id = ${side.sourceSpaceId} and r.source_id = ${side.sourceId} and r.id = ${rec} and r.business_date = ${bd} and t.void_reason = 'conditions')
+    then ${LEFT_OUT} else ${DELETED} end`;
+}
 
 /**
  * Whether record `rec` of business date `bd` of side `side`'s source was deleted at the source: a mutable source
@@ -161,6 +176,10 @@ function keptReason(k: Keyed, ids: SQL, bds: SQL): SQL {
       where p.space_id = ${k.spaceId} and p.item_id = any(${ids}) and pg.status = 'open') then 'action_in_flight'
     when ${postings(sql`(a.status in ('posted', 'timeout') or (a.status = 'failed' and not ${ofMaking}))`)} then 'posting_sent' end`;
 }
+
+/** Why member `m`'s record no longer counts (goneReason), on its side. */
+const memberGoneReason = (sides: StepCtx["sides"], m: string) => sql`(case when ${sql.raw(m)}.side = 'a' then ${goneReason(sides[0], sql.raw(`${m}.rec`), sql.raw(`${m}.bd`))}
+  else ${goneReason(sides[1], sql.raw(`${m}.rec`), sql.raw(`${m}.bd`))} end)`;
 
 /** Whether member `m` (its side, record and date) holds a record deleted at the source, on either side. */
 const memberDeleted = (sides: StepCtx["sides"], m: string) => sql`((${sql.raw(m)}.side = 'a' and ${deletedAtSource(sides[0], sql.raw(`${m}.rec`), sql.raw(`${m}.bd`))})
@@ -214,7 +233,7 @@ export function reverseDeletedByHandSql(c: StepCtx, ids: readonly string[], limi
       where g.space_id = ${c.spaceId} and g.id in (select gid from ok) and g.reversed_by is null returning g.id),
   up as (update ${reconItems} i set
       status = case when i.id in (select id from gone) then 'closed' when i.break_reason is null and ${inWindow} then 'open' else 'break' end,
-      break_reason = case when i.id in (select id from gone) then ${DELETED} when i.break_reason is null and not ${inWindow} then ${NEAR_MISS_NONE} else i.break_reason end,
+      break_reason = case when i.id in (select id from gone) then ${memberGoneReason(c.sides, "x")} when i.break_reason is null and not ${inWindow} then ${NEAR_MISS_NONE} else i.break_reason end,
       break_run_id = case when i.id not in (select id from gone) and i.break_reason is null and not ${inWindow} then ${c.runId}::uuid else i.break_run_id end,
       break_state = case when i.id in (select id from gone) or i.break_reason is null or i.assignee_id is null then null else 'assigned' end,
       resolution = null, state_at = now(), version = i.version + 1

@@ -334,14 +334,13 @@ describe("the source's conditions (owner, 21 Nov: load only clean rows)", () => 
     expect(kept([{ field: "channel", op: "eq", value: "atm" }])).toBe("left");
     expect(kept([{ field: "status", op: "eq", value: "Successful" }, { field: "amount", op: "lt", value: "100" }])).toBe("left");
   });
-  it("the contract refuses a comparison on text, a day on a non-date column, and conditions on rows that can change", async () => {
+  it("the contract refuses a comparison on text and a day on a non-date column; rows that can change may have conditions (owner, 2 Dec)", async () => {
     const { SourceSpec: Spec } = await import("@starterkit/shared/contracts/sources");
     const issues = (s: SourceSpec) => (Spec.safeParse(s).error?.issues ?? []).map((i) => i.message);
     expect(issues(spec([{ field: "status", op: "gt", value: "a" }]))).toEqual(['Greater or less than compares numbers and dates; "status" is string']);
     expect(issues(spec([{ field: "amount", op: "eq", value: "today" }]))).toEqual(['"today" is a day; "amount" is decimal']);
     expect(issues(spec([{ field: "nope", op: "not_null" }]))).toEqual(['"nope" is not a column or computed column']);
-    expect(issues({ ...spec([{ field: "status", op: "not_null" }]), mutable: true, key_fields: ["ref"] }))
-      .toContain("Rows that can change can't be left out by conditions: a row that stops meeting them would stay as it was. Filter in the recon instead.");
+    expect(issues({ ...spec([{ field: "status", op: "not_null" }]), mutable: true, key_fields: ["ref"] })).toEqual([]);
   });
 });
 
@@ -373,8 +372,38 @@ describe("deletedRow (spec deleted_when: a soft delete at the source)", () => {
     expect(deletedRow(row({ deleted_at: "2026-11-03T00:00:00Z", ref: "" }), spec, ctx)).toMatchObject({ ok: false, reasons: { k: expect.any(String) } }); // the key is computed from ref
   });
 
-  it("the preview counts deleted rows apart from records", () => {
-    const p = previewRows(spec, [row({}), row({ ref: "R2", deleted_at: "2026-11-03T00:00:00Z", amt: "" }), row({ ref: "R3", deleted_at: "nope" })], idDefault);
+  it("the preview counts deleted rows apart from records", async () => {
+    const p = await previewRows(spec, [row({}), row({ ref: "R2", deleted_at: "2026-11-03T00:00:00Z", amt: "" }), row({ ref: "R3", deleted_at: "nope" })], idDefault);
     expect([p.lines, p.ok, p.deleted, p.quarantined]).toEqual([3, 1, 1, 1]);
+  });
+});
+
+describe("lookup values in the mapping (spec 2026-12-01)", () => {
+  const base: SourceSpec = {
+    fields: [{ name: "ref", type: "string", nullable: false, trim: true }, { name: "d", type: "date", nullable: false, trim: true }],
+    mapping: { business_date: { field: "d" }, ext_ref: { field: "ref" }, attrs: {} }, derive: {}, key_fields: ["ref"], mutable: false, calendar: "id-default",
+    input: { kind: "db_watermark", table: "t", watermark: { column: "d", id_columns: ["ref"] }, chunk: 10 },
+  };
+  const lookup = { name: "x", connection: "01a23297-994c-7098-9600-94dc500406c4", keys: [{ as: "ref", from: "row.ref" }], query: ["SELECT k._k, t.v AS v", ":keys k JOIN t ON t.r = k.ref"].join(" FROM "), columns: ["v"], required: false };
+  const raw = { ref: "R1", d: "2026-11-02" };
+
+  it("an expression giving null quarantines as before in a source without lookups; one reading an empty lookup value stores null", () => {
+    const nullCel: SourceSpec = { ...base, mapping: { ...base.mapping, attrs: { n: { cel: "row.ref == 'R1' ? dyn(null) : 'x'" } } } };
+    expect(toRecord(raw, nullCel, ctx)).toEqual({ ok: false, reasons: { "attrs.n": "attrs.n: the expression has no value" } });
+    const withLookup: SourceSpec = { ...base, lookups: [lookup], mapping: { ...base.mapping, attrs: { v: { cel: "lookup.x.v" }, n: { cel: "row.ref == 'R1' ? dyn(null) : 'x'" } } } };
+    expect(toRecord(raw, withLookup, { ...ctx, lookup: { x: null } })).toEqual({ ok: false, reasons: { "attrs.n": "attrs.n: the expression has no value" } });
+    const onlyLookup: SourceSpec = { ...base, lookups: [lookup], mapping: { ...base.mapping, attrs: { v: { cel: "lookup.x.v" } } } };
+    const r = toRecord(raw, onlyLookup, { ...ctx, lookup: { x: null } });
+    expect(r.ok && r.record.attrs).toEqual({ v: null });
+  });
+
+  it("a mutable source with lookups hashes the row with its lookup values; an immutable one hashes the raw row only", () => {
+    const hash = (s: SourceSpec, v: string | null) => { const r = toRecord(raw, s, { ...ctx, lookup: { x: v === null ? null : { v } } }); return r.ok ? r.record.row_hash : ""; };
+    const mutable: SourceSpec = { ...base, mutable: true, lookups: [lookup] };
+    expect(hash(mutable, "S")).not.toBe(hash(mutable, "X"));
+    expect(hash(mutable, "S")).toBe(hash(mutable, "S"));
+    const fixed: SourceSpec = { ...base, lookups: [lookup] };
+    expect(hash(fixed, "S")).toBe(hash(fixed, "X"));
+    expect(hash(fixed, "S")).toBe(hash(base, null)); // as a source without lookups hashes it
   });
 });

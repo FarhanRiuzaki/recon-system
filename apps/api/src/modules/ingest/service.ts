@@ -32,13 +32,15 @@ import { likeEscape, one, pageQuery } from "../../kernel/pagination";
 import { ensureMonthPartitions } from "../../kernel/partitions";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
-import { calendars, pauseSource, sourceConnections, sources, sourceShares, sourceVersions } from "../sources";
+import { calendars, lookupConnections, pauseSource, sourceConnections, sources, sourceShares, sourceVersions } from "../sources";
 import { isSpaceArchived, withSpace } from "../spaces";
 import { type Column, type Connector, ConnectorError, connectorFor, type From, lookbackOf, type Row, type Secret } from "./connectors";
 import { familyOf, isTimeType } from "./connectors/dialect";
 import { type Added, insertBatch, insertTombstones, makePartitions, MissingPartition, rawHashOf, recordsOfKeys, supersede } from "./copy";
 import { completeFiles, InboxError, inboxFile, sha256Of } from "./inbox";
-import { type Calendar, deletedRow, fileDateOf, makeCalendar, toRecord } from "./map";
+import { type Calendar, deletedRow, fileDateOf, makeCalendar, type MapContext, naturalKeyOf, toRecord } from "./map";
+import { type Looked, type LookupConnection, lookupRunner, type LookupRunner } from "./lookup";
+import type { LookupEngine } from "@starterkit/shared/lookups";
 import { readRows } from "./read";
 import { DEFAULT_TIMEZONE } from "./coerce";
 import { sourceHealth } from "./health";
@@ -85,6 +87,13 @@ export const ingestHooks = {
       tls: o.tls, connectTimeoutSeconds: o.connectTimeoutSeconds, statementTimeoutMs: loadWorkerConfig(process.env).JOB_STATEMENT_TIMEOUT_MS,
     });
   },
+  /** The connector of a lookup connection (spec 2026-12-01 §5), each query bounded by LOOKUP_TIMEOUT_MS. */
+  lookupConnect: (c: StoredConnection): Connector => {
+    const o = c.options as { tls: boolean; connectTimeoutSeconds: number };
+    return connectorFor(c.engine as DbEngine, JSON.parse(decryptSecret(c.secretEnc)) as Secret, {
+      tls: o.tls, connectTimeoutSeconds: o.connectTimeoutSeconds, statementTimeoutMs: loadWorkerConfig(process.env).LOOKUP_TIMEOUT_MS,
+    });
+  },
 };
 
 const inScope = <T>(s: Scope, on: Tx, fn: (tx: InTx) => Promise<T>) => withSpace({ spaceIds: [s.spaceId], userId: null }, fn, on);
@@ -96,6 +105,8 @@ export const currentRecord = (tx: Tx) => and(isNull(records.supersededBy), or(is
 type Loaded = {
   status: string; versionId: string; spec: SourceSpec; calendar: Calendar;
   cursor: typeof sourceCursors.$inferSelect | undefined; conn: StoredConnection | undefined;
+  /** The lookup connections the spec names, by id (none without lookups). */
+  lookupConns: Map<string, StoredConnection>;
 };
 
 /**
@@ -115,7 +126,25 @@ async function load(tx: InTx, s: Scope): Promise<Loaded | null> {
   const [cursor] = await tx.select().from(sourceCursors).where(and(eq(sourceCursors.spaceId, s.spaceId), eq(sourceCursors.sourceId, s.sourceId)));
   const [conn] = await tx.select({ engine: sourceConnections.engine, options: sourceConnections.options, secretEnc: sourceConnections.secretEnc })
     .from(sourceConnections).where(and(eq(sourceConnections.spaceId, s.spaceId), eq(sourceConnections.sourceId, s.sourceId)));
-  return { status: src.status, versionId: v.id, spec, calendar: makeCalendar(cal), cursor, conn };
+  const named = [...new Set((spec.lookups ?? []).map((x) => x.connection))];
+  const lookupConns = new Map(named.length ? (await tx.select({ id: lookupConnections.id, engine: lookupConnections.engine, options: lookupConnections.options, secretEnc: lookupConnections.secretEnc })
+    .from(lookupConnections).where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.sourceId), inArray(lookupConnections.id, named))))
+    .map(({ id, ...c }) => [id, c] as const) : []);
+  return { status: src.status, versionId: v.id, spec, calendar: makeCalendar(cal), cursor, conn, lookupConns };
+}
+
+/**
+ * The lookups of `l`'s version for one run, over the worker's lookup connectors; null for a version without lookups. A
+ * required lookup that finds none of a batch's keys fails the run (its table empty or reloading: lookup.ts guard).
+ */
+function runnerOf(l: Loaded): LookupRunner | null {
+  if (!l.spec.lookups?.length) return null;
+  return lookupRunner(l.spec, new Map([...l.lookupConns].map(([id, c]): [string, LookupConnection] => [id, { engine: c.engine as LookupEngine, connect: () => ingestHooks.lookupConnect(c) }])), { guard: true });
+}
+
+/** The lookups for `lines` (a pull's page, a snapshot's, a file's batch), in line order; undefined without lookups. */
+async function lookupLines(r: LookupRunner | null, lines: Line[], ctx: MapContext, cached = false): Promise<Looked[] | undefined> {
+  return r ? r.run(lines.map((x) => (x.ok ? x.raw : null)), ctx, { cached }) : undefined;
 }
 
 /** Writes the cursor; `completeThrough` only moves forward; clearing `lastError` clears the drift that came with it. */
@@ -167,8 +196,8 @@ type Origin = {
  * quarantined before and read again (a pull's look back: stored once, quarantine_rows_pull_key); rows deleted at the
  * source that voided a record.
  */
-type Counts = { total: number; ok: number; added: number; quarantined: number; again: number; deleted: number };
-const newCounts = (): Counts => ({ total: 0, ok: 0, added: 0, quarantined: 0, again: 0, deleted: 0 });
+type Counts = { total: number; ok: number; added: number; quarantined: number; again: number; deleted: number; lookupSkipped: number };
+const newCounts = (): Counts => ({ total: 0, ok: 0, added: 0, quarantined: 0, again: 0, deleted: 0, lookupSkipped: 0 });
 
 type CountKind = "records" | "quarantined";
 /** Business date → how many, from a list of dates (each `sign`). */
@@ -186,6 +215,9 @@ async function tally(tx: InTx, s: Scope, kind: CountKind, by: Map<string, number
 
 const sha256Hex = (text: string) => new Bun.CryptoHasher("sha256").update(text).digest("hex");
 
+/** How a key's last line of a batch ends: voiding its record (the line's raw row, and why), or not (`deleted` null). */
+type Ends = { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null; why?: "deleted" | "left" | "lookup" };
+
 /**
  * Maps `lines` and writes them (rows, records, quarantine) in `tx`; mutable sources supersede what changed.
  *
@@ -199,22 +231,35 @@ const sha256Hex = (text: string) => new Bun.CryptoHasher("sha256").update(text).
  * the value, a row whose record was stored before (same hash: a file sent again, a source without an updated_at) is
  * stored once more under a hash that carries what voided it (restoreVoided), so the engine reads it as new.
  */
-async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[], counts: Counts): Promise<void> {
+async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[], counts: Counts, looked?: Looked[]): Promise<void> {
   const raw: (typeof rawRows.$inferInsert)[] = [], recs: (typeof records.$inferInsert)[] = [], quarantine: (typeof quarantineRows.$inferInsert)[] = [];
   const names = l.spec.fields.map((f) => f.name);
   const qDate = o.businessDate ?? (o.fileName ? fileDateOf(o.fileName) : null);
   const base = { spaceId: s.spaceId, sourceId: s.sourceId, origin: o.origin, originId: o.originId };
   const nth = new Map<string, number>(); // this batch's counts, kept in o.seen once its rows are written
   const deletedBy = l.spec.mutable && !o.snapshotId ? l.spec.deleted_when?.field : undefined;
-  // natural key → how its last line in this batch ends: deleted (with that line's raw row, its date the voided record's) or not
-  const ends = new Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>();
+  // a row of a mutable source read again that no longer passes its conditions or a required lookup voids its key's
+  // record (owner, 2 Dec), as a row deleted at the source does; a key with no record stores nothing (skipped as before)
+  const voiding = !!l.spec.mutable && !o.snapshotId && (!!deletedBy || !!l.spec.keep?.length || !!l.spec.lookups?.some((x) => x.required));
+  // natural key → how its last line in this batch ends: voided (with that line's raw row, its date the voided record's,
+  // and why: deleted at the source, left out by the conditions, or no match in a required lookup) or not
+  const ends = new Map<string, Ends>();
+  const ctx: MapContext = { calendar: l.calendar, fileName: o.fileName, arrivedDate: o.businessDate };
+  /** The row `x` as its key's tombstone, when the source voids by conditions and its key can be read; else false. */
+  const voids = (x: Extract<Line, { ok: true }>, why: "left" | "lookup"): boolean => {
+    if (!voiding) return false;
+    const k = naturalKeyOf(x.raw, l.spec, ctx);
+    if (!k?.ok) return false;
+    ends.set(k.natural_key, { deleted: { id: Bun.randomUUIDv7(), ...base, snapshotId: null, lineNo: x.line, payload: x.raw, rowHash: k.row_hash, voidReason: "conditions" }, why });
+    return true;
+  };
   const from: Extract<Line, { ok: true }>[] = []; // the line of each of `recs`
-  let deletedLines = 0;
-  for (const x of lines) {
+  let deletedLines = 0, skippedLines = 0;
+  for (const [i, x] of lines.entries()) {
     // deleted at the source: only the key is read, never the mapping or the conditions
     const del = x.ok && deletedBy ? deletedRow(x.raw, l.spec, { calendar: l.calendar, fileName: o.fileName, arrivedDate: o.businessDate }) : null;
     if (del?.ok) {
-      ends.set(del.natural_key, { deleted: { id: Bun.randomUUIDv7(), ...base, snapshotId: null, lineNo: x.line, payload: x.ok ? x.raw : {}, rowHash: del.row_hash } });
+      ends.set(del.natural_key, { deleted: { id: Bun.randomUUIDv7(), ...base, snapshotId: null, lineNo: x.line, payload: x.ok ? x.raw : {}, rowHash: del.row_hash }, why: "deleted" });
       deletedLines++;
       continue;
     }
@@ -223,10 +268,20 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
       quarantine.push({ id: Bun.randomUUIDv7(), ...base, lineNo: x.line, raw: text, rawHash: rawHashOf(text), reasons: del.reasons, businessDate: qDate });
       continue;
     }
+    // the lookups (spec 2026-12-01 §4): a required one without a match skips the row (counted), a key that can't be
+    // sent quarantines it; else the row carries its values to the conditions, the mapping and its raw row
+    const lk = x.ok ? looked?.[i] : undefined;
+    if (lk?.kind === "skipped" && x.ok) { skippedLines++; voids(x, "lookup"); continue; }
+    if (lk?.kind === "quarantine" && x.ok) {
+      const text = o.text(names.map((n) => x.raw[n] ?? ""));
+      quarantine.push({ id: Bun.randomUUIDv7(), ...base, lineNo: x.line, raw: text, rawHash: rawHashOf(text), reasons: lk.reasons, businessDate: qDate });
+      continue;
+    }
+    const values = lk?.kind === "values" ? lk.values : undefined;
     let reasons = x.ok ? null : x.reasons;
-    const r = x.ok ? toRecord(x.raw, l.spec, { calendar: l.calendar, fileName: o.fileName, arrivedDate: o.businessDate }) : null;
+    const r = x.ok ? toRecord(x.raw, l.spec, { ...ctx, lookup: values }) : null;
     // left out by the source's conditions: counted in the total only (total − ok − quarantined), never stored
-    if (r && !r.ok && r.left) continue;
+    if (r && !r.ok && r.left) { if (x.ok) voids(x, "left"); continue; }
     if (r && !r.ok) reasons = r.reasons;
     else if (r?.ok && o.businessDate && r.record.business_date !== o.businessDate) {
       reasons = { business_date: `business_date: ${r.record.business_date} is not the snapshot's date ${o.businessDate}` };
@@ -245,9 +300,9 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
       nth.set(k, n);
       if (n > 1) c.row_hash = sha256Hex(`${c.row_hash}#${n}`);
     }
-    if (deletedBy && c.natural_key !== null) ends.set(c.natural_key, { deleted: null });
+    if (voiding && c.natural_key !== null) ends.set(c.natural_key, { deleted: null });
     from.push(x);
-    raw.push({ id: Bun.randomUUIDv7(), ...base, snapshotId: o.snapshotId, lineNo: x.line, payload: x.raw, rowHash: c.row_hash, businessDate: c.business_date });
+    raw.push({ id: Bun.randomUUIDv7(), ...base, snapshotId: o.snapshotId, lineNo: x.line, payload: x.raw, lookups: values ?? null, rowHash: c.row_hash, businessDate: c.business_date });
     recs.push({
       id: Bun.randomUUIDv7(), spaceId: s.spaceId, sourceId: s.sourceId, sourceVersionId: l.versionId, businessDate: c.business_date, bdayIndex: c.bday_index,
       extRef: c.ext_ref, accountRef: c.account_ref, amountMinor: c.amount_minor, currency: c.currency, direction: c.direction,
@@ -257,8 +312,11 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
   }
   let moot = 0;
   if (!o.snapshotId) {
+    const why = new Map([...ends].map(([k, e]) => [k, e.why]));
     const h = await holdSignedOff(tx, s, l, o, { raw, recs, from, ends, quarantine, names });
-    deletedLines -= h.deletions;
+    // a held deletion was counted read OK, a held lookup skip as skipped: each is a quarantined line now
+    deletedLines -= h.held.filter((k) => why.get(k) === "deleted").length;
+    skippedLines -= h.held.filter((k) => why.get(k) === "lookup").length;
     moot = h.moot;
   }
   const written = await insertBatch(tx, raw, recs, quarantine);
@@ -269,6 +327,7 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
   // a pulled line has no business date of its own: it counts on the day it arrived (as the read model always did)
   await tally(tx, s, "quarantined", byDate(quarantined.map((q) => q.businessDate ?? todayIn(q.createdAt))));
   counts.total += lines.length;
+  counts.lookupSkipped += skippedLines;
   counts.ok += recs.length + deletedLines + moot;
   counts.quarantined += quarantined.length;
   counts.again += quarantine.length - quarantined.length;
@@ -278,7 +337,7 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
     counts.added += added.length;
     return;
   }
-  if (deletedBy) added = [...added, ...await restoreVoided(tx, s, raw, recs, added, ends)];
+  if (voiding) added = [...added, ...await restoreVoided(tx, s, raw, recs, added, ends)];
   counts.added += added.length;
   const current = byDate(added.map((a) => a.businessDate));
   const changed: string[] = [];
@@ -289,9 +348,13 @@ async function writeLines(tx: InTx, s: Scope, l: Loaded, o: Origin, lines: Line[
     byDate(replaced.map((r) => r.businessDate), -1, current);
     changed.push(...replaced.map((r) => r.id));
   }
-  if (deletedBy) {
+  if (voiding) {
     const voided = await voidDeleted(tx, s, ends);
     counts.deleted += voided.rows;
+    // a row that voided its key's record by the conditions or a lookup counts as read OK and voided (`deleted`), no
+    // longer as left out or skipped
+    counts.ok += voided.left + voided.lookup;
+    counts.lookupSkipped -= voided.lookup;
     byDate(voided.records.map((r) => r.businessDate), -1, current);
     changed.push(...voided.records.map((r) => r.id));
   }
@@ -321,18 +384,18 @@ async function closedFor(tx: InTx, s: Scope, o: Origin, since: string | null): P
  * is never held: dedup drops it. The source's signed-off dates are read once per transaction (closedFor; from the
  * batch's first date for a source whose rows never change); when it has none, that read is all it costs. Only then,
  * for a source whose rows change, the current record of each key (records_current_key) says the date a change or a
- * deletion would touch. Takes the rows out of `raw`/`recs`/`from` (kept index by index) and `ends`; answers how many
- * deleted lines it held and how many lines it dropped as moot (they count as read OK).
+ * deletion would touch. Takes the rows out of `raw`/`recs`/`from` (kept index by index) and `ends`; answers the
+ * keys whose voiding line it held and how many lines it dropped as moot (they count as read OK).
  */
 async function holdSignedOff(tx: InTx, s: Scope, l: Loaded, o: Origin, b: {
   raw: (typeof rawRows.$inferInsert)[]; recs: (typeof records.$inferInsert)[]; from: Extract<Line, { ok: true }>[];
-  ends: Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>; quarantine: (typeof quarantineRows.$inferInsert)[]; names: string[];
-}): Promise<{ deletions: number; moot: number }> {
+  ends: Map<string, Ends>; quarantine: (typeof quarantineRows.$inferInsert)[]; names: string[];
+}): Promise<{ held: string[]; moot: number }> {
   const gone = [...b.ends].flatMap(([key, e]) => (e.deleted ? [{ key, raw: e.deleted }] : []));
-  if (!b.recs.length && !gone.length) return { deletions: 0, moot: 0 };
+  if (!b.recs.length && !gone.length) return { held: [], moot: 0 };
   const since = l.spec.mutable || !b.recs.length ? null : b.recs.reduce((m, r) => (r.businessDate < m ? r.businessDate : m), b.recs[0]!.businessDate);
   const closed = await closedFor(tx, s, o, since);
-  if (!closed.size) return { deletions: 0, moot: 0 };
+  if (!closed.size) return { held: [], moot: 0 };
   const keys = [...gone.map((g) => g.key), ...b.recs.flatMap((r) => (r.naturalKey ? [r.naturalKey] : []))];
   const was = l.spec.mutable && keys.length ? await recordsOfKeys(tx, s.spaceId, s.sourceId, keys) : new Map<string, { businessDate: string }>();
   const shut = (d: string | undefined) => (d !== undefined && closed.has(d) ? d : null);
@@ -369,15 +432,15 @@ async function holdSignedOff(tx: InTx, s: Scope, l: Loaded, o: Origin, b: {
     // held, or moot under its key's last line that applies
     b.recs.splice(i, 1); b.raw.splice(i, 1); b.from.splice(i, 1);
   }
-  let deletions = 0;
+  const heldGone: string[] = [];
   for (const g of gone) {
     const held = last.get(g.key)!.held;
     if (!held) continue;
     hold(g.raw.lineNo, g.raw.payload as Record<string, string | null>, held);
-    deletions++;
+    heldGone.push(g.key);
   }
   for (const [key, x] of last) if (x.held) b.ends.delete(key);
-  return { deletions, moot };
+  return { held: heldGone, moot };
 }
 
 /**
@@ -418,22 +481,24 @@ async function restoreVoided(
  * tombstone (its hash carries the record it voids) and voids every current record of the key. Answers how many rows
  * voided a record and the records voided.
  */
-async function voidDeleted(tx: InTx, s: Scope, ends: Map<string, { deleted: Omit<typeof rawRows.$inferInsert, "businessDate"> | null }>): Promise<{ rows: number; records: { id: string; businessDate: string }[] }> {
-  const gone = [...ends].flatMap(([key, e]) => (e.deleted ? [{ key, raw: e.deleted }] : []));
-  if (!gone.length) return { rows: 0, records: [] };
+async function voidDeleted(tx: InTx, s: Scope, ends: Map<string, Ends>): Promise<{ rows: number; left: number; lookup: number; records: { id: string; businessDate: string }[] }> {
+  const gone = [...ends].flatMap(([key, e]) => (e.deleted ? [{ key, raw: e.deleted, why: e.why }] : []));
+  if (!gone.length) return { rows: 0, left: 0, lookup: 0, records: [] };
   const live = await recordsOfKeys(tx, s.spaceId, s.sourceId, gone.map((g) => g.key));
-  const keyOf = new Map<string, string>(), tombs: (typeof rawRows.$inferInsert)[] = [];
+  const keyOf = new Map<string, string>(), whyOf = new Map<string, Ends["why"]>(), tombs: (typeof rawRows.$inferInsert)[] = [];
   for (const g of gone) {
     const rec = live.get(g.key);
     if (!rec) continue; // nothing counts under this key: a deletion stores nothing
     const t = { ...g.raw, businessDate: rec.businessDate, rowHash: sha256Hex(`${g.raw.rowHash}#deleted#${rec.id}`) };
     tombs.push(t);
     keyOf.set(t.id!, g.key);
+    whyOf.set(t.id!, g.why);
   }
-  if (!tombs.length) return { rows: 0, records: [] };
+  if (!tombs.length) return { rows: 0, left: 0, lookup: 0, records: [] };
   const stored = await insertTombstones(tx, tombs);
   const voided = await supersede(tx, s.spaceId, s.sourceId, stored.map((t) => ({ key: keyOf.get(t.id)!, id: t.id })));
-  return { rows: stored.length, records: voided };
+  const n = (w: Ends["why"]) => stored.filter((t) => whyOf.get(t.id) === w).length;
+  return { rows: stored.length, left: n("left"), lookup: n("lookup"), records: voided };
 }
 
 /**
@@ -512,6 +577,7 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
   const tally = refusalTally();
   const target = targetOfConnection(l.conn);
   const conn = l.conn;
+  let lookups: LookupRunner | null = null;
   try {
     return await tally.run(async () => {
       c = ingestHooks.connect(conn);
@@ -535,9 +601,13 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
         const last = page[page.length - 1]!;
         const mark = { watermark: last[wm.column]!, watermarkId: idText(wm.id_columns, wm.id_columns.map((c) => last[c]!)) };
         const lines = page.map((raw) => ({ line: ++n, ok: true as const, raw }));
+        // the page's lookups before its transaction: one that fails ends the pull here, nothing of the page written and
+        // the cursor where the page before left it (spec 2026-12-01 §4 step 6)
+        lookups ??= runnerOf(l);
+        const looked = await lookupLines(lookups, lines, { calendar: l.calendar });
         await withPartitions(on, () => inScope(s, on, async (tx) => {
           await sourceLock(tx, s.sourceId);
-          await writeLines(tx, s, l, origin, lines, counts);
+          await writeLines(tx, s, l, origin, lines, counts, looked);
           const [was] = baseline ? [] : await tx.select({ ct: sourceCursors.completeThrough }).from(sourceCursors).where(and(eq(sourceCursors.spaceId, s.spaceId), eq(sourceCursors.sourceId, s.sourceId)));
           const ct = completeThroughOf(mark.watermark, lookbackSeconds, wmField);
           await setCursor(tx, s, { ...mark, lastSuccessAt: new Date(), lastError: null }, ct);
@@ -555,10 +625,14 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
     return r;
   } finally {
     await (c as Connector | null)?.close();
+    await (lookups as LookupRunner | null)?.close();
     // the history never fails the pull
-    await recordPull(s, on, { id, started, from: startedFrom, counts, reached, ...outcome, refused: tally.refused(), target }).catch(() => {});
+    await recordPull(s, on, { id, started, from: startedFrom, counts, reached, ...outcome, refused: tally.refused((t) => sameTarget(t, target)), target }).catch(() => {});
   }
 }
+
+/** Whether a refusal was of the pull's own source database (its lookups' databases have their own, logged: db-retry.ts). */
+const sameTarget = (a: DbTarget, b: DbTarget) => (a.host ?? "").toLowerCase() === (b.host ?? "").toLowerCase() && a.database === b.database;
 
 /** Where a stored connection goes, as a pull's history row names it: host and database only; nulls when unreadable. */
 function targetOfConnection(c: StoredConnection): DbTarget {
@@ -579,8 +653,8 @@ async function recordPull(s: Scope, on: Tx, p: {
   await inScope(s, on, async (tx) => {
     await tx.insert(sourcePulls).values({
       id: p.id, ...s, startedAt: p.started, finishedAt: new Date(), status: p.status, rows: p.counts.total, added: p.counts.added, deleted: p.counts.deleted,
-      quarantined: p.counts.quarantined, leftOut: Math.max(0, p.counts.total - p.counts.ok - p.counts.quarantined - p.counts.again), watermark: p.reached, error: p.error,
-      startedFrom: p.from, refused: p.refused ?? 0, targetHost: p.target?.host ?? null, targetDatabase: p.target?.database ?? null,
+      quarantined: p.counts.quarantined, leftOut: Math.max(0, p.counts.total - p.counts.ok - p.counts.quarantined - p.counts.again - p.counts.lookupSkipped), watermark: p.reached, error: p.error,
+      startedFrom: p.from, refused: p.refused ?? 0, lookupSkipped: p.counts.lookupSkipped, targetHost: p.target?.host ?? null, targetDatabase: p.target?.database ?? null,
     });
     await tx.delete(sourcePulls).where(and(eq(sourcePulls.spaceId, s.spaceId), eq(sourcePulls.sourceId, s.sourceId),
       sql`${sourcePulls.startedAt} < now() - make_interval(days => ${PULL_DAYS})`));
@@ -684,6 +758,7 @@ export async function snapshotSource(s: Scope, businessDate: string, on: Tx): Pr
   if (!started) return "day_closed";
   const counts = newCounts();
   const c = ingestHooks.connect(l.conn);
+  const lookups = runnerOf(l);
   let drift: Drift | null = null;
   try {
     drift = (await checkColumns(s, on, l, c, { query, businessDate }, [])).drift;
@@ -692,7 +767,8 @@ export async function snapshotSource(s: Scope, businessDate: string, on: Tx): Pr
     let n = 0;
     for await (const page of c.pullSnapshot(query, businessDate, { columns: l.spec.fields.map((f) => f.name), chunk: SNAPSHOT_CHUNK })) {
       const lines = page.map((raw) => ({ line: ++n, ok: true as const, raw }));
-      await withPartitions(on, () => inScope(s, on, (tx) => writeLines(tx, s, l, origin, lines, counts)));
+      const looked = await lookupLines(lookups, lines, { calendar: l.calendar, arrivedDate: businessDate });
+      await withPartitions(on, () => inScope(s, on, (tx) => writeLines(tx, s, l, origin, lines, counts, looked)));
     }
     const kept = await inScope(s, on, async (tx) => {
       await sourceLock(tx, s.sourceId);
@@ -728,6 +804,7 @@ export async function snapshotSource(s: Scope, businessDate: string, on: Tx): Pr
     return connectorFailed(s, on, e, `Snapshot ${businessDate}: `, drift);
   } finally {
     await c.close();
+    await lookups?.close();
   }
 }
 
@@ -744,16 +821,20 @@ export async function scanSource(s: Scope, on: Tx, now = Date.now()): Promise<In
     return [];
   }
   if (!found.length) return [];
-  const seen = await inScope(s, on, (tx) => tx.select({ name: sourceFiles.name, size: sourceFiles.size, at: sourceFiles.modifiedAt }).from(sourceFiles)
+  const seen = await inScope(s, on, (tx) => tx.select({ name: sourceFiles.name, size: sourceFiles.size, at: sourceFiles.modifiedAt, retryAt: sourceFiles.retryAt }).from(sourceFiles)
     .where(and(eq(sourceFiles.spaceId, s.spaceId), eq(sourceFiles.sourceId, s.sourceId), inArray(sourceFiles.name, found.map((f) => f.name)))));
   const key = (name: string, size: number, at: number) => `${name}\u0000${size}\u0000${at}`;
-  const known = new Set(seen.map((x) => key(x.name, x.size, x.at.getTime())));
+  // a file whose lookup failed is seen until its retry is due (lookupRetry), then read again
+  const known = new Set(seen.filter((x) => !x.retryAt || x.retryAt.getTime() > now).map((x) => key(x.name, x.size, x.at.getTime())));
   const out: InboxFile[] = [];
   for (const f of found.filter((x) => !known.has(key(x.name, x.size, x.modifiedAt)))) {
     out.push({ name: f.name, size: f.size, modifiedAt: f.modifiedAt, sha256: await sha256Of(Bun.file(f.path).stream()) });
   }
   return out;
 }
+
+/** When a file whose lookup failed is read again: 15 minutes after its first try, then every hour. */
+export const lookupRetry = (attempts: number) => (attempts <= 1 ? { ms: 15 * 60_000, text: "15 minutes" } : { ms: 60 * 60_000, text: "an hour" });
 
 /** A fault of the whole file: it is recorded failed with `message`; `schema` = its layout changed, which also pauses the source (with `drift` per column when known). */
 class FileFailure extends Error {
@@ -785,12 +866,29 @@ export async function ingestFile(s: Scope, f: InboxFile, on: Tx): Promise<"inges
   }
   const row = { id: Bun.randomUUIDv7(), ...s, name: f.name, sha256: f.sha256, size: f.size, modifiedAt: new Date(f.modifiedAt), businessDate: fileDateOf(f.name) };
   const mine = and(eq(sourceFiles.spaceId, s.spaceId), eq(sourceFiles.sourceId, s.sourceId));
+  const arrival = and(mine, eq(sourceFiles.name, f.name), eq(sourceFiles.size, f.size), eq(sourceFiles.modifiedAt, row.modifiedAt));
+  const lookups = runnerOf(l);
+  const ctx: MapContext = { calendar: l.calendar, fileName: f.name };
+  const excelMaxMb = loadWorkerConfig(process.env).EXCEL_MAX_MB;
   try {
+    // the file's lookups first, outside the write transaction and the source's lock: every key of the file is asked
+    // (the answers kept for the run), so the write below asks nothing and holds no transaction open on another
+    // database. A lookup that fails here writes nothing of the file.
+    if (lookups) {
+      let batch: Line[] = [];
+      for await (const line of readRows(Bun.file(file).stream(), input.format, l.spec.fields.map((x) => x.name), { excelMaxMb })) {
+        if (!line.ok && line.fatal) break; // the write's read says so, and records the file failed
+        batch.push(line);
+        if (batch.length >= FILE_BATCH) { await lookupLines(lookups, batch, ctx); batch = []; }
+      }
+      if (batch.length) await lookupLines(lookups, batch, ctx);
+    }
     return await withPartitions(on, () => inScope(s, on, async (tx) => {
       await sourceLock(tx, s.sourceId);
-      const [arrived] = await tx.select({ id: sourceFiles.id }).from(sourceFiles)
-        .where(and(mine, eq(sourceFiles.name, f.name), eq(sourceFiles.size, f.size), eq(sourceFiles.modifiedAt, row.modifiedAt)));
-      if (arrived) return "skipped" as const;
+      const [arrived] = await tx.select({ id: sourceFiles.id, retryAt: sourceFiles.retryAt }).from(sourceFiles).where(arrival);
+      if (arrived && (!arrived.retryAt || arrived.retryAt.getTime() > Date.now())) return "skipped" as const;
+      // a failed try whose retry is due: read again now (its row goes; this try writes the file's own)
+      if (arrived) await tx.delete(sourceFiles).where(and(mine, eq(sourceFiles.id, arrived.id)));
       const [same] = await tx.select({ id: sourceFiles.id }).from(sourceFiles).where(and(mine, eq(sourceFiles.sha256, f.sha256), eq(sourceFiles.status, "ingested")));
       if (same) {
         await tx.insert(sourceFiles).values({ ...row, status: "rejected", reason: "Same file already ingested", versionOf: same.id });
@@ -802,23 +900,42 @@ export async function ingestFile(s: Scope, f: InboxFile, on: Tx): Promise<"inges
       const counts = newCounts();
       const h = new Bun.CryptoHasher("sha256");
       let batch: Line[] = [];
-      for await (const line of readRows(hashed(Bun.file(file).stream(), h), input.format, l.spec.fields.map((x) => x.name), { excelMaxMb: loadWorkerConfig(process.env).EXCEL_MAX_MB })) {
+      // the lookups' answers as asked above (`cached`): nothing is asked inside this transaction
+      const write = async (lines: Line[]) => writeLines(tx, s, l, origin, lines, counts, await lookupLines(lookups, lines, ctx, true));
+      for await (const line of readRows(hashed(Bun.file(file).stream(), h), input.format, l.spec.fields.map((x) => x.name), { excelMaxMb })) {
         if (!line.ok && line.fatal) throw new FileFailure(Object.values(line.reasons)[0] ?? "The file can't be read.", line.fatal === "schema", line.drift);
         batch.push(line);
-        if (batch.length >= FILE_BATCH) { await writeLines(tx, s, l, origin, batch, counts); batch = []; }
+        if (batch.length >= FILE_BATCH) { await write(batch); batch = []; }
       }
-      if (batch.length) await writeLines(tx, s, l, origin, batch, counts);
+      if (batch.length) await write(batch);
       // a file still being written when the scan hashed it: not recorded, so its next arrival is read again
       if (h.digest("hex") !== f.sha256) throw new Error("ingest: the file changed after the scan hashed it");
       await tx.insert(sourceFiles).values({
         ...row, status: "ingested", version: (prev?.version ?? 0) + 1, versionOf: prev?.id ?? null,
-        rowsTotal: counts.total, rowsOk: counts.ok, rowsNew: counts.added, rowsQuarantined: counts.quarantined, rowsDeleted: counts.deleted,
+        rowsTotal: counts.total, rowsOk: counts.ok, rowsNew: counts.added, rowsQuarantined: counts.quarantined, rowsDeleted: counts.deleted, lookupSkipped: counts.lookupSkipped,
       });
       await setCursor(tx, s, { lastSuccessAt: new Date(), lastError: null }, row.businessDate ? endOfDay(row.businessDate) : null);
       if (row.businessDate && counts.ok > 0) await delivered(tx, s, l, [row.businessDate]); // a file with no row OK completes nothing
       return "ingested" as const;
     }));
   } catch (e) {
+    // a lookup that failed (spec 2026-12-01 §4 step 6): nothing of the file is written; the try is recorded failed with
+    // when it is read again (lookupRetry), so a lookup that keeps failing isn't asked again for the whole file every scan
+    if (e instanceof ConnectorError) {
+      await inScope(s, on, async (tx) => {
+        await sourceLock(tx, s.sourceId);
+        const [was] = await tx.select({ attempts: sourceFiles.attempts }).from(sourceFiles).where(arrival);
+        const attempts = (was?.attempts ?? 0) + 1;
+        const retry = lookupRetry(attempts);
+        const reason = `${e.message} Read again in ${retry.text}.`;
+        const set = { status: "failed", reason, attempts, retryAt: new Date(Date.now() + retry.ms) };
+        await tx.insert(sourceFiles).values({ ...row, ...set }).onConflictDoUpdate({
+          target: [sourceFiles.spaceId, sourceFiles.sourceId, sourceFiles.name, sourceFiles.size, sourceFiles.modifiedAt], set,
+        });
+        await setCursor(tx, s, { lastError: `${f.name}: ${e.message}` });
+      });
+      return "failed";
+    }
     if (!(e instanceof FileFailure)) throw e;
     await inScope(s, on, async (tx) => {
       await sourceLock(tx, s.sourceId);
@@ -826,6 +943,8 @@ export async function ingestFile(s: Scope, f: InboxFile, on: Tx): Promise<"inges
       if (e.schema) await pause(tx, s, `${f.name}: ${e.message}`, e.drift);
     });
     return "failed";
+  } finally {
+    await lookups?.close();
   }
 }
 
@@ -1064,7 +1183,7 @@ export function filePage(ctx: Ctx, id: string, q: IngestListQuery): Promise<Page
       orderBy: [desc(sourceFiles.receivedAt), desc(sourceFiles.id)], query: q, on: tx,
       map: (f) => ({
         id: f.id, name: f.name, sha256: f.sha256, size: f.size, status: f.status as SourceFileDto["status"], reason: f.reason, version: f.version, versionOf: f.versionOf,
-        businessDate: day(f.businessDate), rowsTotal: f.rowsTotal, rowsOk: f.rowsOk, rowsNew: f.rowsNew, rowsQuarantined: f.rowsQuarantined, rowsDeleted: f.rowsDeleted, receivedAt: f.receivedAt.toISOString(),
+        businessDate: day(f.businessDate), rowsTotal: f.rowsTotal, rowsOk: f.rowsOk, rowsNew: f.rowsNew, rowsQuarantined: f.rowsQuarantined, rowsDeleted: f.rowsDeleted, lookupSkipped: f.lookupSkipped, receivedAt: f.receivedAt.toISOString(),
       }),
     });
   });
@@ -1159,7 +1278,7 @@ export function pullPage(ctx: Ctx, id: string, q: IngestListQuery): Promise<Page
       map: (p) => ({
         id: p.id, startedAt: p.startedAt.toISOString(), finishedAt: p.finishedAt.toISOString(), status: p.status as SourcePullDto["status"],
         rows: p.rows, added: p.added, quarantined: p.quarantined, leftOut: p.leftOut, deleted: p.deleted, watermark: p.watermark, error: p.error,
-        rolledBackAt: iso(p.rolledBackAt), rollback: pullRollback(p, w ?? null), refused: p.refused,
+        rolledBackAt: iso(p.rolledBackAt), rollback: pullRollback(p, w ?? null), refused: p.refused, lookupSkipped: p.lookupSkipped,
       }),
     });
   });

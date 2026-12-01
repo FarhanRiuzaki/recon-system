@@ -146,6 +146,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "space.member_remove": ["space", "`{ user: { id, name }, roles }`", "–"],
   "source.create": ["source", "–", "`{ code, name, kind }`"],
   "source.connection_set": ["source", "`{ engine, options }` (null for the first)", "`{ engine, options }` (never the credential)"],
+  "source.lookup_connection_create": ["source", "–", "`{ id, engine, options, from, tlsOff? }` (`from` = the connection whose password it reuses, or null; `tlsOff` = `{ host }` when TLS is off to another machine; never the credential)"],
   "source.version_create": ["source", "–", "`{ version, from }` (`from` = the published version copied, or null)"],
   "source.version_update": ["source", "`{ version, specHash }`", "`{ version, specHash }`"],
   "source.version_submit": ["source", "–", "`{ version, specHash }`"],

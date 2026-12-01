@@ -1,7 +1,7 @@
 // What the source wizard and the version page compute from a spec, without React: the columns of a text sample, the
 // field type a database column starts as, the field an API error names, and a version's changes against another.
 // The API checks every spec again (refines, CEL, kind, calendar); this only shapes what the user edits and reads.
-import type { FieldSpec, SourceColumnsDto, SourceCondition, SourceSpec, ValueRef } from "@starterkit/shared/contracts/sources";
+import type { FieldSpec, LookupConnectionDto, SourceColumnsDto, SourceCondition, SourceLookup, SourceSpec, ValueRef } from "@starterkit/shared/contracts/sources";
 import { amountUnit, type AmountUnit, ATTR_NAME, type DbEngine, type FIELD_TYPES } from "@starterkit/shared/sources";
 import { APP_TIME_ZONE_LABEL, formatNumber } from "@starterkit/ui/lib/format";
 import { lookbackText, readWhenValue, scheduleText, specWatermarkKind, type WatermarkKind } from "./source-text";
@@ -103,7 +103,7 @@ export function mergeFields(kept: readonly FieldSpec[], next: readonly FieldSpec
  * path and the reason after it; null for an error that names no field.
  */
 export function fieldError(message: string): { path: string; reason: string } | null {
-  const m = /^Check (?:the expression at )?((?:fields|mapping|derive|key_fields|deleted_when|keep|input|health|mutable|calendar|currency)(?:\.[^:\s]+)*): ([\s\S]+)$/.exec(message);
+  const m = /^Check (?:the expression at )?((?:fields|mapping|derive|key_fields|deleted_when|keep|input|health|mutable|calendar|currency|lookups)(?:\.[^:\s]+)*): ([\s\S]+)$/.exec(message);
   return m ? { path: m[1]!, reason: m[2]! } : null;
 }
 
@@ -150,7 +150,7 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
  * value or setting that differs; `before`/`after` null = not there. Unchanged parts make no row. `engine` = the source's
  * (Oracle's DATE holds a time, which changes a look back's default).
  */
-export function specDiff(before: SourceSpec | null, after: SourceSpec, engine: DbEngine | null = null): DiffRow[] {
+export function specDiff(before: SourceSpec | null, after: SourceSpec, engine: DbEngine | null = null, servers: LookupServers = new Map()): DiffRow[] {
   const rows: DiffRow[] = [];
   const push = (key: string, label: string, b: string | null, a: string | null) => { if (b !== a) rows.push({ key, label, before: b, after: a }); };
   const bf = new Map((before?.fields ?? []).map((f) => [f.name, f]));
@@ -177,7 +177,44 @@ export function specDiff(before: SourceSpec | null, after: SourceSpec, engine: D
   const ai = new Map(inputRows(after.input, specWatermarkKind(after, engine)).map((r) => [r.key, r]));
   for (const k of new Set([...ai.keys(), ...bi.keys()])) push(`input:${k}`, (ai.get(k) ?? bi.get(k))!.label, bi.get(k)?.value ?? null, ai.get(k)?.value ?? null);
   if (!same(before?.health ?? null, after.health ?? null)) push("health", "Health", healthText(before?.health), healthText(after.health));
+  // the lookups in one line (their names, or "No lookups"), then each lookup's parts that differ
+  const names = (x: SourceSpec) => (x.lookups?.length ? x.lookups.map((l) => `${l.name}${l.required ? "" : " (optional)"}`).join(", ") : "No lookups");
+  push("lookups", "Lookups", before ? names(before) : null, names(after));
+  const bl = new Map((before?.lookups ?? []).map((l) => [l.name, l])), al = new Map((after.lookups ?? []).map((l) => [l.name, l]));
+  for (const n of new Set([...al.keys(), ...bl.keys()])) {
+    const b = bl.get(n), a = al.get(n);
+    for (const r of lookupRows(a ?? b!, servers)) {
+      const was = b ? lookupRows(b, servers).find((x) => x.key === r.key)?.value ?? null : null;
+      const now = a ? lookupRows(a, servers).find((x) => x.key === r.key)?.value ?? null : null;
+      push(`lookup:${n}:${r.key}`, `Lookup ${n}: ${r.label.toLowerCase()}`, was, now);
+    }
+  }
   return rows;
+}
+
+/** A lookup connection's server as the screens name it ("recon_ro@dwh:1433/dwh, SQL Server"), by connection id. */
+export type LookupServers = ReadonlyMap<string, string>;
+/** The servers of a source's lookup connections, by id (never the password: the API never answers it). */
+export const lookupServers = (list: readonly LookupConnectionDto[] | undefined): LookupServers =>
+  new Map((list ?? []).map((c) => {
+    const engine = c.engine === "mssql" ? "SQL Server" : "PostgreSQL";
+    // the server only to a source admin or config checker; any other role reads the engine
+    return [c.id, c.server ? `${c.server.user}@${c.server.host}:${c.server.port}/${c.server.database}, ${engine}` : `A ${engine} database`];
+  }));
+/**
+ * A lookup in the words of the review step and the version diff, one row per part: where it asks, the keys it sends,
+ * the query, the columns it brings and what happens without a match.
+ */
+/** How a key is sent, as the rows say it (text, the default, says nothing); kept here so a version page loads no more. */
+const KEY_TYPE: Record<string, string> = { integer: "whole number", decimal: "decimal number", date: "date" };
+export function lookupRows(l: SourceLookup, servers: LookupServers = new Map()): InputRow[] {
+  return [
+    { key: "connection", label: "Connection", value: servers.get(l.connection) ?? "A connection of this source" },
+    { key: "keys", label: "Keys", value: l.keys.map((k) => `${k.as} = ${k.from}${k.type && KEY_TYPE[k.type] ? ` (${KEY_TYPE[k.type]})` : ""}`).join("; ") },
+    { key: "query", label: "Query", value: l.query },
+    { key: "columns", label: "Brings", value: l.columns.length ? l.columns.join(", ") : "No column: only whether a row matches" },
+    { key: "required", label: "Without a match", value: l.required ? "The row is skipped" : "The row is kept, its lookup values empty" },
+  ];
 }
 
 /** "Deleted rows" in words: the column whose value means the row was deleted at the source, or that rows never are. */
@@ -274,6 +311,10 @@ export function activityWhat(e: Entry): string | null {
       case "source.connection_set": {
         const off = field(field(e.after, "tlsOff"), "host");
         return `${e.before ? "replaced" : "set"} the connection.${typeof off === "string" ? ` TLS turned off for ${off}.` : ""}`;
+      }
+      case "source.lookup_connection_create": {
+        const engine = field(e.after, "engine");
+        return `added a lookup connection${engine === "mssql" ? " to SQL Server" : engine === "postgres" ? " to PostgreSQL" : ""}.`;
       }
       case "source.version_create": { const from = field(e.after, "from"); return `started version ${String(v)}${from ? ` from version ${String(from)}` : ""}.`; }
       case "source.version_update": return `edited version ${String(v)}.`;

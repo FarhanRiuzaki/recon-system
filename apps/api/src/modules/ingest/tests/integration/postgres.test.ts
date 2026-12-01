@@ -5,6 +5,8 @@ import { afterAll, beforeAll, describe, expect, it } from "bun:test";
 import type { SQL } from "bun";
 import { sourceDb } from "../../../../../test/helpers/source-db";
 import { type Connector, ConnectorError, connectorFor, type Row, type Secret } from "../../connectors";
+import { classify } from "../../connectors/errors";
+import { postgresDriver } from "../../connectors/postgres";
 
 let src: SQL, secret: Secret;
 const open: Connector[] = [];
@@ -18,6 +20,14 @@ const fails = async (p: Promise<unknown>) => {
   expect(e).toBeInstanceOf(ConnectorError);
   return e as ConnectorError;
 };
+/**
+ * The bare driver, below the SELECT check (which refuses pg_sleep, set_config and the like before anything is sent):
+ * what a statement that got past the check would meet, the session's own defence; its failure classified as the
+ * connector would (`code` = the SQLSTATE).
+ */
+const bare = (statementTimeoutMs: number) => { const d = postgresDriver({ ...secret, tls: false, connectTimeoutSeconds: 5, statementTimeoutMs }); drivers.push(d); return d; };
+const drivers: ReturnType<typeof postgresDriver>[] = [];
+const raw = (d: ReturnType<typeof bare>, q: string) => d.rows(q, []).catch((e) => { throw classify(e, { connectS: 5, statementS: 1 }); });
 const all = async (it: AsyncIterable<Row[]>) => { const out: Row[][] = []; for await (const page of it) out.push(page); return out; };
 
 beforeAll(async () => {
@@ -36,6 +46,7 @@ beforeAll(async () => {
   await src.unsafe(`insert into pos values ('2026-11-02', 'S1', 100.5), ('2026-11-02', 'S2', null), ('2026-11-02', 'S3', 7), ('2026-11-03', 'S1', 1)`);
 });
 afterAll(async () => {
+  await Promise.all(drivers.map((d) => d.close()));
   await Promise.all(open.map((c) => c.close()));
   await src.close();
 });
@@ -72,9 +83,11 @@ describe("test()", () => {
   });
 
   it("a statement past the statement timeout is a timeout (57014); the session is read-only", async () => {
-    const e = await fails(pg({}, { statementTimeoutMs: 300 }).sample({ query: "select pg_sleep(2) as slept" }, ["slept"], 1));
+    // pg_sleep never leaves the app (the SELECT check); below it, the driver's statement timeout holds
+    expect((await fails(pg().sample({ query: "select pg_sleep(2) as slept" }, ["slept"], 1))).kind).toBe("spec");
+    const e = await fails(raw(bare(300), "select pg_sleep(2) as slept"));
     expect([e.kind, e.code]).toEqual(["timeout", "57014"]);
-    // a SELECT that writes: refused by the read-only session (25006), not run
+    // a SELECT that writes through a function the check can't know: refused by the read-only session (25006), not run
     await src.unsafe("create or replace function recon_write() returns int language sql as $$ insert into pos values ('2000-01-01', 'W', 1) returning 1 $$");
     const w = await fails(pg().sample({ query: "select recon_write() as w" }, ["w"], 1));
     expect([w.kind, w.code]).toEqual(["query", "25006"]);
@@ -83,15 +96,18 @@ describe("test()", () => {
 });
 
 describe("a SELECT can't lift the read-only session or the statement timeout", () => {
-  it("after set_config(…, false) on both, the next statements on the same connector are still refused (25006) and still time out (57014)", async () => {
+  it("after set_config(…, false) on both, the next statements on the same connection are still refused (25006) and still time out (57014)", async () => {
     const c = pg({}, { statementTimeoutMs: 300 });
     const lift = "select set_config('default_transaction_read_only', 'off', false) as a, set_config('statement_timeout', '0', false) as b";
-    expect(await c.sample({ query: lift }, ["a", "b"], 1)).toEqual([{ a: "off", b: "0" }]);
+    // the SELECT check refuses set_config before anything is sent; below it, the session holds anyway
+    expect((await fails(c.sample({ query: lift }, ["a", "b"], 1))).message).toBe("The query must be a plain SELECT: SET_CONFIG isn't allowed.");
+    const d = bare(300);
+    expect(await raw(d, lift)).toEqual([{ a: "off", b: "0" }]);
     await src.unsafe("create or replace function recon_write() returns int language sql as $$ insert into pos values ('2000-01-01', 'W', 1) returning 1 $$");
-    expect([(await fails(c.sample({ query: "select recon_write() as w" }, ["w"], 1))).code]).toEqual(["25006"]);
-    const lifted = await fails(c.sample({ query: "select set_config('transaction_read_only', 'off', false) as x" }, ["x"], 1));
+    expect([(await fails(raw(d, "select recon_write() as w"))).code]).toEqual(["25006"]);
+    const lifted = await fails(raw(d, "select set_config('transaction_read_only', 'off', false) as x"));
     expect(lifted.kind).toBe("query"); // can't turn a read-only transaction read-write
-    expect([(await fails(c.sample({ query: "select pg_sleep(2) as slept" }, ["slept"], 1))).code]).toEqual(["57014"]);
+    expect([(await fails(raw(d, "select pg_sleep(2) as slept"))).code]).toEqual(["57014"]);
     // a writing CTE never leaves the app: the plain-SELECT guard refuses DELETE in its code (checkSelect, DEC-066); were
     // it sent, PostgreSQL would refuse it too (0A000: a data-modifying WITH is not allowed below the top level)
     const cte = await fails(c.sample({ query: "with d as (delete from pos returning *) select sid from d" }, ["sid"], 1));

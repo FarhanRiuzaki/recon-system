@@ -4,4 +4,4 @@
 export { sourcesController } from "./controller";
 export { liveSources, pauseSource, readableSources } from "./service";
 export { type DbSourceInput, publishedDbSources, tablesReadAnywhere } from "./tables";
-export { calendars, sourceConnections, sources, sourceShares, sourceVersions } from "./schema";
+export { calendars, lookupConnections, sourceConnections, sources, sourceShares, sourceVersions } from "./schema";

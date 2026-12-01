@@ -1,6 +1,6 @@
 // /v1/spaces/:spaceId/sources*: every route takes the space guard without `or` (a platform admin has no data access),
 // so in an archived space each change is 409 space_archived. Roles (spec §11, Plan 2): any role reads; source_admin
-// creates a source, sets, tests and reads its connection; source_admin or config_maker drafts, edits and submits a version
+// creates a source, sets, tests and reads its connection and its lookups' connections; source_admin or config_maker drafts, edits and submits a version
 // (and a config_checker previews one it reviews);
 // config_checker approves or rejects one someone else made; space_admin shares; any role of the owning space reads the
 // source's activity (any role reads the versions; through a share the published and retired ones). Query 400 → guard 401/403 → body 400 →
@@ -8,15 +8,15 @@
 import { Elysia } from "elysia";
 import { TargetActivityQuery } from "@starterkit/shared/contracts/audit";
 import {
-  CreateSourceBody, DetectBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery,
+  CreateSourceBody, DetectBody, LookupConnectionBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery,
   SourceListQuery, SourceVersionListQuery, TestConnectionBody, UpdateSourceVersionBody,
 } from "@starterkit/shared/contracts/sources";
 import { SPACE_ACTION, SPACE_ROLES } from "@starterkit/shared/spaces";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import {
-  approveVersion, createDraft, createSource, detectInbox, detectPicked, discardSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
-  sourceCatalog, sourceFacets, sourcePage, sourceSummary, submitVersion, testConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
+  approveVersion, createDraft, createLookupConnection, createSource, detectInbox, detectPicked, discardSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
+  sourceCatalog, sourceFacets, sourcePage, sourceSummary, submitVersion, testConnection, testLookupConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
 } from "./service";
 
 
@@ -73,6 +73,18 @@ export const sourcesController = () =>
     .post("/v1/spaces/:spaceId/sources/:sourceId/connection/columns", async (c) => {
       const b = await body(c, QueryColumnsBody);
       return queryColumns(c.ctx, idParam(c.params.sourceId, "source"), b);
+    }, { guard: { space: SPACE_ACTION.connectSource } })
+    /** A new connection for one of the source's lookups (spec 2026-12-01 §5): stored encrypted, never answered but its server. */
+    .post("/v1/spaces/:spaceId/sources/:sourceId/lookup-connections", async (c) => {
+      const b = await body(c, LookupConnectionBody);
+      const made = await createLookupConnection(c.ctx, idParam(c.params.sourceId, "source"), b);
+      c.set.status = 201;
+      return made;
+    }, { guard: { space: SPACE_ACTION.connectSource } })
+    /** A lookup connection as typed, tried (SELECT 1); nothing is stored. */
+    .post("/v1/spaces/:spaceId/sources/:sourceId/lookup-connections/test", async (c) => {
+      const b = await body(c, LookupConnectionBody);
+      return testLookupConnection(c.ctx, idParam(c.params.sourceId, "source"), b);
     }, { guard: { space: SPACE_ACTION.connectSource } })
     /** The source's own activity: its creation, connection, every version step and share. */
     .get("/v1/spaces/:spaceId/sources/:sourceId/activity", ({ ctx, params, query }) =>

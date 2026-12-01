@@ -109,6 +109,8 @@ export function SourceConfig({ s, spaceId }: { s: SourceDto; spaceId: string }) 
             return [`Computed: ${name}`, b ? `${b.source}${b.steps.length ? ` → ${b.steps.map(stepText).join(" → ")}` : ""}` : `expression ${expr}`];
           }),
           ["Rows to load", keepText(spec)],
+          // lookups (spec 2026-12-01): listed only for a source that has some
+          ...(spec.lookups?.length ? [["Lookups", spec.lookups.map((l) => `${l.name}: ${l.required ? "rows without a match skipped" : "optional"}${l.columns.length ? `, brings ${l.columns.join(", ")}` : ""}`).join("; ")] as [string, string]] : []),
           ["When a row changes", spec.mutable ? `The newest row per ${spec.key_fields.join(" + ")} replaces the earlier one` : "Rows never change once they arrive"],
           ...(spec.mutable ? [["Deleted rows", spec.deleted_when
             ? `A row with a value in ${spec.deleted_when.field} was deleted at the source and stops counting`

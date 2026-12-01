@@ -33,6 +33,14 @@ export const sourceFiles = pgTable("source_files", {
   rowsQuarantined: integer("rows_quarantined").notNull().default(0),
   /** Rows read deleted at the source (the spec's `deleted_when`) that voided a current record (part of rows_ok). */
   rowsDeleted: integer("rows_deleted").notNull().default(0),
+  /** Rows left out because a required lookup found no match for them (spec 2026-12-01 §4). */
+  lookupSkipped: integer("lookup_skipped").notNull().default(0),
+  /**
+   * A file whose source lookup failed (spec 2026-12-01): recorded failed with how many tries it took and when the inbox
+   * reads it again (15 minutes after the first, then hourly), instead of reading it whole at every scan.
+   */
+  attempts: integer("attempts").notNull().default(0),
+  retryAt: timestamp("retry_at", { withTimezone: true }),
   receivedAt: timestamp("received_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   unique("source_files_space_id_id_key").on(t.spaceId, t.id),
@@ -109,6 +117,8 @@ export const sourcePulls = pgTable("source_pulls", {
    * Connections panel counts the pulls of the staging database and the DWH (recon_pull_refusals, drizzle/0088).
    */
   refused: integer("refused").notNull().default(0),
+  /** Rows left out because a required lookup found no match for them (spec 2026-12-01 §4). */
+  lookupSkipped: integer("lookup_skipped").notNull().default(0),
   targetHost: text("target_host"),
   targetDatabase: text("target_database"),
 }, (t) => [
@@ -151,6 +161,17 @@ export const rawRows = pgTable("raw_rows", {
   snapshotId: uuid("snapshot_id"),
   lineNo: integer("line_no").notNull(),
   payload: jsonb("payload").notNull(),
+  /**
+   * The lookup values the row was stored with (spec 2026-12-01 §4: why it was pulled, and with what, even after the
+   * other database changes): lookup name → its columns, or null without a match; null for a source without lookups.
+   */
+  lookups: jsonb("lookups"),
+  /**
+   * A tombstone's why (a raw row that voids its key's record, `superseded_by`): null = deleted at the source (the
+   * spec's `deleted_when`); `conditions` = the row read again no longer passes the source's conditions or a required
+   * lookup (owner, 2 Dec). The engine closes the record's items with the matching reason.
+   */
+  voidReason: text("void_reason"),
   rowHash: text("row_hash").notNull(),
   businessDate: date("business_date").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),

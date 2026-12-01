@@ -13,7 +13,7 @@ import { READ_POLL_MS, READ_WATCH_MAX_MS, readMark, readOutcome } from "./read-w
 export const sourcesHref = (spaceId: string) => `/spaces/${encodeURIComponent(spaceId)}/sources`;
 export const sourceHref = (spaceId: string, id: string) => `${sourcesHref(spaceId)}/${encodeURIComponent(id)}`;
 /** The wizard over a source's open draft (Build notes 02): step 2 by default, step 1 (connection) for a source admin. */
-export const newVersionHref = (spaceId: string, id: string, step: 1 | 2 | 3 = 2) => `${sourceHref(spaceId, id)}/versions/new?step=${step}`;
+export const newVersionHref = (spaceId: string, id: string, step: 1 | 2 | 3 | 4 = 2) => `${sourceHref(spaceId, id)}/versions/new?step=${step}`;
 export const newSourceHref = (spaceId: string) => `${sourcesHref(spaceId)}/new?step=1`;
 export const versionHref = (spaceId: string, id: string, versionId: string) => `${sourceHref(spaceId, id)}/versions/${encodeURIComponent(versionId)}`;
 /** The API path of a source, or of `rest` under it ("/versions"). */
