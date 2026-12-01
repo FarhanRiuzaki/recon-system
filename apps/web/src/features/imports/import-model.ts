@@ -116,6 +116,14 @@ export function checkRowsText(c: Pick<ImportCheckDto, "rows" | "inserted" | "rep
   return `${formatNumber(c.rows)} read, ${formatNumber(c.inserted ?? 0)} added, ${formatNumber(c.updated)} updated, ${formatNumber(c.deleted ?? 0)} marked deleted, ${formatNumber(c.unchanged ?? 0)} the same`;
 }
 
+/** A check's totals compared, short (the check log): "40 of 40 match", "Doesn't match", or – when the file has no totals check. */
+export function totalsShort(t: ImportCheckDto["totals"]): string {
+  if (!t) return "–";
+  if (t.mismatch) return "Doesn't match";
+  if (!t.checked) return "Not compared";
+  return t.scope === "file" ? "Matches" : `${formatNumber(t.matched)} of ${formatNumber(t.checked)} match`;
+}
+
 /** Rows of a staging batch; a batch still loading has only the rows read (its size). */
 export const historyRowsText = (h: Pick<ImportHistoryDto, "totalRows" | "insertedRows" | "replacedRows" | "fileSize">) =>
   (h.totalRows === null ? rowsText(h.fileSize, null, null) : rowsText(h.totalRows, h.insertedRows ?? 0, h.replacedRows ?? 0));
@@ -150,15 +158,15 @@ export const attentionChip = statusChips<AttentionKind>({
 });
 export const ATTENTION_DESCRIPTION: Record<AttentionKind, string> = {
   worker_down: "The import worker hasn't checked in for over 3 minutes, so no scheduled run can start. Check that the worker is running.",
-  missing: "MIS dates past their due time and still not loaded. Run the feed for them, or check the source.",
-  failed: "MIS dates whose load failed. Fix the cause in the message, then retry them: the next run loads them again.",
+  missing: "Dates past their due time and still not loaded. Run the feed for them, or check the source.",
+  failed: "Dates whose load failed. Fix the cause in the message, then retry them: the next run loads them again.",
   stuck: "A run stopped answering, or is taking longer than the feed allows. Release it so the next run can start.",
   lock_left: "A batch has been held for over 60 minutes by a run that stopped, so its date can't load. Release the lock.",
   connection_failing: SCHEDULER_DESCRIPTION.connection_failing,
   last_run_failed: SCHEDULER_DESCRIPTION.last_run_failed,
   missed: SCHEDULER_DESCRIPTION.missed,
   file_changed: "A file feed's file changed on the server after the day its date was loaded, so the new version wasn't taken on its own. Run the date to load it.",
-  late: "Yesterday's MIS date loaded, but after its due time.",
+  late: "Yesterday's date loaded, but after its due time.",
   refusals: `A database refused at least ${formatPercent(REFUSAL_ALERT_SHARE)} of the last hour's connection attempts (with ${REFUSAL_ALERT_MIN_ATTEMPTS} or more attempts). Retries hide it from the runs; tell the database administrator.`,
 };
 export const ATTENTION_LEGEND = (Object.keys(ATTENTION_DESCRIPTION) as AttentionKind[]).map((k) => ({ ...attentionChip(k), description: ATTENTION_DESCRIPTION[k] }));

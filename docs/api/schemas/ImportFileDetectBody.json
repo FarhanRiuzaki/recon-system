@@ -88,16 +88,10 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1024
-        },
-        "offsetDays": {
-          "type": "integer",
-          "minimum": -7,
-          "maximum": 7
         }
       },
       "required": [
-        "path",
-        "offsetDays"
+        "path"
       ],
       "additionalProperties": false
     },

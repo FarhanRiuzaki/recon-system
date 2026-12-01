@@ -82,6 +82,15 @@ describe("withConnectRetry", () => {
     expect(logged).not.toContain("pg_hba.conf entry");
   });
 
+  it("a file server's refusal and recovery are worded for a file server, not a database", async () => {
+    const warn = spyOn(log, "warn").mockImplementation(() => {});
+    const info = spyOn(log, "info").mockImplementation(() => {});
+    const server = { host: "ftp://files.example:21", database: null };
+    await withConnectRetry(async (n) => { if (n < 2) throw hba(); return "ok"; }, { target: server, what: "file server", sleep: async () => {} });
+    expect((warn.mock.calls[0] as unknown as [unknown, string])[1]).toBe("file server connection refused; trying again");
+    expect((info.mock.calls.at(-1) as unknown as [unknown, string])[1]).toBe("file server connection opened after refusals");
+  });
+
   it("refused 3 times: the last refusal is thrown as it came, after 2 waits", async () => {
     spyOn(log, "warn").mockImplementation(() => {});
     const waits: number[] = [];

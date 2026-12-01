@@ -1,7 +1,7 @@
 // /v1/imports/feeds*: guard, check order, paging, uniqueness, the frozen history source, activity entries.
 import { beforeEach, describe, expect, it } from "bun:test";
 import type { Page } from "@starterkit/shared/contracts/common";
-import type { ImportFeedDto, ImportFeedRowDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportFeedDto, ImportFeedRowDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { asc, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { historyRow, resetStaging } from "../../../../../test/helpers/staging";
@@ -13,7 +13,7 @@ const code = async (r: Response) => ((await r.json()) as { error: { code: string
 const acts = () => db.select({ action: activity.action, targetType: activity.targetType, targetLabel: activity.targetLabel, before: activity.before, after: activity.after })
   .from(activity).orderBy(asc(activity.at), asc(activity.id));
 
-const spec = (historySource = "KAI_TLHIST", more: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
+const spec = (historySource = "KAI_TLHIST", more: Partial<ImportDbFeedSpec> = {}): ImportFeedSpec => ({
   kind: "db_host", historySource, batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:00", graceMinutes: 30 }, ...more,
 });
 

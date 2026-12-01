@@ -87,11 +87,11 @@ export function ServerFields({ d, onChange, errors, stored, idPrefix }: { d: Con
 
 /**
  * Test connection: connects as typed (a secret left empty = the feed's saved one) and lists the folder of `location` on
- * a MIS date, its matching files first. An SFTP server's host key is shown; one not confirmed yet is confirmed here (a
+ * a File date, its matching files first. An SFTP server's host key is shown; one not confirmed yet is confirmed here (a
  * tick), one that differs from the confirmed key is said loudly and can be confirmed again only on purpose.
  */
 export function ServerTest({ d, onChange, feedId, location, idPrefix, canTest = true }: {
-  d: ConnectionDraft; onChange?: (d: ConnectionDraft) => void; feedId?: string; location?: Pick<ImportFileLocation, "path" | "offsetDays"> | null; idPrefix: string; canTest?: boolean;
+  d: ConnectionDraft; onChange?: (d: ConnectionDraft) => void; feedId?: string; location?: Pick<ImportFileLocation, "path"> | null; idPrefix: string; canTest?: boolean;
 }) {
   const [date, setDate] = useState(misDate());
   const [busy, setBusy] = useState(false);
@@ -117,7 +117,7 @@ export function ServerTest({ d, onChange, feedId, location, idPrefix, canTest = 
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-end gap-3">
-        {location && <Field id={`${idPrefix}-test-date`} label="MIS date"><Input id={`${idPrefix}-test-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="md:w-44" /></Field>}
+        {location && <Field id={`${idPrefix}-test-date`} label="File date"><Input id={`${idPrefix}-test-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="md:w-44" /></Field>}
         <BlockedButton type="button" variant="secondary" reason={blocked} disabled={busy} aria-busy={busy || undefined} onClick={() => void test()}>
           {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Test connection
         </BlockedButton>
@@ -230,7 +230,7 @@ function ConnectionForm({ feed, saved }: { feed: FileFeed; saved: ImportFileConn
           <FormSection title="Server" description="This feed's own FTP or SFTP server: one connection per feed. Its password or key is stored encrypted and never shown again.">
             <ServerFields d={d} onChange={setD} errors={shown} stored={stored} idPrefix="fc" />
           </FormSection>
-          <FormSection title="Test" description="Connects as typed and lists the folder of the feed's location on a MIS date.">
+          <FormSection title="Test" description="Connects as typed and lists the folder of the feed's location on a File date.">
             <div id="fc-hostKey" tabIndex={-1} className="grid gap-2 outline-none">
               <ServerTest d={d} onChange={setD} feedId={feed.id} location={feed.spec.location ?? null} idPrefix="fc" />
               {shown.hostKey && <p className="text-body-sm text-down-ink">{shown.hostKey}</p>}

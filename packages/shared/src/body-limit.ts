@@ -30,9 +30,19 @@ const INBOX_DOWNLOAD_PATH = /^\/v1\/spaces\/[0-9a-fA-F-]{36}\/inbox\/folders\/[a
  */
 export const inboxDeadlineMs = (method: string, path: string): number | null => {
   const p = path.split("?")[0]!;
-  return (method === "POST" && (INBOX_UPLOAD_PATH.test(p) || SOURCE_DETECT_PATH.test(p))) || (method === "GET" && INBOX_DOWNLOAD_PATH.test(p)) ? 300_000 : null;
+  // an Import report detect reads up to 8 MB from a file server and detects in a thread: a minute, its API deadline under it
+  if (method === "POST" && REPORT_DETECT_PATH.test(p)) return REPORT_DETECT_DEADLINE_MS;
+  return (method === "POST" && (INBOX_UPLOAD_PATH.test(p) || SOURCE_DETECT_PATH.test(p) || REPORT_SAMPLE_PATH.test(p))) || (method === "GET" && INBOX_DOWNLOAD_PATH.test(p)) ? 300_000 : null;
 };
 
 /** POST …/sources/detect: a picked sample file (raw, ≤ 20 MB, checked by the API) or a small JSON body; streamed. */
 const SOURCE_DETECT_PATH = /^\/v1\/spaces\/[0-9a-fA-F-]{36}\/sources\/detect$/;
 export const isSourceDetect = (path: string): boolean => SOURCE_DETECT_PATH.test(path.split("?")[0]!);
+
+/** POST /v1/imports/report-sample: an Import report sample picked on the computer (raw, ≤ REPORT_UPLOAD_MAX, checked by the API); streamed. */
+const REPORT_SAMPLE_PATH = /^\/v1\/imports\/report-sample$/;
+export const isReportSample = (path: string): boolean => REPORT_SAMPLE_PATH.test(path.split("?")[0]!);
+
+/** POST …/imports/file-detect/report and …/imports/feeds/{id}/detect/report: the web's wait (the API's own read and detect stay under it). */
+const REPORT_DETECT_PATH = /^\/v1\/imports\/(?:file-detect\/report|feeds\/[0-9a-fA-F-]{36}\/detect\/report)$/;
+export const REPORT_DETECT_DEADLINE_MS = 60_000;

@@ -5,13 +5,15 @@ import { FILE_LIST_MAX, nameMatches, resolveLocation } from "@starterkit/shared/
 import type { ImportFileLocation, ImportFileRead, ImportRemoteFileDto } from "@starterkit/shared/contracts/imports";
 import { type ParsedLine, readRows, type Row } from "../ingest";
 import { type FileServer, FileServerError, type RemoteFile } from "./file-server";
+import { readReport } from "./report-file";
+import type { ReportOutcome } from "@starterkit/shared/import-report";
 
 /** What a look at a date's location found: the path resolved, its folder and file name pattern, the files matching it. */
 export type Look = { path: string; folder: string; pattern: string; matches: RemoteFile[]; files: RemoteFile[] };
 
 /** The date's location looked at: the folder listed (a folder not there yet = no file), the files matching the name. */
-export async function look(srv: FileServer, location: Pick<ImportFileLocation, "path" | "offsetDays">, date: string): Promise<Look> {
-  const r = resolveLocation(location.path, date, location.offsetDays);
+export async function look(srv: FileServer, location: Pick<ImportFileLocation, "path">, date: string): Promise<Look> {
+  const r = resolveLocation(location.path, date);
   let files: RemoteFile[];
   try {
     files = await srv.list(r.folder);
@@ -51,15 +53,27 @@ export function lookProblem(l: Look): { kind: "missing" | "several"; message: st
   return null;
 }
 
-/** A file's rows as the format reads them; `bad` = lines it can't read (the first reason, and how many). */
-export type FileRows = { columns: string[]; rows: Row[]; bad: { count: number; first: string } | null };
+/**
+ * A file's rows as the format reads them; `bad` = lines it can't read (the first reason, and how many); `report` = a print
+ * report's checks (its totals and whether it still reads like its format, spec 2026-12-01 §7.3, §8).
+ */
+export type FileRows = { columns: string[]; rows: Row[]; bad: { count: number; first: string } | null; report?: ReportOutcome };
 
-/** Every row of `bytes` (a stream of the file) under `read`; stops past `cap` rows (`capped`). */
-export async function readFileRows(bytes: AsyncIterable<Uint8Array>, read: ImportFileRead, cap = Infinity): Promise<FileRows & { capped: boolean }> {
+/**
+ * Every row of `bytes` (a stream of the file) under `read`; stops keeping rows past `cap` (`capped`). Both readers stream
+ * (one chunk, one line at a time); the rows are kept, as a DB feed's are, for the load's dedupe and revision compare. A
+ * report read to its end still checks every line (`partial`: the bytes are only the file's head, a preview's).
+ */
+export async function readFileRows(bytes: AsyncIterable<Uint8Array>, read: ImportFileRead, cap = Infinity, partial = false): Promise<FileRows & { capped: boolean }> {
+  if (read.format.kind === "report") {
+    const r = await readReport(bytes, read.format, { cap, partial });
+    return { columns: read.columns, rows: r.rows, bad: null, report: r.outcome, capped: r.capped };
+  }
+  const format = read.format;
   const rows: Row[] = [];
   let bad: FileRows["bad"] = null;
   let capped = false;
-  for await (const l of readRows(bytes, read.format, read.columns) as AsyncGenerator<ParsedLine>) {
+  for await (const l of readRows(bytes, format, read.columns) as AsyncGenerator<ParsedLine>) {
     if (l.ok) {
       rows.push(l.raw);
       if (rows.length > cap) { rows.length = cap; capped = true; break; }

@@ -12,7 +12,7 @@ import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api, errorText } from "@/lib/client/api";
 import { useLeaveGuard } from "@/lib/client/use-leave-guard";
 import { feedUrl } from "./feed-api";
-import { DateFields, HistoryFields, NameField, SETTINGS_LABELS, SETTINGS_SCHEMA, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
+import { DateFields, HistoryFields, NameField, SETTINGS_SCHEMA, settingsLabels, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
 import { IMPORTS_KEY } from "./use-imports";
 
 /**
@@ -49,14 +49,14 @@ export function FeedForm({ feed }: { feed: ImportFeedDto }) {
   return (
     <Panel bodyClassName="md:p-6">
       <form noValidate onSubmit={save} aria-label="Settings">
-        {f.submitted && <div className="mb-6"><ErrorSummary errors={f.shown} idPrefix="feed" labels={SETTINGS_LABELS} /></div>}
+        {f.submitted && <div className="mb-6"><ErrorSummary errors={f.shown} idPrefix="feed" labels={settingsLabels(feed.kind)} /></div>}
         <RequiredNote className="mb-6" />
         <fieldset disabled={busy} className="contents">
           <FormSection title="Feed" description="How the feed is named in Monitoring, the feed list and the activity log.">
             <NameField f={f} />
           </FormSection>
           <FormSection title="Dates" description="Which MIS dates the feed keeps complete, and when a date counts as late or missing.">
-            <DateFields f={f} />
+            <DateFields f={f} kind={feed.kind} />
           </FormSection>
           <FormSection title="History" description="How the feed's batches are named in the staging history: Monitoring and the runs read them by these names.">
             <HistoryFields f={f} kind={feed.spec.kind} />

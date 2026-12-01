@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
-  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, fileSpecWith, locationExample, locationOf, locationProblems, lookAt, readProblems, testBody, typedConnection, withEngine,
+  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, dueDayText, fileSpecWith, invalidNames, locationExample, locationOf, locationProblems, lookAt, readProblems, testBody, typedConnection, withEngine,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -38,11 +38,17 @@ describe("the server form", () => {
 });
 
 describe("the location and the reading", () => {
-  it("a path's problems and the example of a MIS date", () => {
-    expect(locationProblems({ path: "/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt", offset: "0", ready: "60" })).toEqual({});
-    expect(locationProblems({ path: "/out*/x", offset: "9", ready: "-1" })).toMatchObject({ path: expect.any(String), offset: expect.any(String), ready: expect.any(String) });
-    expect(locationExample({ path: "CXRM010_MD{ddMMyyyy}*.TXT", offset: "1" }, "2026-10-03")).toBe("MIS 3 Oct 2026 → CXRM010_MD04102026*.TXT");
-    expect(locationOf({ path: " /a/{yyMMdd}.txt ", offset: "1", ready: "0" })).toEqual({ path: "/a/{yyMMdd}.txt", offsetDays: 1, readySeconds: 0 });
+  it("a path's problems and the example of a File date (the date in the file's name, no offset)", () => {
+    expect(locationProblems({ path: "/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt", ready: "60" })).toEqual({});
+    expect(locationProblems({ path: "/out*/x", ready: "-1" })).toMatchObject({ path: expect.any(String), ready: expect.any(String) });
+    expect(locationExample({ path: "CXRM010_MD{ddMMyyyy}*.TXT" }, "2026-10-04")).toBe("File date 4 Oct 2026 → CXRM010_MD04102026*.TXT");
+    expect(locationOf({ path: " /a/{yyMMdd}.txt ", ready: "0" })).toEqual({ path: "/a/{yyMMdd}.txt", readySeconds: 0 });
+    expect(dueDayText(1)).toBe("the next day");
+    expect(dueDayText(3)).toBe("3 days later");
+  });
+
+  it("names the summary flags: empty, repeated, a quote", () => {
+    expect([...invalidNames(["a", "", "a", 'b"', "c"])]).toEqual([1, 2, 3]);
   });
 
   it("detected column names become names a mapping reads: trimmed, each once, col_NN when empty", () => {
@@ -80,18 +86,17 @@ describe("a file feed's table and mapping", () => {
 });
 
 describe("testBody", () => {
-  it("sends a saved location's path and offset only: the test route refuses readySeconds", () => {
+  it("sends a saved location's path only: the test route refuses readySeconds", () => {
     const d = connectionDraftOf(null);
-    const b = testBody(d, { path: "/x/{yyyyMMdd}/a.txt", offsetDays: 0, readySeconds: 60 } as never, "2026-11-29");
-    expect(b.location).toEqual({ path: "/x/{yyyyMMdd}/a.txt", offsetDays: 0 });
+    const b = testBody(d, { path: "/x/{yyyyMMdd}/a.txt", readySeconds: 60 } as never, "2026-11-29");
+    expect(b.location).toEqual({ path: "/x/{yyyyMMdd}/a.txt" });
     expect(b.date).toBe("2026-11-29");
     expect("location" in testBody(d, null, "2026-11-29")).toBe(false);
   });
 });
 
 describe("lookAt", () => {
-  it("keeps a location's path and offset only, as the detect route takes it", () => {
-    expect(lookAt({ path: "/a/{yyyyMMdd}.txt", offsetDays: 1, readySeconds: 60 } as never)).toEqual({ path: "/a/{yyyyMMdd}.txt", offsetDays: 1 });
+  it("keeps a location's path only, as the detect route takes it (a stage 1 offset is dropped too)", () => {
+    expect(lookAt({ path: "/a/{yyyyMMdd}.txt", offsetDays: 1, readySeconds: 60 } as never)).toEqual({ path: "/a/{yyyyMMdd}.txt" });
   });
 });
-

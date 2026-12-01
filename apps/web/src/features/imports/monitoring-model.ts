@@ -3,8 +3,9 @@
 // and their tests read it.
 import type { ImportAttentionDto, ImportCalendarDayDto, ImportFeedPath, ImportMonitorFeedDto, ImportPunctualityDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
 import { DATE_STATES, type DateState, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
-import { appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural, shiftDate } from "@starterkit/ui/lib/format";
+import { appDate, appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural, shiftDate } from "@starterkit/ui/lib/format";
 import { dateChip } from "./import-model";
+import { batchDateTerm, type BatchDateTerm } from "@starterkit/shared/import-files";
 
 const day = (d: string) => formatDate(appDayStart(d));
 
@@ -41,7 +42,10 @@ export const PLAN_TEXT: Record<RunPlan, string> = {
   signed_off: SIGNED_OFF_REASON,
 };
 /** The dates of a run in words: "27 Nov", or "3 MIS dates". */
-export const datesLabel = (dates: readonly { date: string }[]) => (dates.length === 1 ? day(dates[0]!.date) : plural(dates.length, "MIS date", "MIS dates"));
+/** The batch date a host feed's screens say (MIS date); a file feed's say File date (batchDateTerm); lists mixing both say date. */
+export const HOST_TERM: BatchDateTerm = batchDateTerm("db_host");
+export const MIXED_TERM: BatchDateTerm = { label: "Date", lower: "date", plural: "dates" };
+export const datesLabel = (dates: readonly { date: string }[], term: BatchDateTerm = HOST_TERM) => (dates.length === 1 ? day(dates[0]!.date) : plural(dates.length, term.lower, term.plural));
 
 /** The kinds whose dates a run puts right: the feed's page opens with them chosen on its calendar. */
 const DATED_KINDS: ReadonlySet<ImportAttentionDto["kind"]> = new Set(["missing", "failed", "late"]);
@@ -76,7 +80,7 @@ export function pathParts(p: ImportFeedPath): string[] {
 }
 
 /** A feed's last MIS dates in words, for the strip's text alternative: "14 MIS dates: 12 imported, 2 late. 29 Nov: Late." */
-export function stripText(strip: ImportMonitorFeedDto["strip"]): string {
+export function stripText(strip: ImportMonitorFeedDto["strip"], term: BatchDateTerm = HOST_TERM): string {
   const counts = new Map<DateState, number>();
   let before = 0;
   for (const d of strip) {
@@ -84,34 +88,40 @@ export function stripText(strip: ImportMonitorFeedDto["strip"]): string {
     else before++;
   }
   const parts = DATE_STATES.filter((s) => counts.has(s)).map((s) => `${formatNumber(counts.get(s))} ${dateChip(s).label.toLowerCase()}`);
-  if (before) parts.push(`${formatNumber(before)} before its first MIS date`);
+  if (before) parts.push(`${formatNumber(before)} before its first ${term.lower}`);
   const newest = strip.at(-1);
   const last = newest?.state ? ` ${day(newest.date)}: ${dateChip(newest.state).label}.` : "";
-  return `Last ${plural(strip.length, "MIS date", "MIS dates")}: ${parts.join(", ") || "none"}.${last}`;
+  return `Last ${plural(strip.length, term.lower, term.plural)}: ${parts.join(", ") || "none"}.${last}`;
 }
 
 /**
  * A time of day given in minutes after 00:00 (WIB) on the day after the MIS date (the API's medianMinutes): "07:40",
  * or "01:05, a day later" / "01:05, 2 days later" past 24 hours.
  */
-export function clockText(minutes: number): string {
+export function clockText(minutes: number, term: BatchDateTerm = HOST_TERM): string {
   const m = Math.round(minutes);
   const inDay = ((m % 1440) + 1440) % 1440;
   const hhmm = `${String(Math.floor(inDay / 60)).padStart(2, "0")}:${String(inDay % 60).padStart(2, "0")}`;
   const later = Math.floor(m / 1440);
   // a feed that arrives on the MIS date itself (before 00:00 of the next day) reads as that time, on the MIS date
-  if (later < 0) return later === -1 ? `${hhmm} on the MIS date` : `${hhmm}, before the MIS date`;
+  if (later < 0) return later === -1 ? `${hhmm} on the ${term.lower}` : `${hhmm}, before the ${term.lower}`;
   return later === 0 ? hhmm : later === 1 ? `${hhmm}, a day later` : `${hhmm}, ${later} days later`;
 }
 
 /** Punctuality as the screen says it: the share on time ("90% on time"), its basis and the median arrival. */
-export function punctualityText(p: ImportPunctualityDto): { share: string; basis: string; median: string } | null {
+export function punctualityText(p: ImportPunctualityDto, term: BatchDateTerm = HOST_TERM): { share: string; basis: string; median: string } | null {
   if (!p.counted || p.share === null) return null;
   return {
     share: `${formatPercent(p.share)} on time`,
-    basis: `${formatNumber(p.onTime)} of ${plural(p.counted, "MIS date", "MIS dates")}`,
-    median: p.medianMinutes === null ? "No arrival yet" : `Median ${clockText(p.medianMinutes)}`,
+    basis: `${formatNumber(p.onTime)} of ${plural(p.counted, term.lower, term.plural)}`,
+    median: p.medianMinutes === null ? "No arrival yet" : `Median ${clockText(p.medianMinutes, term)}`,
   };
+}
+
+/** When a date is due, from the date and its due instant: "the day after the MIS date", "on the File date", "2 days after the File date". */
+export function dueAfter(date: string, due: string, term: BatchDateTerm = HOST_TERM): string {
+  const days = Math.round((appDayStart(appDate(Date.parse(due))) - appDayStart(date)) / 86_400_000);
+  return days <= 0 ? `on the ${term.lower}` : days === 1 ? `the day after the ${term.lower}` : `${days} days after the ${term.lower}`;
 }
 
 // ---- Today's timeline: 06:00 to 17:00 (WIB) of today, the day D-1's data is due.
@@ -182,12 +192,12 @@ export function dayNote(d: Pick<ImportCalendarDayDto, "rows" | "at">): string | 
 }
 
 /** The previous and next month of a feed's calendar, and why one is off: no later month past D-1's, none before the feed's first MIS date. */
-export function monthNav(month: string, date: string, days: readonly ImportCalendarDayDto[]) {
+export function monthNav(month: string, date: string, days: readonly ImportCalendarDayDto[], term: BatchDateTerm = HOST_TERM) {
   const latest = date.slice(0, 7);
   const started = days.some((d) => d.state !== null) || month > latest;
   return {
-    prev: { month: shiftMonth(month, -1), reason: started ? null : "The feed's first MIS date is later than this month." },
-    next: { month: shiftMonth(month, 1), reason: month >= latest ? `${day(date)} is the newest MIS date.` : null },
+    prev: { month: shiftMonth(month, -1), reason: started ? null : `The feed's first ${term.lower} is later than this month.` },
+    next: { month: shiftMonth(month, 1), reason: month >= latest ? `${day(date)} is the newest ${term.lower}.` : null },
   };
 }
 
@@ -202,11 +212,11 @@ export const monthLabel = (month: string) => monthFmt.format(Date.parse(`${month
  * date has nothing to load (both have no state), a day whose batch a stopped run holds is released first, and a day a
  * recon reading the feed signed off waits for a rerun request there (spec 2026-11-30 §8).
  */
-export function dayBlock(x: { date: string; state: DateState | null; signedOff?: boolean }, newest: string, lockDate: string | null): string | null {
+export function dayBlock(x: { date: string; state: DateState | null; signedOff?: boolean }, newest: string, lockDate: string | null, term: BatchDateTerm = HOST_TERM): string | null {
   if (x.date === lockDate) return "A run that stopped holds a batch of this date. Release it from the date's details first.";
   if (x.signedOff) return SIGNED_OFF_REASON;
   if (x.state) return null;
-  return x.date > newest ? "Not due yet: yesterday is the newest MIS date." : "Before the feed's first MIS date.";
+  return x.date > newest ? `Not due yet: yesterday is the newest ${term.lower}.` : `Before the feed's first ${term.lower}.`;
 }
 
 /**

@@ -1,0 +1,227 @@
+// A print report's reading on screen (spec 2026-12-01 §7, §8), pure: the format detect proposed, edited (the record kind
+// loaded; columns renamed, retyped, split, merged or left out; dates confirmed; fill-down; context values; the totals
+// check) and read again on the sample in the browser with the same engine the run uses (@starterkit/shared/import-report),
+// so the marked-up preview, the rows and the totals result follow every change at once. Loaded with the report editor
+// only (next/dynamic), so its engine stays out of the wizard's first load.
+import type {
+  ImportReportColumn, ImportReportContext, ImportReportDetectDto, ImportReportFigure, ImportReportFormat, ImportReportKindProposal, ImportReportTotals,
+} from "@starterkit/shared/contracts/import-report";
+import type { ImportFileRead } from "@starterkit/shared/contracts/imports";
+import { FILE_COLUMN_NAME } from "@starterkit/shared/import-files";
+import {
+  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, type ReportDateForm, ReportReader, type ReportLineRole, reportRowNames,
+} from "@starterkit/shared/import-report";
+import type { CategorySlot } from "@starterkit/ui/ds";
+
+type Report = Extract<ImportFileRead["format"], { kind: "report" }>;
+export type ReportReadSpec = { format: ImportReportFormat; columns: string[] };
+
+/** A format as the feed's `read` (its columns = the row's names). */
+export const readOf = (format: ImportReportFormat): ReportReadSpec => ({ format, columns: reportRowNames(format) });
+export const isReport = (r: ImportFileRead | null | undefined): r is ImportFileRead & { format: Report } => r?.format.kind === "report";
+
+/** The proposal's format loading kind `id`: its columns and its suggested totals; the rest (context values, the threshold) kept. */
+export function withKind(format: ImportReportFormat, kinds: readonly ImportReportKindProposal[], id: string): ImportReportFormat {
+  const k = kinds.find((x) => x.id === id);
+  if (!k) return format;
+  return { ...format, load: id, columns: k.columns, totals: k.totals };
+}
+
+/** The kind the format loads. */
+export const loadedKind = (f: ImportReportFormat) => f.kinds.find((k) => k.id === f.load)!;
+
+// ---- Columns
+
+/** Column `i` changed; a new name follows into the totals figures that read it. */
+export function setColumn(f: ImportReportFormat, i: number, patch: Partial<ImportReportColumn>): ImportReportFormat {
+  const was = f.columns[i]?.name;
+  const next = { ...f, columns: f.columns.map((c, k) => (k === i ? cleanRule({ ...c, ...patch }) : c)) };
+  const now = next.columns[i]?.name;
+  if (!f.totals || was === undefined || now === undefined || was === now) return next;
+  return { ...next, totals: { ...f.totals, figures: f.totals.figures.map((g) => ({
+    ...g, ...(g.column === was ? { column: now } : {}), ...(g.where?.column === was ? { where: { ...g.where, column: now } } : {}),
+  })) } };
+}
+/** A column's value rule without the parts its type doesn't use (a date form on a number, a split on text). */
+function cleanRule<T extends ImportReportColumn | ImportReportContext>(c: T): T {
+  const out = { ...c };
+  if (out.type !== "date") delete out.date;
+  if (out.type !== "number") { delete out.decimal; delete out.split; }
+  return out;
+}
+
+/** A name not taken by the format's row (`base`, else `base_2` …). */
+export function freeName(f: Pick<ImportReportFormat, "columns" | "context">, base: string): string {
+  const taken = new Set(reportRowNames(f));
+  let n = base, k = 2;
+  while (taken.has(n)) n = `${base}_${k++}`;
+  return n;
+}
+
+/** Splits a columns layout's column at character `at` (inside it): the left part keeps its name and rule, the right one is new text. */
+export function splitColumn(f: ImportReportFormat, i: number, at: number): ImportReportFormat {
+  const c = f.columns[i]!;
+  const start = c.start ?? 0;
+  const end = c.end ?? Infinity;
+  if (at <= start || at >= end) return f;
+  const left: ImportReportColumn = { ...c, end: at };
+  const right: ImportReportColumn = { name: freeName(f, `${c.name}_2`), line: c.line ?? 0, start: at, end: c.end ?? null, type: "text" };
+  return { ...f, columns: [...f.columns.slice(0, i), left, right, ...f.columns.slice(i + 1)] };
+}
+
+/** The column after `i` on the same line, or -1. */
+export function nextOnLine(f: ImportReportFormat, i: number): number {
+  const c = f.columns[i]!;
+  const after = f.columns.map((x, k) => ({ x, k })).filter(({ x, k }) => k !== i && (x.line ?? 0) === (c.line ?? 0) && (x.start ?? 0) > (c.start ?? 0));
+  return after.sort((a, b) => (a.x.start ?? 0) - (b.x.start ?? 0))[0]?.k ?? -1;
+}
+/** Merges column `i` with the next one on its line: one column over both, its name and rule kept. */
+export function mergeWithNext(f: ImportReportFormat, i: number): ImportReportFormat {
+  const n = nextOnLine(f, i);
+  if (n < 0) return f;
+  const c = f.columns[i]!;
+  const merged: ImportReportColumn = { ...c, end: f.columns[n]!.end ?? null };
+  return { ...f, columns: f.columns.flatMap((x, k) => (k === n ? [] : k === i ? [merged] : [x])), totals: dropColumn(f.totals, f.columns[n]!.name) };
+}
+/** Leaves column `i` out of the row (and out of the totals figures that read it). */
+export function removeColumn(f: ImportReportFormat, i: number): ImportReportFormat {
+  if (f.columns.length <= 1) return f;
+  return { ...f, columns: f.columns.filter((_, k) => k !== i), totals: dropColumn(f.totals, f.columns[i]!.name) };
+}
+function dropColumn(t: ImportReportTotals | null, name: string): ImportReportTotals | null {
+  if (!t) return t;
+  const figures = t.figures.filter((g) => g.column !== name && g.where?.column !== name);
+  return figures.length ? { ...t, figures } : null;
+}
+
+/**
+ * The row's name at `i` (reportRowNames' order: each column and its split part, then the context values) renamed; the
+ * totals figures and the report date that read it follow.
+ */
+export function renameRowName(f: ImportReportFormat, i: number, name: string): ImportReportFormat {
+  let k = 0;
+  for (const [ci, c] of f.columns.entries()) {
+    if (k++ === i) return setColumn(f, ci, { name });
+    if (c.split && k++ === i) return setColumn(f, ci, { split: { name } });
+  }
+  const ctx = f.context[i - k];
+  if (!ctx) return f;
+  return { ...f, context: f.context.map((c) => (c === ctx ? { ...c, name } : c)), ...(f.reportDate === ctx.name ? { reportDate: name } : {}) };
+}
+
+/** Context values: each one carried (with its name), or left out. */
+export function setContext(f: ImportReportFormat, all: readonly ImportReportContext[], from: string, patch: Partial<ImportReportContext> | null): ImportReportFormat {
+  const current = f.context.find((c) => c.from === from);
+  if (patch === null) {
+    const { reportDate, ...rest } = f;
+    return { ...rest, context: f.context.filter((c) => c.from !== from), ...(reportDate && reportDate !== current?.name ? { reportDate } : {}) };
+  }
+  const base = current ?? all.find((c) => c.from === from);
+  if (!base) return f;
+  const next = cleanRule({ ...base, ...patch });
+  const order = all.map((c) => c.from);
+  const list = [...f.context.filter((c) => c.from !== from), next].sort((a, b) => order.indexOf(a.from) - order.indexOf(b.from));
+  return { ...f, context: list };
+}
+
+/** What keeps the reading from saving, in the API's words (a name, a date form, a figure's column). */
+export function reportProblems(f: ImportReportFormat): string[] {
+  const out: string[] = [];
+  const names = reportRowNames(f);
+  const bad = names.find((n) => !FILE_COLUMN_NAME.test(n) || !n.trim());
+  if (bad !== undefined) out.push(`"${bad}" can't be a name: give it letters or digits, without a quote or a backslash.`);
+  const twice = names.find((n, i) => names.indexOf(n) !== i);
+  if (twice) out.push(`Two columns are named ${twice}: give each its own name.`);
+  for (const c of [...f.columns, ...f.context]) if (c.type === "date" && !c.date) out.push(`${c.name}: confirm how its dates are written.`);
+  f.totals?.figures.forEach((g) => {
+    if (g.measure === "sum" && (!g.column || !names.includes(g.column))) out.push(`${g.name}: pick the column it adds up.`);
+    if (g.where && (!g.where.values.length || !names.includes(g.where.column))) out.push(`${g.name}: name the codes its filter keeps.`);
+    if (!g.name.trim()) out.push("Name each totals figure.");
+  });
+  return out;
+}
+
+// ---- The sample read
+
+/** A sample line's number in the file (null for a big file's tail when the file's length isn't known). */
+export function lineNumber(s: ImportReportDetectDto["sample"], i: number): number | null {
+  if (s.tailFrom === null || i < s.tailFrom) return i + 1;
+  return s.tailLine === null ? null : s.tailLine + (i - s.tailFrom);
+}
+
+/** The sample read through `f`: each line's role, the first `keep` rows, and what the checks found. */
+export function readSample(s: ImportReportDetectDto["sample"], f: ImportReportFormat, keep = 50) {
+  return readReportLines(s.lines, f, { gapAt: s.tailFrom, partial: !s.complete, keep });
+}
+
+/** A role's colour slot and label in the marked-up preview (colour and text, never colour alone). */
+export const ROLE_SLOT: Record<ReportLineRole, CategorySlot> = { page: 1, titles: 2, record: 3, context: 4, total: 5, unclassified: 6, skipped: "neutral", blank: "neutral" };
+export function roleLabel(info: LineInfo, lines: number): string {
+  if (info.role === "record" && lines > 1) return `Record line ${(info.slot ?? 0) + 1}`;
+  return REPORT_LINE_ROLE_LABEL[info.role];
+}
+
+/** Which lines a preview shows. */
+export const LINE_FILTERS = ["all", "record", "total", "unclassified"] as const;
+export type LineFilter = (typeof LINE_FILTERS)[number];
+export const LINE_FILTER_LABEL: Record<LineFilter, string> = { all: "All lines", record: "Records", total: "Totals", unclassified: "Fits no layout" };
+
+/** The total lines of the loaded kind's pages in the sample: each label once, with the numbers of its first block. */
+export function totalLines(s: ImportReportDetectDto["sample"], f: ImportReportFormat): { label: string; numbers: string[]; count: number }[] {
+  const found = new Map<string, { label: string; numbers: string[]; count: number }>();
+  const reader = new ReportReader({ ...f, totals: null }, {
+    total: (lines, _line, kinds) => {
+      if (!kinds?.includes(f.load)) return;
+      const label = blockLabel(lines);
+      if (!label) return;
+      const had = found.get(label);
+      if (had) had.count++;
+      else found.set(label, { label, numbers: blockNumbers(lines).map((n) => n.text), count: 1 });
+    },
+  });
+  s.lines.forEach((l, i) => { if (s.tailFrom !== null && i === s.tailFrom) reader.gap(); reader.push(l); });
+  reader.end();
+  return [...found.values()];
+}
+
+/** The number columns a sum may add up, and every column a code filter may read. */
+export const numberColumns = (f: ImportReportFormat): string[] => f.columns.filter((c) => c.type === "number").map((c) => c.name);
+
+/** A first totals check on the total line `label`: the rows counted at its first number. */
+export function newTotals(label: string, scope: "section" | "file"): ImportReportTotals {
+  return { match: label, scope, figures: [{ name: "Rows", at: [1], measure: "count", scale: 1 }] };
+}
+export function setFigure(t: ImportReportTotals, i: number, patch: Partial<ImportReportFigure>): ImportReportTotals {
+  return {
+    ...t,
+    figures: t.figures.map((g, k) => {
+      if (k !== i) return g;
+      const next = { ...g, ...patch };
+      if (next.measure === "count") delete next.column;
+      if (!next.where) delete next.where;
+      return next;
+    }),
+  };
+}
+export const addFigure = (t: ImportReportTotals, columns: readonly string[]): ImportReportTotals =>
+  (t.figures.length >= REPORT_FIGURES_MAX ? t : { ...t, figures: [...t.figures, { name: columns[0] ?? "Amount", at: [Math.min(60, t.figures.length + 1)], measure: columns.length ? "sum" : "count", ...(columns[0] ? { column: columns[0] } : {}), scale: 1 }] });
+export const removeFigure = (t: ImportReportTotals, i: number): ImportReportTotals | null => {
+  const figures = t.figures.filter((_, k) => k !== i);
+  return figures.length ? { ...t, figures } : null;
+};
+
+/** Codes typed as a list ("3102, 3300 3500") to a filter's values: each once, trimmed. */
+export const codesOf = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))].slice(0, 200);
+
+/** One line summing up a reading: "Print report: Table 1, 804 rows in the sample, 14 columns, totals check on". */
+export function summaryOf(f: ImportReportFormat, rows: number | null): string {
+  const k = loadedKind(f);
+  const per = k.layout === "labels" ? "label blocks" : k.lines.length > 1 ? `${k.lines.length} lines per record` : "one line per record";
+  return `Print report: ${k.title}, ${per}${rows === null ? "" : `, ${rows.toLocaleString("en-US")} row${rows === 1 ? "" : "s"} in the sample`}, ${reportRowNames(f).length} columns, totals check ${f.totals ? "on" : "off"}.`;
+}
+
+/** The date forms a column may be confirmed in (the detected ones first). */
+export const dateOptions = (confirm: readonly { name: string; options: readonly ReportDateForm[] }[], name: string, all: readonly ReportDateForm[]): ReportDateForm[] => {
+  const first = confirm.find((c) => c.name === name)?.options ?? [];
+  return [...first, ...all.filter((x) => !first.includes(x))];
+};

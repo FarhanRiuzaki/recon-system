@@ -78,7 +78,7 @@ export function FileTableTab({ feed }: { feed: FileFeed }) {
           </div>
         )}
       </form>
-      <Panel title="Test mapping" description="A MIS date's file as the table would get it through the mapping on screen, with each row's problems. Nothing is written.">
+      <Panel title="Preview a date" description="A File date's file read and mapped as a run would, through the mapping on screen: each row's problems, the report's checks. Nothing is written.">
         <FilePreview id="ftm-mapped" feedId={feed.id} spec={dirty && !Object.keys(problems).length ? fileSpecWithDraft(feed.spec, draft) : undefined} mapped
           blocked={!feed.spec.location || !feed.spec.read ? "Save where the file is and how it is read first (File tab)." : null} />
       </Panel>

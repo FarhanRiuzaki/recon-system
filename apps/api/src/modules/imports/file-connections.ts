@@ -6,9 +6,11 @@
 // location for a date; 20 a minute per user each, one log line without the user, password or key.
 import { and, eq, inArray, sql } from "drizzle-orm";
 import type {
-  ImportFileConnectionBody, ImportFileConnectionDto, ImportFileConnectionTyped, ImportFileDetectBody, ImportFileDetectDto, ImportFileTestBody, ImportFileTestDto,
+  ImportFileConnectionBody, ImportFileConnectionDto, ImportFileConnectionTyped, ImportFileDetectBody, ImportFileDetectDto, ImportFileFeedSpec, ImportFileTestBody, ImportFileTestDto,
 } from "@starterkit/shared/contracts/imports";
 import { FILE_ENGINE_LABEL } from "@starterkit/shared/import-files";
+import type { ImportReportDetectDto } from "@starterkit/shared/contracts/import-report";
+import { REPORT_SAMPLE_BYTES, REPORT_UPLOAD_TAIL } from "@starterkit/shared/import-report";
 import { decryptSecret, encryptSecret } from "../../kernel/crypto";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, notFound, tooManyAttempts } from "../../kernel/errors";
@@ -19,7 +21,12 @@ import { detect } from "../ingest";
 import { FileServerError, type ServerOptions, type ServerSecret, ServerStop, withServer } from "./file-server";
 import { listing, look, lookProblem, remotePath } from "./file-source";
 import { importConnections, importFeeds } from "./schema";
+import { keptCopy } from "./files";
+import { detectBounded } from "./report-detect-run";
+import { guessEncoding, sampleOfBytes } from "./report-file";
 import { yesterday } from "./staging/history";
+import { history } from "./staging/history-table";
+import { staging } from "./staging/pool";
 
 /** What the form shows and the server needs, apart from the secret. */
 export type FileOptions = Omit<ImportFileConnectionBody, "password" | "privateKey" | "passphrase">;
@@ -33,8 +40,14 @@ const serverOf = (o: FileOptions, hostKey: string | null = o.hostKey): ServerOpt
 
 /** A test's or a detect's deadline in all, under the web's 10 s wait for an answer. */
 const TEST_SECONDS = 9;
+/**
+ * A report detect's read of the server's file (its first 8 MB) at most; then detect's thread (DETECT_THREAD_MS): together
+ * under the web's 60 s wait for these routes (REPORT_DETECT_DEADLINE_MS in packages/shared/src/body-limit.ts).
+ */
+const REPORT_READ_SECONDS = 30;
 const tests = new RateLimiter("import-file-test", 20, 60_000);
-const detects = new RateLimiter("import-file-detect", 20, 60_000);
+/** Detects (a table's or a report's, from the server, a kept copy or an upload): 20 a minute per user. */
+export const detects = new RateLimiter("import-file-detect", 20, 60_000);
 /** A detect reads the file's first lines: at most this many bytes, cut at DETECT_LINES lines (as sampleOfFile). */
 const DETECT_BYTES = 4 * 1024 * 1024, DETECT_LINES = 2000;
 
@@ -252,4 +265,70 @@ export async function detectFile(ctx: Ctx, feedId: string | null, b: ImportFileD
   } finally {
     log.info({ userId: ctx.user.id, feedId, engine: t.options.engine, host: t.options.host, date: b.date, result }, "import file detect");
   }
+}
+
+/**
+ * POST /v1/imports/file-detect/report and /v1/imports/feeds/:id/detect/report (spec 2026-12-01 §7.2): the date's file
+ * read as a report sample and the reading detect proposes. A saved feed's date already imported is read from its kept copy
+ * (its first REPORT_SAMPLE_BYTES and its last REPORT_UPLOAD_TAIL bytes, no server needed); otherwise the server's file,
+ * its first REPORT_SAMPLE_BYTES. The sample holds card numbers in full (import.manage, §10); nothing is kept.
+ */
+export async function detectReportFile(ctx: Ctx, feedId: string | null, b: ImportFileDetectBody): Promise<ImportReportDetectDto> {
+  const wait = await detects.hit(ctx.user.id);
+  if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
+  const feed = feedId ? await fileFeed(db, feedId) : null;
+  let result = "error";
+  let engine: string | null = null;
+  try {
+    const kept = feed && !b.connection ? await keptOf(feed, b.date) : null;
+    if (kept) {
+      const f = Bun.file(kept.local);
+      const size = f.size;
+      const whole = size <= REPORT_SAMPLE_BYTES;
+      const head = new Uint8Array(await f.slice(0, whole ? size : REPORT_SAMPLE_BYTES).arrayBuffer());
+      const tail = whole ? null : new Uint8Array(await f.slice(Math.max(REPORT_SAMPLE_BYTES, size - REPORT_UPLOAD_TAIL), size).arrayBuffer());
+      result = "ok";
+      return await reportDetectDto({ name: kept.name, size, path: kept.path, from: "kept" }, head, tail, whole);
+    }
+    const t = await targetOf(feedId, b.connection);
+    engine = t.options.engine;
+    const got = await deadline(REPORT_READ_SECONDS, (stop) => withServer(serverOf(t.options, t.expected), t.secret, async (srv) => {
+      const l = await look(srv, b.location, b.date);
+      const problem = lookProblem(l);
+      if (problem) return { problem: problem.message };
+      const f = l.matches[0]!;
+      const path = remotePath(l.folder, f.name);
+      return { path, name: f.name, size: f.size, head: await srv.head(path, REPORT_SAMPLE_BYTES) };
+    }, stop));
+    if ("problem" in got) { result = "no_file"; throw new ApiError("bad_request", got.problem); }
+    result = "ok";
+    return await reportDetectDto({ name: got.name, size: got.size, path: got.path, from: "server" }, got.head.bytes, null, got.head.complete);
+  } catch (e) {
+    if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }
+    throw e;
+  } finally {
+    log.info({ userId: ctx.user.id, feedId, engine, date: b.date, result }, "import report detect");
+  }
+}
+
+/** A feed's kept copy of the date's imported version (its local file, name and server path), or null (none, purged, or staging unreachable). */
+async function keptOf(feed: typeof importFeeds.$inferSelect, date: string): Promise<{ local: string; name: string; path: string } | null> {
+  const spec = feed.spec as ImportFileFeedSpec;
+  try {
+    const h = history();
+    const [v] = await staging().select({ name: h.fileName, hash: h.fileHash, path: h.remotePath }).from(h)
+      .where(and(eq(h.source, spec.historySource), eq(h.fileDate, date), eq(h.status, "IMPORTED"))).limit(1);
+    const local = v ? await keptCopy(feed.id, date, v.hash.trim(), v.name) : null;
+    return v && local ? { local, name: v.name, path: v.path ?? v.name } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The detect answer for a sample's bytes (`complete`: they are the whole file). */
+export async function reportDetectDto(file: ImportReportDetectDto["file"], head: Uint8Array, tail: Uint8Array | null, complete: boolean): Promise<ImportReportDetectDto> {
+  const encoding = guessEncoding(head);
+  const sample = await sampleOfBytes(head, tail, complete, encoding);
+  const p = await detectBounded(sample, encoding);
+  return { file, sample: { lines: sample.lines, tailFrom: sample.tailFrom, tailLine: sample.tailLine, complete: sample.complete }, format: p.format, kinds: p.kinds, context: p.context, notes: p.notes };
 }

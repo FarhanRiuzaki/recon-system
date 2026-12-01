@@ -56,14 +56,19 @@ Connection (FTP | SFTP)  →  Location of one MIS date's file  →  [Package: zi
 
 ## 5. Location of a date's file
 
-- A **path template** with date tokens of the MIS date (or the file date, D + n): `/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt`,
+- **File date** (owner, 1 Dec): a file feed's batch is keyed by the date written in its file name; there is no MIS date
+  and no offset from another date. `import_file_history.file_date` and a check's date hold the File date (for the billers
+  it is the same date as before: their offset was 0). Screens and messages say "File date" for a file feed and "MIS date"
+  for a host feed (`batchDateTerm`), and "date" in a list of both.
+- A **path template** whose date tokens are the File date: `/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt`,
   `/out/H2HBM-{ddMMyy}_*.txt`. A `*` allows the unknown part of a name (sequence numbers, times:
   `CXRM010_MD{ddMMyyyy}*.TXT`); several matches are all taken (§6 *many files*), or refused when the feed expects one.
-- **File date ↔ MIS date**: an offset in days (the file of D is named D + 1, as SCM5420 and CXRM010 are), shown with an
-  example on the form ("MIS 3 Oct 2026 → CXRM010_MD04102026*.TXT").
+  The form shows an example: "File date 29 Nov 2026 → /20261129/MEGA_KAI_20261129.txt".
 - **Ready** = the file exists and its size didn't change between two looks a minute apart (a file still being
   uploaded is never read half). An empty file is a real file (0 rows), as in import-biller.
-- **Due** and grace as for DB feeds; Monitoring's late / missing states apply unchanged.
+- **Due**: a file's arrival relative to its File date varies (the billers' file of D arrives on D + 1 around 14:47;
+  SCM5420 is named for the day it is produced), so a file feed is due `due.days` days after its File date (0 to 7,
+  default 1) at its due time, plus the grace; Monitoring's late / missing states and the calendar's "not due yet" use it.
 - The downloaded file is **kept for 30 days** (owner, 1 Dec), the original bytes with their SHA-256, for audits, the
   preview of a recent date and a re-read without the server: on a volume of its own, `IMPORT_FILES_DIR`
   (`/data/import-files`, written by the worker, read by the API), one folder per feed and date; the janitor removes
@@ -176,7 +181,7 @@ on it, compares, confirms the change (a new feed version, in the activity log) a
 
 - **Feed › Connection**: the feed's FTP / SFTP server, test (folder listing, SFTP fingerprint).
 - **New feed › Kind: File**, a wizard:
-  1. Connection and location (path template, date offset, the server's matching files listed for a chosen date);
+  1. Connection and location (path template whose tokens are the File date, the server's matching files listed for a chosen date);
   2. Package (when zipped: password, member pattern, the members of a chosen date's zip);
   3. **Read the file**: detect on a sample, the marked-up preview, record kind, columns (rename, split, merge on a
      ruler over the sample), dates, fill-down;
@@ -274,3 +279,111 @@ the test and the feed page.
 **Left for later:** stage 2 (Report format, auto-detect of reports, the totals check), stage 3 (zip packages), Excel,
 a sample uploaded from the computer (the sample is read from the server), FTPS certificates of an internal CA (Node's
 default trust store is used), a file read whole into memory (a 123 MB report needs the streaming reader of stage 2).
+
+## 17. Stage 2 as built (1 Dec, not deployed)
+
+Built: the **Report format** (§7.1) as data in the file feed's `read` (`ImportReportRead`: `{ format: ImportReportFormat, columns }`,
+`packages/shared/src/contracts/import-report.ts`; a delimited / fixed-width `read` is unchanged, so the billers' specs,
+hashes and reading stay as in stage 1): the carriage-control column (`asa`), the page start line's key and the keys each
+page-header line may have, skipped lines (column titles), context lines and page-header text positions, every record kind
+(page-header shapes, column-title keys, each record line's token shapes, a labels layout's lead label), the kind the feed
+loads and its columns (characters `[start, end)` of record line `line`, or a `label`), the context values carried onto the
+rows, value rules (text, number with `.` or `,` decimals, a date in one of 24 forms, a time; a composite split into its
+number and the rest), fill-down, the totals check and the every-day threshold.
+
+**One engine** (`packages/shared/src/import-report.ts`, zod-free): `ReportReader` reads a line at a time with constant
+memory (the page header, the record and the total block in progress, the context and fill-down values); a record cut by a
+page break is stitched back (a ruler or blank line right after a page header belongs to the break); `ReportRun` adds the
+totals check (§8) and the every-day check (§7.3). The API runs it on the kept file (`report-file.ts`, streamed from disk);
+the browser runs the same code on the sample, so the editor's preview is the run's reading.
+
+**Values** reach the mapping as `row.<name>` already read: numbers as canonical decimal text (`1,295,276.00` →
+`1295276.00`, `1,234-` → `-1234`, `.00` → `0.00`), dates as `YYYY-MM-DD` in the confirmed form (a two-digit year is 20yy
+below 70, else 19yy), times as `HH:MM:SS` (hundredths dropped). A value that doesn't read stays as printed, so the table's
+column check refuses it and the date fails rather than loading a guess.
+
+**Totals** (§8): a total block is a TOTAL / TOT / FREK / COUNT= / HASH TOTAL line and the lines under it; it is named by its
+first line up to its first digit (`TOTAL FREK. JUMLAH IDR`, `*** HASH TOTALS *** COUNT`) and its numbers are read in order.
+A figure compares the number at one position (or two added: approved + declined) with the count of the rows, or the sum
+of a number column, of the loaded kind since the last such block (`section`) or in the file (`file`), ×1 or ×100, with an
+optional code filter (`where`: only rows whose column holds one of the codes). Sums are exact (integers of millionths).
+Only blocks on the loaded kind's pages count. A mismatch fails the date after the claim and before the load (history
+FAILED "Total doesn't match (the total on line 525,057): the file says … ; read … . Nothing was loaded."), as does a total
+line missing from a file with rows, or rows after the last section total. Results are stored on the check
+(`import_checks.totals`, migration `0098_import_report_totals`) and shown in the date's details and the run log's Totals
+column; the preview answers them too (`ImportPreviewDto.report`). A feed without totals says "Totals check off" on its
+File tab (delimited files included).
+
+**Every-day check** (§7.3): a file fails before anything loads when the page header never appears, when more lines fit no
+layout than allowed, or when the total line is missing; the message names the first such line by its number only (a
+line may hold a card number). Allowed: the format's `unclassified` when set (at most 10,000), else one in a thousand of
+the non-blank lines, at most 50; none when the feed has no totals check (nothing else would catch a row read wrong), as
+the File tab says.
+
+**Detect** (`apps/api/src/modules/imports/report-detect.ts`, the prototype's rules made production code): on a sample —
+the whole file up to 10,000 lines, else its first 5,000 and last 1,000 lines — it proposes the format, every kind with its
+columns, card-number columns (Luhn), dates to confirm with the forms they also fit, the context values and, per kind, the
+totals check when one total line matches every section of the sample uniquely (one position for the count; per number
+column one position and scale), else why not. Three routes, all `import.manage` (card numbers in full, nothing kept):
+`POST /v1/imports/file-detect/report` (a new feed's server as typed), `POST /v1/imports/feeds/:id/detect/report` (a saved
+feed: the kept copy of an imported date, its first 8 MB and last 1 MB, else the server's file, its first 8 MB) and
+`POST /v1/imports/report-sample` (a file picked on the computer: raw bytes streamed like the inbox upload and the Sources
+sample, exempt from the 64 KB limit, at most 10 MB counted while read; a bigger file is sent by the browser as its first
+8 MB and last 1 MB). The sample from the server is its head only: a file-level total line at the end of a file over 8 MB
+isn't seen until a kept copy exists (or the user picks the file on the computer).
+
+**Streaming and size.** Both readers stream from the kept file (the Sources reader always did: `readRows` is a line
+iterator). The rows a date loads are still held, as the engine holds a DB feed's, for the dedupe and the revision
+compare: so two caps keep the worker's memory safe, `IMPORT_FILE_MAX_MB` (default 256, at most 1024) and
+`IMPORT_FILE_MAX_ROWS` (default 1,000,000), the second checked while reading (past it the date fails, nothing loaded).
+Measured: 540,000 rows of a two-line report with 17 values each (the 123 MB SCM5420 has 536,947), read and mapped, peak
+at about 1.1 GB of worker memory; the reader alone holds only the record in progress (a synthetic 40 MB report streams
+in well under 64 MB of heap, `report.test.ts`). Loading set-based through the staging database (COPY into a scratch table,
+compare there) would lift the row cap: not built.
+
+**Screens.** Read the file asks what the file is (Delimited or fixed width | Print report); the report editor
+(`report-read.tsx`, loaded with `next/dynamic`) reads a sample from the server or the computer, marks up every line (a
+colour chip with its words: page header, column titles, record line 1 / 2, context, total, skipped, fits no layout),
+picks the record kind, edits the columns on a ruler over a record's lines (rename, type, date form, decimal mark, split at a
+character, merge with the next, remove, fill down, keep a composite's rest), the context values, shows the rows read, the
+totals check with its result on the sample, and the every-day threshold.
+
+**File date (owner, 1 Dec).** A file feed's batch is keyed by its File date, the date in its file name: the location's
+`offsetDays` is gone (spec, wizard, File tab, example, `resolveLocation`); a file feed's `due` takes `days` (0 to 7,
+default 1). Migration `0099_import_file_date` removes `location.offsetDays` from every file feed's stored spec and sets
+`due.days` to 1 where it is missing (the three billers: their due stays the next day), so strict parsing keeps working;
+host feeds are untouched (`test/db/migrate.test.ts` "0099"). File feeds say "File date" wherever the batch date shows
+(calendar, Run dialog and plan, date details, History and Checks, Needs attention, schedule, settings, toasts), host
+feeds "MIS date", through `batchDateTerm(kind)`; Monitoring's lists of both kinds say "date" in their headers ("Last 14
+dates", "Date 30 Nov") and each row's strip and punctuality speak its own term.
+
+**Review fixes (1 Dec).** Detect runs in a worker thread with a 10 s deadline (never on the API's event loop) and its
+work is bounded (200 line shapes, 300 columns a line, 5,000 total blocks, 40 sum columns, date forms tried with an early
+exit); the report detect routes wait 60 s in the web, the API's server read 30 s and detect 10 s under it. A labels kind
+must name its lead label (the contract refuses one without; detect falls back to the first label of the kind's first
+line), so blocks with no ruler between them stay apart; a block right after a total line isn't taken into the total; a
+page header's values are cleared at the next page header, and a record keeps the values of where it started. A report
+may declare `decimal` "," (detect finds it): values and total lines read with it. The separator and total-number scans are
+plain loops (linear). `splitComposite` keeps a minus followed by a space as the number's sign ("1,234.00- CR");
+`readDate` takes one or two digits for day and month in every form with separators. File feeds are due 1 to 7 days after
+their File date (runs take dates up to yesterday, so 0 is refused). `0099` refuses, naming the feeds, when a stored file
+feed has an offset other than 0, and carries its rollback SQL in a comment; the new code never reads `offsetDays`, so a
+spec stored before 0099 still runs (`file-feeds.test.ts`); stage 1's worker does read it, so it is stopped while 0099 runs.
+Proposed specs measure 2.5 to 6.8 KB on the eight samples, far under the 64 KB body limit: no larger limit needed.
+
+**Report date.** When a report's header prints its own date (`REP DATE`, `Tanggal Laporan`, `TANGGAL`, `SYS DATE`),
+detect proposes that context value as the format's `reportDate`; each check stores it (`import_checks.report_date`,
+information only, no pass / fail) and the date's details show it.
+
+**File tab and wizard (owner, 1 Dec).** A file's column names are edited in the sample table's header (an input per
+header, "Column N name", flagged when the error summary names it), with one line above the table: "These names are what
+the mapping reads (row.<name>)"; the report editor renames in the header of its rows table. "Rows of a date" moved to
+Table and mapping as **Preview a date** (rows as the table gets them, or as read). The File tab keeps the location (path,
+ready wait, the due shown with a pointer to Settings, where it is edited), the server test listing and Read the file.
+
+**Also:** a file server's connection retry logs "file server connection refused; trying again" (and "… opened after
+refusals"), not "database".
+
+**Left for later:** stage 3 (zip packages, `source_member`); several totals checks on one feed (MERCHTXNR's per-merchant
+TOTAL and its FINAL TOTALS: one is chosen); the SCM5420 code sets (its DB / CR totals leave codes out: the owner names
+which codes each figure counts; with the prototype's guessed sets 17 of 27 sections match); Excel files.

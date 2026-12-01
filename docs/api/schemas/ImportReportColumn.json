@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportReportColumn",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\"\\\\]{1,128}$"
+    },
+    "line": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 3
+    },
+    "start": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 2000
+    },
+    "end": {
+      "anyOf": [
+        {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2000
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "label": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "fillDown": {
+      "type": "boolean"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "date",
+        "time"
+      ]
+    },
+    "date": {
+      "type": "string",
+      "enum": [
+        "DD/MM/YYYY",
+        "MM/DD/YYYY",
+        "YYYY/MM/DD",
+        "DD/MM/YY",
+        "MM/DD/YY",
+        "YY/MM/DD",
+        "DD-MM-YYYY",
+        "MM-DD-YYYY",
+        "YYYY-MM-DD",
+        "DD-MM-YY",
+        "MM-DD-YY",
+        "YY-MM-DD",
+        "DD.MM.YYYY",
+        "MM.DD.YYYY",
+        "YYYY.MM.DD",
+        "DD.MM.YY",
+        "MM.DD.YY",
+        "YY.MM.DD",
+        "DDMMYYYY",
+        "MMDDYYYY",
+        "YYYYMMDD",
+        "DDMMYY",
+        "MMDDYY",
+        "YYMMDD"
+      ]
+    },
+    "decimal": {
+      "type": "string",
+      "enum": [
+        ".",
+        ","
+      ]
+    },
+    "split": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001f\"\\\\]{1,128}$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "name",
+    "type"
+  ],
+  "additionalProperties": false
+}

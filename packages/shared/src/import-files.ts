@@ -24,8 +24,19 @@ export const FILE_COLUMN_NAME = /^[^\u0000-\u001f"\\]{1,128}$/;
 export const FILE_COLUMNS_MAX = 500;
 /** The longest path template. */
 export const FILE_PATH_MAX = 1024;
-/** Days a file's date may be after (or before) its MIS date. */
-export const FILE_OFFSET_MAX = 7;
+/**
+ * A file feed's batch date is its File date: the date written in the file's name (owner, 1 Dec: no offset from another
+ * date). It is due `due.days` days after it (1 to FILE_DUE_DAYS_MAX, default 1: the billers' file of D arrives on D + 1;
+ * runs take dates up to yesterday, so a date isn't due on itself).
+ */
+export const FILE_DUE_DAYS_MAX = 7;
+export const FILE_DUE_DAYS_DEFAULT = 1;
+
+/** What a feed's batch date is called: a host feed's MIS date (the DWH's), a file feed's File date (the date in its file name). */
+export type BatchDateTerm = { label: string; lower: string; plural: string };
+export function batchDateTerm(kind: FeedKind | null | undefined): BatchDateTerm {
+  return kind === "file" ? { label: "File date", lower: "file date", plural: "file dates" } : { label: "MIS date", lower: "MIS date", plural: "MIS dates" };
+}
 /** Seconds between the two looks at a file's size (it is ready when the size held); 0 = one look. */
 export const FILE_READY_SECONDS = 60;
 export const FILE_READY_SECONDS_MAX = 900;
@@ -63,7 +74,7 @@ export function locationProblem(path: string): string | null {
   if (name.length > FILE_NAME_PATTERN_MAX) return `Keep the file's name under ${FILE_NAME_PATTERN_MAX} characters.`;
   if ((name.match(/\*/g)?.length ?? 0) > FILE_NAME_STARS_MAX) return `Use at most ${FILE_NAME_STARS_MAX} * in the file's name.`;
   // a token's text next to a dot could still make a "." or ".." folder: checked on what a date resolves to
-  if (resolveLocation(p, "2026-01-01", 0).path.split("/").some((s) => s === "." || s === "..")) return "The path can't step out of a folder (.. or .).";
+  if (resolveLocation(p, "2026-01-01").path.split("/").some((s) => s === "." || s === "..")) return "The path can't step out of a folder (.. or .).";
   return null;
 }
 
@@ -86,12 +97,11 @@ function tokenText(body: string, date: string): string {
   return out;
 }
 
-/** A location resolved for one MIS date: the file's date, its folder, the file name (with any `*`) and the whole path. */
+/** A location resolved for one File date: that date, its folder, the file name (with any `*`) and the whole path. */
 export type ResolvedLocation = { fileDate: string; folder: string; name: string; path: string };
 
-/** The template's tokens filled with the file date (the MIS date + `offsetDays`). */
-export function resolveLocation(template: string, misDate: string, offsetDays: number): ResolvedLocation {
-  const fileDate = addDays(misDate, offsetDays);
+/** The template's tokens filled with the File date. */
+export function resolveLocation(template: string, fileDate: string): ResolvedLocation {
   const path = template.trim().replace(TOKEN, (_, body: string) => tokenText(body, fileDate));
   const cut = path.lastIndexOf("/");
   return { fileDate, folder: cut < 0 ? "." : cut === 0 ? "/" : path.slice(0, cut), name: path.slice(cut + 1), path };
@@ -185,8 +195,8 @@ export function billerFileParts(key: BillerKey, folder = "") {
   return {
     historySource: p.historySource,
     startDate: "2026-10-31",
-    due: { time: "15:00", graceMinutes: 60 },
-    location: { path: `${base}/{yyyyMMdd}/${p.file}`, offsetDays: 0, readySeconds: FILE_READY_SECONDS },
+    due: { time: "15:00", graceMinutes: 60, days: FILE_DUE_DAYS_DEFAULT },
+    location: { path: `${base}/{yyyyMMdd}/${p.file}`, readySeconds: FILE_READY_SECONDS },
     read: {
       format: { kind: "delimited" as const, delimiter: ";", quote: null, header: false, encoding: "utf-8" as const },
       columns: [...p.columns],

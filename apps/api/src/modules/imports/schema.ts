@@ -123,6 +123,10 @@ export const importChecks = pgTable("import_checks", {
   fileName: text("file_name"),
   fileSize: bigint("file_size", { mode: "number" }),
   fileHash: text("file_hash"),
+  /** A report's own totals as this check compared them (spec 2026-12-01 §8: ImportReportTotalsResult); null otherwise. */
+  totals: jsonb("totals"),
+  /** A report's own date as its header prints it (`REP DATE`, `Tanggal Laporan`): information only, null otherwise. */
+  reportDate: date("report_date"),
   message: text("message"),
   userId: uuid("user_id"),
 }, (t) => [

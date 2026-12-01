@@ -15,6 +15,7 @@ export { inboxFile, inboxFolder, inboxProbe } from "./inbox";
 export { type Calendar, type CalendarData, type CoreRecord, fileDateOf, makeCalendar, signedAmount, toRecord, specCelError } from "./map";
 export { type ParsedLine, parseDelimited, parseText } from "./parse";
 export { readRows } from "./read";
+export { decodeStream } from "./decode";
 export { type ColumnProfile, profile } from "./profile";
 export { previewRows, previewSample, previewStream } from "./preview";
 export { type PullRefusals, pullRefusals, type PullWindow } from "./refusals";

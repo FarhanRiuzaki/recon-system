@@ -63,8 +63,14 @@ const Fields = z.object({
    */
   IMPORT_FILES_DIR: z.string().default("/data/import-files").refine((v) => isAbsolute(v), { message: "must be an absolute path" }),
   IMPORT_FILE_RETENTION_DAYS: int(1, 3650, 30),
-  /** The largest file an import file feed downloads, in MB: stage 1 reads a file whole into memory. */
-  IMPORT_FILE_MAX_MB: int(1, 512, 64),
+  /**
+   * The largest file an import file feed downloads, in MB, and the most rows a date reads: files are read as a stream
+   * (stage 2), but the rows a date loads are held for its dedupe and revision compare, as a DB feed's are, so both caps
+   * keep the worker's memory safe (measured: 540,000 rows of a two-line report with 17 values each, read and mapped, peak
+   * at about 1.1 GB; the default row cap is about twice that).
+   */
+  IMPORT_FILE_MAX_MB: int(1, 1024, 256),
+  IMPORT_FILE_MAX_ROWS: int(1000, 20_000_000, 1_000_000),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   OAUTH_MOCK: flag,
   LDAP_MOCK: flag,
@@ -116,10 +122,10 @@ const WorkerFields = Fields.pick({
   DATABASE_URL: true, JOBS_POOL_MAX: true, API_HOST: true, WORKER_DB_POOL_MAX: true, JOB_STATEMENT_TIMEOUT_MS: true, WORKER_HEALTH_PORT: true,
   DATA_ENCRYPTION_KEY: true, INBOX_ROOTS: true, EXCEL_MAX_MB: true, REPORT_RETENTION_DAYS: true, REPORT_CHROMIUM_PATH: true,
   STAGING_DATABASE_URL: true, STAGING_SCHEMA: true, STAGING_HISTORY_TABLE: true, STAGING_READONLY_ROLE: true, STAGING_POOL_MAX: true,
-  IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true,
+  IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true, IMPORT_FILE_MAX_ROWS: true,
 });
 /** Where import file feeds keep their files (modules/imports/files.ts, in the API or the worker). */
-const ImportFilesFields = Fields.pick({ IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true });
+const ImportFilesFields = Fields.pick({ IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true, IMPORT_FILE_MAX_ROWS: true });
 /** What the staging pool needs (modules/imports/staging/pool.ts opens it on first use, in the API or the worker). */
 const StagingFields = Fields.pick({
   STAGING_DATABASE_URL: true, STAGING_SCHEMA: true, STAGING_HISTORY_TABLE: true, STAGING_READONLY_ROLE: true, STAGING_POOL_MAX: true,

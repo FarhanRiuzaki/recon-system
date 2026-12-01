@@ -3,6 +3,7 @@
 // beforehand, Rerun and Retry a date,
 // Release a stuck run or a lock left. Each writes its activity entry; history
 // changes go to the staging database, the rest to ours.
+import { batchDateTerm } from "@starterkit/shared/import-files";
 import { and, eq, sql } from "drizzle-orm";
 import type { ImportActionDto, ImportDateBody, ImportFeedDto, ImportFeedSpec, ImportReleaseBody, ImportRunBody, ImportRunPlanDto, ImportRunPlanQuery, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
 import { canonicalJson, HEARTBEAT_STALE_SECONDS, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
@@ -86,10 +87,11 @@ type Planned = { plan: ImportRunStartedDto["plan"]; prepare: string | null };
  */
 async function planDates(on: Tx, spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<Planned> {
   const dates = [...asked].sort();
-  if (new Set(dates).size !== dates.length) throw new ApiError("bad_request", "Each MIS date once.");
+  const term = batchDateTerm(spec.kind);
+  if (new Set(dates).size !== dates.length) throw new ApiError("bad_request", `Each ${term.lower} once.`);
   const last = yesterday(now.getTime());
   const outside = dates.filter((d) => d < spec.startDate || d > last);
-  if (outside.length) throw new ApiError("bad_request", `Run MIS dates from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
+  if (outside.length) throw new ApiError("bad_request", `Run ${term.plural} from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
   const st = staging();
   const plans = await runPlans(st, spec.historySource, prefixOf(spec), dates);
   const signed = await signedOffNow(on, st, spec, new Map(dates.map((d) => [d, plans.get(d)!.ids])));

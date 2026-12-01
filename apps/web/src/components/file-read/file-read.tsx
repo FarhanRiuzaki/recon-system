@@ -32,6 +32,11 @@ type Props = {
   title?: string;
   /** A control beside the title (an Import file feed's date and Read the sample). */
   actions?: ReactNode;
+  /**
+   * The columns' names, edited in the sample table's header (an Import file feed: what its mapping reads): each one an
+   * input labelled "Column N name"; `invalid` marks the ones the error summary names; `note` is said once above the table.
+   */
+  names?: { values: readonly string[]; onChange?: (i: number, name: string) => void; invalid?: ReadonlySet<number>; note: ReactNode; idPrefix: string };
 };
 
 const KINDS = [{ value: "delimited", label: "Delimited" }, { value: "fixed_width", label: "Fixed length" }, { value: "excel", label: "Excel" }] as const;
@@ -81,11 +86,28 @@ export function FileRead(p: Props) {
         </div>
       )}
       {shown && <Settings format={p.format} onChange={p.onChange} firstLine={firstLine} kinds={p.kinds} />}
-      {supported && supported.rows.length > 0 && (
+      {p.names && <p className="text-caption text-fg-3">{p.names.note}</p>}
+      {((supported && supported.rows.length > 0) || (p.names && p.names.values.length > 0)) && (
         <div className="scroll-quiet max-h-96 overflow-auto rounded-md border border-line">
           <table className="w-full border-separate border-spacing-0 font-mono text-body-sm">
+            {p.names && p.names.values.length > 0 && (
+              <thead className="sticky top-0 z-10 bg-card">
+                <tr>
+                  <th scope="col" className="border-b border-line px-2 py-1"><span className="sr-only">Line</span></th>
+                  <th scope="col" className="border-b border-line px-2 py-1"><span className="sr-only">Read as</span></th>
+                  {p.names.values.map((n, i) => (
+                    <th key={i} scope="col" className="border-b border-line px-1 py-1 text-left font-normal">
+                      <HeaderName id={`${p.names!.idPrefix}-name-${i}`} index={i} value={n} invalid={!!p.names!.invalid?.has(i)} onChange={p.names!.onChange} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+            )}
             <tbody>
-              {supported.rows.slice(0, PREVIEW_ROWS).map((x, i) => (
+              {!supported && (
+                <tr><td colSpan={2 + (p.names?.values.length ?? 0)} className="px-2 py-2 font-sans text-caption text-fg-3">Read a sample to see the file&apos;s rows under these names.</td></tr>
+              )}
+              {supported && supported.rows.slice(0, PREVIEW_ROWS).map((x, i) => (
                 <tr key={`${x.line}-${i}`} className={x.role === "detail" ? "" : "text-fg-3"}>
                   <td className="border-b border-line px-2 py-1 text-right text-fg-3">{x.line || ""}</td>
                   <td data-role={x.role} className="border-b border-line px-2 py-1 font-sans whitespace-nowrap">{ROLE_LABEL[x.role]}</td>
@@ -172,5 +194,17 @@ function Ruler({ line, columns, onChange }: { line: string; columns: { start: nu
         ))}
       </div>
     </div>
+  );
+}
+
+/**
+ * A column's name in the sample table's header, renamed in place: an input that reads as the header's text until it is
+ * focused (click or Tab), with the focus ring; read-only without `onChange`.
+ */
+function HeaderName({ id, index, value, invalid, onChange }: { id: string; index: number; value: string; invalid: boolean; onChange?: (i: number, name: string) => void }) {
+  return (
+    <Input id={id} aria-label={`Column ${index + 1} name`} aria-invalid={invalid || undefined} value={value} readOnly={!onChange} title={onChange ? "Rename this column" : undefined}
+      onChange={(e) => onChange?.(index, e.target.value)} autoComplete="off" spellCheck={false}
+      className={`h-7 min-w-28 border-transparent bg-transparent px-1.5 font-mono text-label shadow-none hover:border-line focus-visible:border-control-border focus-visible:bg-card ${invalid ? "border-down-ink text-down-ink" : ""}`} />
   );
 }

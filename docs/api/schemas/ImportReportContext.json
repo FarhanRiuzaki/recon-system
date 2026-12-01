@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportReportContext",
+  "type": "object",
+  "properties": {
+    "from": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 80
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\"\\\\]{1,128}$"
+    },
+    "type": {
+      "type": "string",
+      "enum": [
+        "text",
+        "number",
+        "date",
+        "time"
+      ]
+    },
+    "date": {
+      "type": "string",
+      "enum": [
+        "DD/MM/YYYY",
+        "MM/DD/YYYY",
+        "YYYY/MM/DD",
+        "DD/MM/YY",
+        "MM/DD/YY",
+        "YY/MM/DD",
+        "DD-MM-YYYY",
+        "MM-DD-YYYY",
+        "YYYY-MM-DD",
+        "DD-MM-YY",
+        "MM-DD-YY",
+        "YY-MM-DD",
+        "DD.MM.YYYY",
+        "MM.DD.YYYY",
+        "YYYY.MM.DD",
+        "DD.MM.YY",
+        "MM.DD.YY",
+        "YY.MM.DD",
+        "DDMMYYYY",
+        "MMDDYYYY",
+        "YYYYMMDD",
+        "DDMMYY",
+        "MMDDYY",
+        "YYMMDD"
+      ]
+    },
+    "decimal": {
+      "type": "string",
+      "enum": [
+        ".",
+        ","
+      ]
+    },
+    "split": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[^\\u0000-\\u001f\"\\\\]{1,128}$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "from",
+    "name",
+    "type"
+  ],
+  "additionalProperties": false
+}

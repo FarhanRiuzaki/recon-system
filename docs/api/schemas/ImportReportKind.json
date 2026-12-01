@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportReportKind",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^k\\d{1,2}$"
+    },
+    "title": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "layout": {
+      "type": "string",
+      "enum": [
+        "columns",
+        "labels"
+      ]
+    },
+    "pages": {
+      "maxItems": 20,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 2000
+      }
+    },
+    "titles": {
+      "maxItems": 10,
+      "type": "array",
+      "items": {
+        "type": "string",
+        "maxLength": 2000
+      }
+    },
+    "lines": {
+      "maxItems": 4,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "shapes": {
+            "minItems": 1,
+            "maxItems": 4,
+            "type": "array",
+            "items": {
+              "maxItems": 400,
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4000
+              }
+            }
+          }
+        },
+        "required": [
+          "shapes"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "lead": {
+      "type": "string",
+      "maxLength": 80
+    }
+  },
+  "required": [
+    "id",
+    "title",
+    "layout",
+    "pages",
+    "titles",
+    "lines"
+  ],
+  "additionalProperties": false
+}

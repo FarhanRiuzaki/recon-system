@@ -19,6 +19,7 @@ import { deadline, feedCredential, typedServer } from "./file-connections";
 import { FileServerError, withServer } from "./file-server";
 import { bytesOf, look, lookProblem, readFileRows, remotePath, unreadableMessage } from "./file-source";
 import { keptCopy } from "./files";
+import { checkOf } from "./report-file";
 import { history } from "./staging/history-table";
 import { staging } from "./staging/pool";
 
@@ -115,7 +116,7 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
     }
     if ("note" in got) { result = "no_file"; return notRead(got.note); }
     result = "ok";
-    const rows = await readFileRows(bytesOf(got.bytes), read, got.complete ? Infinity : PREVIEW_COUNT_CAP);
+    const rows = await readFileRows(bytesOf(got.bytes), read, got.complete ? Infinity : PREVIEW_COUNT_CAP, !got.complete);
     const compiled = spec.mapping?.length ? compileAll(spec.mapping) : null;
     if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
     const mapped: ImportPreviewDto["mapped"] = [];
@@ -130,7 +131,7 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
       ready: true, columns: read.columns, rows: rows.rows.slice(0, PREVIEW_ROWS), total: rows.rows.length, capped,
       hash: capped ? null : createHash("sha256").update(got.bytes).digest("hex"), mapped,
       unmapped: rows.bad ? [{ reason: unreadableMessage(rows.bad), rows: rows.bad.count }] : [],
-      file: { path: got.path, size: got.size, kept: got.kept }, note: null,
+      file: { path: got.path, size: got.size, kept: got.kept }, note: null, report: rows.report ? checkOf(rows.report) : null,
     };
   } catch (e) {
     if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }

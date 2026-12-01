@@ -28,10 +28,10 @@ export function ArrivalsTimeline() {
   const title = t ? `Arrivals of ${formatDate(appDayStart(t.date))}` : "Arrivals";
   return (
     <Panel icon={TimeIcon} title={title} legend={DATE_LEGEND}
-      description={`When yesterday's MIS date arrived for each feed today, against its due time (${APP_TIME_ZONE_LABEL}). A late or overdue feed shows the stretch past its due time; the solid line is now.`}>
+      description={`When yesterday's date arrived for each feed today, against its due time (${APP_TIME_ZONE_LABEL}). A late or overdue feed shows the stretch past its due time; the solid line is now.`}>
       {q.error && !t ? <Failure title="Couldn't load today's arrivals" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} />
         : !t ? <div aria-hidden="true" className={cn("grid gap-3", !skeleton && "invisible")}>{Array.from({ length: 4 }, (_, i) => <Skeleton key={i} className="h-6 w-full" />)}</div>
-          : t.feeds.length === 0 ? <EmptyState icon={TimeIcon} title="No feed is due today" description="Feeds appear here once their first MIS date is due." />
+          : t.feeds.length === 0 ? <EmptyState icon={TimeIcon} title="No feed is due today" description="Feeds appear here once their first date is due." />
             : <>
               {q.error ? <Notice tone="warn" live>Couldn&apos;t refresh today&apos;s arrivals; showing what was loaded at {formatTime(Date.parse(t.now))}. {errorText(q.error)}</Notice> : null}
               <Timeline t={t} />

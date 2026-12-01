@@ -8,11 +8,6 @@
       "minLength": 1,
       "maxLength": 1024
     },
-    "offsetDays": {
-      "type": "integer",
-      "minimum": -7,
-      "maximum": 7
-    },
     "readySeconds": {
       "type": "integer",
       "minimum": 0,
@@ -21,7 +16,6 @@
   },
   "required": [
     "path",
-    "offsetDays",
     "readySeconds"
   ],
   "additionalProperties": false

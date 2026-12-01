@@ -29,6 +29,7 @@ import { ScheduleTab } from "./schedule-tab";
 import { FEED_FORM_SHAPE } from "./shapes";
 import { SourceTab, useHostConnection } from "./source-tab";
 import { IMPORTS_KEY, useFeed } from "./use-imports";
+import { batchDateTerm } from "@starterkit/shared/import-files";
 
 // Table and mapping is the heaviest tab (its editor and code rules): it loads when opened, outside the page's first
 // load (bundle budget, DEC-040), with a block of its height meanwhile
@@ -60,7 +61,7 @@ type Step = { id: string; label: string; description: string; done: boolean; tab
 function fileSteps(feed: FileFeed, hasServer: boolean): Step[] {
   return [
     { id: "server", label: "Server", description: "The feed's own FTP or SFTP server, tested, its host key confirmed for SFTP.", done: hasServer, tab: "connection", go: "Set the server" },
-    { id: "file", label: "Location and reading", description: "Where one MIS date's file is, and how it is read: its format and its columns.", done: !!feed.spec.location && !!feed.spec.read, tab: "file", go: "Set where the file is" },
+    { id: "file", label: "Location and reading", description: "Where one File date's file is, and how it is read: its format and its columns.", done: !!feed.spec.location && !!feed.spec.read, tab: "file", go: "Set where the file is" },
     { id: "mapping", label: "Table and mapping", description: "The table's columns and which column of the file fills each.", done: !!feed.spec.table && !!feed.spec.mapping?.length, tab: "table", go: "Map the fields" },
     { id: "table", label: "Create or adopt the table", description: "Create it in the staging database, or use the one the earlier import job made.", done: feed.tableState !== "missing", tab: "table", go: "Create or adopt the table" },
     { id: "scheduler", label: "Turn the scheduler on", description: "Then it runs on its schedule; until then it loads only with Run now.", done: feed.schedulerOn, tab: "schedule", go: "Open the schedule" },
@@ -149,7 +150,7 @@ export function FeedPage({ id }: { id: string }) {
             <Facts items={[
               { label: "History source", value: <span className="font-mono">{feed.spec.historySource}</span> },
               ...(host ? [{ label: "Batch prefix", value: <span className="font-mono">{host.spec.batchPrefix}</span> }] : []),
-              { label: "First MIS date", value: feed.spec.startDate },
+              { label: `First ${batchDateTerm(feed.kind).lower}`, value: feed.spec.startDate },
               { label: "Due", value: `The next day at ${feed.spec.due.time} (${APP_TIME_ZONE_LABEL}), plus ${feed.spec.due.graceMinutes} minutes` },
             ]} />
           </Panel>

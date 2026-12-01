@@ -1,7 +1,7 @@
 // The target table in the staging database: the DDL, Create, Adopt (against import-host's own stg_kai_host DDL),
 // add a column, and a changed definition that must be adopted again.
 import { beforeEach, describe, expect, it } from "bun:test";
-import type { ImportAdoptDto, ImportFeedDto, ImportFeedSpec, ImportTableDdlDto } from "@starterkit/shared/contracts/imports";
+import type { ImportAdoptDto, ImportDbFeedSpec, ImportFeedDto, ImportFeedSpec, ImportTableDdlDto } from "@starterkit/shared/contracts/imports";
 import { HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starterkit/shared/imports";
 import { asc } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
@@ -11,7 +11,7 @@ import { activity } from "../../../audit";
 import { importFeeds } from "../../schema";
 
 const S = STAGING_SCHEMA;
-const spec = (name = "stg_kai_host", more: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
+const spec = (name = "stg_kai_host", more: Partial<ImportDbFeedSpec> = {}): ImportFeedSpec => ({
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 },
   table: { name, columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) }, ...more,
 });

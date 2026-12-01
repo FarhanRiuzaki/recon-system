@@ -86,6 +86,13 @@
           "name": {
             "type": "string"
           },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "db_host",
+              "file"
+            ]
+          },
           "historySource": {
             "type": "string"
           },
@@ -417,6 +424,7 @@
         "required": [
           "id",
           "name",
+          "kind",
           "historySource",
           "table",
           "schedulerOn",

@@ -111,6 +111,7 @@ services:
       # Import file feeds: the files the worker downloads, read here (a preview of a date already loaded).
       IMPORT_FILES_DIR: ${IMPORT_FILES_DIR:-/data/import-files}
       IMPORT_FILE_MAX_MB: ${IMPORT_FILE_MAX_MB:-}
+      IMPORT_FILE_MAX_ROWS: ${IMPORT_FILE_MAX_ROWS:-}
     # Read-write here (Inbox files uploads land in <first INBOX_ROOTS entry>/<space code>/<folder>/); the worker keeps :ro.
     # import-files: written by the worker, read-only here.
     volumes:
@@ -153,6 +154,7 @@ services:
       IMPORT_FILES_DIR: ${IMPORT_FILES_DIR:-/data/import-files}
       IMPORT_FILE_RETENTION_DAYS: ${IMPORT_FILE_RETENTION_DAYS:-}
       IMPORT_FILE_MAX_MB: ${IMPORT_FILE_MAX_MB:-}
+      IMPORT_FILE_MAX_ROWS: ${IMPORT_FILE_MAX_ROWS:-}
     volumes:
       - ${INBOX_DIR:-./inbox}:/data/inbox:ro
       - import-files:/data/import-files

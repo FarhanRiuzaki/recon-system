@@ -5,12 +5,14 @@ import {
 } from "../imports";
 import { parseCron } from "../cron";
 import {
-  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_ENGINES, FILE_OFFSET_MAX, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
+  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
 } from "../import-files";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
 import { filterSelection } from "./filter-selection";
 import { categorySelection, ReconCategoryRef } from "./recon-categories";
+import { reportRowNames } from "../import-report";
+import { ImportReportCheckDto, ImportReportFormat, ImportReportTotalsResult } from "./import-report";
 import { DetectDto, FileFormat } from "./sources";
 
 export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS };
@@ -122,26 +124,32 @@ export const ImportDbFeedSpec = z.strictObject({
 export type ImportDbFeedSpec = z.infer<typeof ImportDbFeedSpec>;
 
 /**
- * Where one MIS date's file is (file feeds, spec 2026-12-01 §5): a path whose date tokens ({yyyyMMdd}, {ddMMyy} …) take
- * the file's date (the MIS date + `offsetDays`), with `*` for an unknown part of the file name; one file per date (stage
- * 1). Ready when its size held over `readySeconds` (0 = one look).
+ * Where one File date's file is (file feeds, spec 2026-12-01 §5): a path whose date tokens ({yyyyMMdd}, {ddMMyy} …) take
+ * the File date, the date written in the file's name (owner, 1 Dec: a file feed's batch is keyed by it), with `*` for an
+ * unknown part of the file name; one file per date. Ready when its size held over `readySeconds` (0 = one look).
  */
 export const ImportFileLocation = z.strictObject({
   path: z.string().trim().min(1).max(FILE_PATH_MAX).superRefine((v, c) => {
     const why = locationProblem(v);
     if (why) c.addIssue({ code: "custom", message: why });
   }),
-  offsetDays: z.number().int().min(-FILE_OFFSET_MAX).max(FILE_OFFSET_MAX),
   readySeconds: z.number().int().min(0).max(FILE_READY_SECONDS_MAX),
 });
 export type ImportFileLocation = z.infer<typeof ImportFileLocation>;
 
-/** How a file is read (stage 1: delimited or fixed-width text, the Sources file reader) and its columns' names, in order. */
-export const ImportFileRead = z.strictObject({
-  format: FileFormat.refine((f) => f.kind !== "excel", "A file feed reads delimited or fixed-width text files."),
-  columns: z.array(z.string().regex(FILE_COLUMN_NAME)).min(1).max(FILE_COLUMNS_MAX)
-    .refine((c) => new Set(c).size === c.length, "Give each column its own name."),
+const readColumns = z.array(z.string().regex(FILE_COLUMN_NAME)).min(1).max(FILE_COLUMNS_MAX)
+  .refine((c) => new Set(c).size === c.length, "Give each column its own name.");
+/** Delimited or fixed-width text (the Sources file reader) and its columns' names, in order. */
+export const ImportTextRead = z.strictObject({
+  format: FileFormat.refine((f) => f.kind !== "excel", "A file feed reads delimited or fixed-width text files, or print reports."),
+  columns: readColumns,
 });
+/** A print report (stage 2, spec 2026-12-01 §7) and the names its row has (columns, split parts, context values: reportRowNames). */
+export const ImportReportRead = z.strictObject({ format: ImportReportFormat, columns: readColumns }).superRefine((r, ctx) => {
+  if (reportRowNames(r.format).join("\u0000") !== r.columns.join("\u0000")) ctx.addIssue({ code: "custom", message: "The columns are the report's row names, in order.", path: ["columns"] });
+});
+/** How a file is read and its columns' names, in order: text (delimited, fixed width) or a print report. */
+export const ImportFileRead = z.union([ImportTextRead, ImportReportRead]);
 export type ImportFileRead = z.infer<typeof ImportFileRead>;
 
 /**
@@ -153,7 +161,11 @@ export const ImportFileFeedSpec = z.strictObject({
   kind: z.literal("file"),
   historySource: z.string().regex(HISTORY_SOURCE),
   startDate: isoDate,
-  due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720) }),
+  /**
+   * File date D is due `days` days after D (1 to FILE_DUE_DAYS_MAX: runs take dates up to yesterday, so a date can't be due
+   * on itself) at `time`, plus `graceMinutes` (the billers' file of D arrives on D + 1: days 1).
+   */
+  due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720), days: z.number().int().min(1).max(FILE_DUE_DAYS_MAX) }),
   location: ImportFileLocation.optional(),
   read: ImportFileRead.optional(),
   table: ImportFileTable.optional(),
@@ -251,6 +263,10 @@ export const ImportCheckDto = z.object({
   by: z.object({ id: z.string(), name: z.string() }).nullable(),
   /** A file feed's file as this check read it (its name, bytes and SHA-256); null for a host feed or a file not read. */
   file: z.object({ name: z.string(), size: z.number().int(), hash: z.string() }).nullable(),
+  /** A report's own totals as this check compared them (spec 2026-12-01 §8); null when it has no totals check or wasn't read. */
+  totals: ImportReportTotalsResult.nullable(),
+  /** A report's own date as its header prints it (YYYY-MM-DD): information only; null otherwise. */
+  reportDate: z.string().nullable(),
 });
 export type ImportCheckDto = z.infer<typeof ImportCheckDto>;
 
@@ -405,6 +421,8 @@ export type ImportPunctualityDto = z.infer<typeof ImportPunctualityDto>;
 export const ImportMonitorFeedDto = z.object({
   id: z.string(),
   name: z.string(),
+  /** What it reads: its batch date is a MIS date (db_host) or a File date (file). */
+  kind: z.enum(FEED_KINDS),
   historySource: z.string(),
   /** The staging table it loads (what sources are matched on); null before one is defined. */
   table: z.string().nullable(),
@@ -616,6 +634,8 @@ export const ImportPreviewDto = z.object({
   file: z.object({ path: z.string(), size: z.number().int(), kept: z.boolean() }).nullable().optional(),
   /** A file feed that couldn't read the date (no file yet, several files): why; null otherwise. */
   note: z.string().nullable().optional(),
+  /** A report (spec 2026-12-01 §7.3, §8): its totals check and why it doesn't read like its format, over what was read; null otherwise. */
+  report: ImportReportCheckDto.nullable().optional(),
 });
 export type ImportPreviewDto = z.infer<typeof ImportPreviewDto>;
 
@@ -664,7 +684,7 @@ export type ImportSchedulerBody = z.infer<typeof ImportSchedulerBody>;
  * written.
  */
 export const ImportRunBody = z.strictObject({
-  dates: z.array(isoDate).min(1).max(RUN_DATES_MAX).refine((d) => new Set(d).size === d.length, "Each MIS date once."),
+  dates: z.array(isoDate).min(1).max(RUN_DATES_MAX).refine((d) => new Set(d).size === d.length, "Each date once."),
   dryRun: z.boolean().default(false),
 });
 export type ImportRunBody = z.infer<typeof ImportRunBody>;
@@ -678,7 +698,7 @@ export const ImportRunStartedDto = z.object({
 export type ImportRunStartedDto = z.infer<typeof ImportRunStartedDto>;
 /** GET …/run-plan: the dates of a run to come, comma separated (as POST …/run takes them, 1 to RUN_DATES_MAX). */
 export const ImportRunPlanQuery = z.object({
-  dates: z.string().regex(new RegExp(`^\\d{4}-\\d{2}-\\d{2}(,\\d{4}-\\d{2}-\\d{2}){0,${RUN_DATES_MAX - 1}}$`), "MIS dates as YYYY-MM-DD, comma separated, at most 62.")
+  dates: z.string().regex(new RegExp(`^\\d{4}-\\d{2}-\\d{2}(,\\d{4}-\\d{2}-\\d{2}){0,${RUN_DATES_MAX - 1}}$`), "Dates as YYYY-MM-DD, comma separated, at most 62.")
     .refine((v) => v.split(",").every(realDate), "Not a real date"),
 });
 export type ImportRunPlanQuery = z.infer<typeof ImportRunPlanQuery>;
@@ -744,8 +764,8 @@ export const ImportFileConnectionTyped = z.strictObject({ ...fileConnectionField
   .superRefine(fileConnectionRules);
 export type ImportFileConnectionTyped = z.infer<typeof ImportFileConnectionTyped>;
 
-/** The location a test or a detect looks at: a path template and its date offset, for one MIS date. */
-const lookAt = { location: z.strictObject({ path: ImportFileLocation.shape.path, offsetDays: ImportFileLocation.shape.offsetDays }).optional(), date: isoDate.optional() };
+/** The location a test or a detect looks at: a path template, for one File date. */
+const lookAt = { location: z.strictObject({ path: ImportFileLocation.shape.path }).optional(), date: isoDate.optional() };
 
 /**
  * POST /api/imports/feeds/{feedId}/connection/test (the feed's server, `connection` overriding what is typed) and

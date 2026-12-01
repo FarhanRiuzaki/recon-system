@@ -1,5 +1,5 @@
 import "server-only";
-import { BODY_MAX, bodyMaxFor, inboxDeadlineMs, isInboxUpload, isSourceDetect } from "@starterkit/shared/body-limit";
+import { BODY_MAX, bodyMaxFor, inboxDeadlineMs, isInboxUpload, isReportSample, isSourceDetect } from "@starterkit/shared/body-limit";
 import { apiError, csrfFailed } from "./api";
 import { backend, relay, v1Path } from "./backend";
 import { CSRF_HEADER, csrfOk } from "./csrf";
@@ -38,7 +38,7 @@ export async function forward(req: Request): Promise<Response> {
   const token = s.token && s.csrf ? s.token : null;
   const mutation = req.method !== "GET" && req.method !== "HEAD"; // Next answers HEAD with the GET handler
   if (mutation && token && !csrfOk(req.headers.get(CSRF_HEADER), s.csrf)) return csrfFailed();
-  if (req.method === "POST" && (isInboxUpload(path) || isSourceDetect(path))) return upload(req, path, token, s);
+  if (req.method === "POST" && (isInboxUpload(path) || isSourceDetect(path) || isReportSample(path))) return upload(req, path, token, s);
   const body = mutation ? await bodyOf(req, bodyMaxFor(path)) : null;
   if (mutation && !body) return tooLarge();
   const sent = body?.size ? body : null;

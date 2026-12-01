@@ -1,15 +1,16 @@
 // An Import file feed (spec 2026-12-01, stage 1) on screen, pure: its server as a form (FTP or SFTP, a password or a
-// private key, the SFTP host key confirmed), where its file is (a path with date tokens, a date offset, the readiness
+// private key, the SFTP host key confirmed), where its file is (a path whose date tokens are its File date, the readiness
 // wait) and how it is read (the file reader's format and the columns' names), each with its checks in the API's words,
 // and the spec those parts make. One implementation for the New feed wizard and the feed's tabs.
+import type { ImportReportCheckDto } from "@starterkit/shared/contracts/import-report";
 import type {
   ImportFileConnectionBody, ImportFileConnectionDto, ImportFileConnectionTyped, ImportFileFeedSpec, ImportFileLocation, ImportFileRead,
 } from "@starterkit/shared/contracts/imports";
 import type { FileFormat } from "@starterkit/shared/contracts/sources";
 import {
-  FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_OFFSET_MAX, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, locationProblem, resolveLocation,
+  FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, locationProblem, resolveLocation,
 } from "@starterkit/shared/import-files";
-import { appDayStart, formatDate } from "@starterkit/ui/lib/format";
+import { appDayStart, formatDate, formatNumber } from "@starterkit/ui/lib/format";
 
 // ---- The server
 
@@ -73,13 +74,13 @@ export const typedConnection = (d: ConnectionDraft): ImportFileConnectionTyped =
 
 /**
  * The body of a connection test: the server as typed and, when a location is known, only the parts a test looks at
- * (its path and date offset; the API refuses any other key, such as a saved location's `readySeconds`).
+ * (its path only; the API refuses any other key, such as a saved location's `readySeconds`).
  */
-export const testBody = (d: ConnectionDraft, location: Pick<ImportFileLocation, "path" | "offsetDays"> | null | undefined, date: string) =>
+export const testBody = (d: ConnectionDraft, location: Pick<ImportFileLocation, "path"> | null | undefined, date: string) =>
   ({ connection: typedConnection(d), ...(location ? { location: lookAt(location), date } : {}) });
 
-/** The part of a location a test or a detect looks at: its path and date offset (their routes refuse any other key). */
-export const lookAt = (l: Pick<ImportFileLocation, "path" | "offsetDays">) => ({ path: l.path, offsetDays: l.offsetDays });
+/** The part of a location a test or a detect looks at: its path (their routes refuse any other key, such as `readySeconds`). */
+export const lookAt = (l: Pick<ImportFileLocation, "path">) => ({ path: l.path });
 
 /** What changed from the saved server, besides the secret (whose emptiness means "keep"). */
 export const connectionDirty = (d: ConnectionDraft, saved: ImportFileConnectionDto | null): boolean => {
@@ -92,35 +93,73 @@ export const isFingerprint = (s: string) => HOST_KEY_FINGERPRINT.test(s);
 
 // ---- Where the file is
 
-export type LocationDraft = { path: string; offset: string; ready: string };
-export const LOCATION_DEFAULT: LocationDraft = { path: "", offset: "0", ready: String(FILE_READY_SECONDS) };
+export type LocationDraft = { path: string; ready: string };
+export const LOCATION_DEFAULT: LocationDraft = { path: "", ready: String(FILE_READY_SECONDS) };
 export const locationDraftOf = (l?: ImportFileLocation): LocationDraft =>
-  (l ? { path: l.path, offset: String(l.offsetDays), ready: String(l.readySeconds) } : LOCATION_DEFAULT);
+  (l ? { path: l.path, ready: String(l.readySeconds) } : LOCATION_DEFAULT);
 const int = (s: string) => (/^-?\d{1,4}$/.test(s.trim()) ? Number(s) : NaN);
 
-export type LocationErrors = Partial<Record<"path" | "offset" | "ready", string>>;
+export type LocationErrors = Partial<Record<"path" | "ready", string>>;
 export function locationProblems(d: LocationDraft): LocationErrors {
   const e: LocationErrors = {};
   const p = locationProblem(d.path);
   if (p) e.path = p;
-  const o = int(d.offset);
-  if (Number.isNaN(o) || Math.abs(o) > FILE_OFFSET_MAX) e.offset = `Use whole days, -${FILE_OFFSET_MAX} to ${FILE_OFFSET_MAX}.`;
   const r = int(d.ready);
   if (Number.isNaN(r) || r < 0 || r > FILE_READY_SECONDS_MAX) e.ready = `Use whole seconds, 0 to ${FILE_READY_SECONDS_MAX}.`;
   return e;
 }
-export const locationOf = (d: LocationDraft): ImportFileLocation => ({ path: d.path.trim(), offsetDays: int(d.offset), readySeconds: int(d.ready) });
+export const locationOf = (d: LocationDraft): ImportFileLocation => ({ path: d.path.trim(), readySeconds: int(d.ready) });
 
-/** The path a MIS date resolves to, as the form's example says it ("MIS 3 Oct 2026 → /20261004/X_04102026.TXT"); null while the path is wrong. */
-export function locationExample(d: Pick<LocationDraft, "path" | "offset">, misDate: string): string | null {
-  if (locationProblem(d.path) || Number.isNaN(int(d.offset))) return null;
-  return `MIS ${formatDate(appDayStart(misDate))} ${misDate.slice(0, 4)} → ${resolveLocation(d.path, misDate, int(d.offset)).path}`;
+/** The path a File date resolves to, as the form's example says it ("File date 29 Nov 2026 → /20261129/X_20261129.TXT"); null while the path is wrong. */
+export function locationExample(d: Pick<LocationDraft, "path">, fileDate: string): string | null {
+  if (locationProblem(d.path)) return null;
+  return `File date ${formatDate(appDayStart(fileDate))} ${fileDate.slice(0, 4)} → ${resolveLocation(d.path, fileDate).path}`;
 }
+
+/** When a File date is due, in words: "the next day", "3 days later". */
+export const dueDayText = (days: number): string => (days === 1 ? "the next day" : `${days} days later`);
 
 // ---- How it is read
 
+/** The columns whose name the error summary names (empty, repeated, or holding a quote, a backslash or a control character), by index. */
+export function invalidNames(columns: readonly string[]): Set<number> {
+  return new Set(columns.flatMap((c, i) => (!c.trim() || !FILE_COLUMN_NAME.test(c) || columns.indexOf(c) !== i ? [i] : [])));
+}
+
+/** A report's checks on a preview that found nothing wrong, in one sentence. */
+export function reportCheckText(r: ImportReportCheckDto, capped: boolean): string {
+  const part = capped ? " (the preview reads the file's first 16 MB)" : "";
+  const totals = r.totals ? `Totals check: ${r.totals.message}` : "Totals check off: the feed has no total line to compare.";
+  return `${totals} It reads like its format: ${formatNumber(r.lines)} lines${part}, ${formatNumber(r.unclassified)} fitting no layout.`;
+}
+
+/** How a reading reads, in one line (the wizard's review). */
+export function readSummary(r: ImportFileRead | null): string {
+  if (r?.format.kind === "report") {
+    const f = r.format;
+    return `Print report: ${f.kinds.find((k) => k.id === f.load)?.title ?? ""}, ${r.columns.length} columns; totals check ${f.totals ? `on ("${f.totals.match}")` : "off"}`;
+  }
+  return `${r?.format.kind === "fixed_width" ? "Fixed width" : "Delimited"}, ${r?.columns.length ?? 0} columns`;
+}
+
+/** What the every-day threshold is for a report (its number, or the default it takes), in one sentence. */
+export function unclassifiedNote(f: { unclassified: number | null; totals: unknown }): string {
+  if (f.unclassified !== null) return `Up to ${f.unclassified.toLocaleString("en-US")} lines may fit no layout; one more fails the date. Empty: the default.`;
+  return f.totals
+    ? "Empty: one in a thousand of the file's non-blank lines, at most 50. One more fails the date."
+    : "Empty: none, since the file has no totals check to catch a row read wrong. Set a number to allow some.";
+}
+
+/** Whether a feed's file is checked against its own totals, said on the feed's File tab (spec 2026-12-01 §8). */
+export function totalsState(r: ImportFileRead | null | undefined): string {
+  if (!r || r.format.kind !== "report") return "Off: a delimited or fixed-width file prints no total line to compare.";
+  const t = r.format.totals;
+  if (!t) return `Off: no total line is confirmed for this report, so its rows load without a totals check. ${r.format.unclassified === null ? "Every line must then fit a layout." : `Up to ${r.format.unclassified.toLocaleString("en-US")} lines may fit no layout.`}`;
+  return `On: each date's file is compared with its total line "${t.match}" (${t.scope === "section" ? "each section" : "the whole file"}: ${t.figures.map((f) => f.name).join(", ")}) before anything loads.`;
+}
+
 /** A new feed's reading before a sample is read: delimited, no header. */
-export const READ_DEFAULT: ImportFileRead = { format: { kind: "delimited", delimiter: ";", quote: null, header: false, encoding: "utf-8" }, columns: [] };
+export const READ_DEFAULT: { format: Extract<FileFormat, { kind: "delimited" }>; columns: string[] } = { format: { kind: "delimited", delimiter: ";", quote: null, header: false, encoding: "utf-8" }, columns: [] };
 
 /** Detection's columns as names a mapping can read: each once, trimmed, `col_NN` for an empty one. */
 export function columnsFromDetect(names: readonly string[]): string[] {
@@ -141,6 +180,15 @@ export type ReadErrors = Partial<Record<"format" | "columns", string>>;
 export function readProblems(r: ImportFileRead | null): ReadErrors {
   if (!r) return { format: "Read a sample of the file first: its columns are what the table is mapped from." };
   const e: ReadErrors = {};
+  if (r.format.kind === "report") {
+    if (!r.columns.length) e.columns = "Read a sample of the report first: its columns are what the table is mapped from.";
+    else if (new Set(r.columns).size !== r.columns.length) e.columns = "Give each column and context value its own name.";
+    else if (r.columns.some((c) => !FILE_COLUMN_NAME.test(c))) e.columns = "A column's name can't hold a quote, a backslash or a control character.";
+    const t = r.format.totals;
+    if (t?.figures.some((f) => f.measure === "sum" && !f.column)) e.format = "Pick the column each totals figure adds up.";
+    if ([...r.format.columns, ...r.format.context].some((c) => c.type === "date" && !c.date)) e.format = "Confirm how each date column is written.";
+    return e;
+  }
   if ((r.format.kind as string) === "excel") e.format = "A file feed reads delimited or fixed-width text files.";
   if (!r.columns.length) e.columns = "Read a sample of the file first: its columns are what the table is mapped from.";
   else if (new Set(r.columns).size !== r.columns.length) e.columns = "Give each column its own name.";

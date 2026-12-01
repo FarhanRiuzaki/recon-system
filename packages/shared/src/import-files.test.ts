@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
-import { billerFileParts, defaultFileHistorySource, locationProblem, nameMatches, resolveLocation, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
+import { batchDateTerm, billerFileParts, defaultFileHistorySource, locationProblem, nameMatches, resolveLocation, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
 
 describe("a file feed's location (spec 2026-12-01 §5)", () => {
-  it("date tokens take the file date (the MIS date + the offset), in any order of yyyy, yy, MM, dd and separators", () => {
-    expect(resolveLocation("/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt", "2026-11-02", 0)).toEqual({ fileDate: "2026-11-02", folder: "/20261102", name: "MEGA_KAI_20261102.txt", path: "/20261102/MEGA_KAI_20261102.txt" });
-    expect(resolveLocation("CXRM010_MD{ddMMyyyy}*.TXT", "2026-10-03", 1)).toMatchObject({ folder: ".", name: "CXRM010_MD04102026*.TXT" });
-    expect(resolveLocation("/out/H2HBM-{ddMMyy}_*.txt", "2026-12-31", 1).name).toBe("H2HBM-010127_*.txt");
-    expect(resolveLocation("/{yyyy-MM-dd}/{yyMMdd}.csv", "2026-02-28", 1).path).toBe("/2026-03-01/260301.csv");
-    expect(resolveLocation("/x.txt", "2026-11-02", 0).folder).toBe("/");
+  it("date tokens take the File date (the date in the file's name, no offset), in any order of yyyy, yy, MM, dd and separators", () => {
+    expect(resolveLocation("/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt", "2026-11-02")).toEqual({ fileDate: "2026-11-02", folder: "/20261102", name: "MEGA_KAI_20261102.txt", path: "/20261102/MEGA_KAI_20261102.txt" });
+    expect(resolveLocation("CXRM010_MD{ddMMyyyy}*.TXT", "2026-10-04")).toMatchObject({ folder: ".", name: "CXRM010_MD04102026*.TXT" });
+    expect(resolveLocation("/out/H2HBM-{ddMMyy}_*.txt", "2027-01-01").name).toBe("H2HBM-010127_*.txt");
+    expect(resolveLocation("/{yyyy-MM-dd}/{yyMMdd}.csv", "2026-03-01").path).toBe("/2026-03-01/260301.csv");
+    expect(resolveLocation("/x.txt", "2026-11-02").folder).toBe("/");
+  });
+
+  it("a feed's batch date is a MIS date for a host feed, a File date for a file feed", () => {
+    expect(batchDateTerm("db_host")).toEqual({ label: "MIS date", lower: "MIS date", plural: "MIS dates" });
+    expect(batchDateTerm("file")).toEqual({ label: "File date", lower: "file date", plural: "file dates" });
+    expect(batchDateTerm(undefined).label).toBe("MIS date");
   });
 
   it("refused: tokens that aren't date parts, a * in a folder, .. or ., a backslash or control character, an open brace, a folder path", () => {

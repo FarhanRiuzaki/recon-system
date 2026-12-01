@@ -9,6 +9,7 @@
 // (NOT READY included, which history never records).
 // A run (one job) is one import_runs row with a heartbeat, so Monitoring tells a stuck run from an idle one.
 import { and, eq, inArray, sql, TransactionRollbackError } from "drizzle-orm";
+import type { ImportReportTotalsResult } from "@starterkit/shared/contracts/import-report";
 import type { ImportCodeRules, ImportDbFeedSpec, ImportFeedSpec, ImportFileFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
 import { FILE_ENGINE_LABEL } from "@starterkit/shared/import-files";
 import { CONNECTION_FAILED, FILE_CHANGED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, MONITOR_DAYS, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
@@ -23,7 +24,8 @@ import { connectorOf, hostCredential } from "./connections";
 import { feedCredential } from "./file-connections";
 import { FileServerError, isServerTarget, SERVER_UNREACHABLE, ServerStop, withServer } from "./file-server";
 import { type Look, look, lookProblem, readFileRows, remotePath, unreadableMessage } from "./file-source";
-import { download, fileMaxBytes, type Kept, tooLargeMessage } from "./files";
+import { download, fileMaxBytes, fileMaxRows, type Kept, tooLargeMessage, tooManyRowsMessage } from "./files";
+import { reportProblemMessage } from "./report-file";
 import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
 import { codesInTwoCards, jakartaAt, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
@@ -84,12 +86,12 @@ function messageOf(e: unknown): string {
 
 type CheckCounts = { rows?: number; inserted?: number; updated?: number; deleted?: number; unchanged?: number };
 async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "not_ready" | "imported" | "skipped" | "failed" | "dry_run",
-  more: CheckCounts & { historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null } = {}): Promise<void> {
+  more: CheckCounts & { historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null; totals?: ImportReportTotalsResult | null; reportDate?: string | null } = {}): Promise<void> {
   await on.insert(importChecks).values({
     id: Bun.randomUUIDv7(), feedId: feed.id, runId: o.runId ?? null, fileDate: date, trigger: o.trigger, result,
     rows: more.rows ?? null, inserted: more.inserted ?? null, updated: more.updated ?? null, deleted: more.deleted ?? null, unchanged: more.unchanged ?? null,
     historyId: more.historyId ?? null, message: more.message ?? null, userId: o.userId ?? null,
-    fileName: more.file?.name ?? null, fileSize: more.file?.size ?? null, fileHash: more.file?.hash ?? null,
+    fileName: more.file?.name ?? null, fileSize: more.file?.size ?? null, fileHash: more.file?.hash ?? null, totals: more.totals ?? null, reportDate: more.reportDate ?? null,
   });
 }
 
@@ -115,6 +117,10 @@ type Got = {
   key: BatchKey; fileName: string; fileSize: number; hash: string; total: number; cards: CardRead[];
   mappingOf: (cardId: string) => ImportMapping; codeRules: ImportCodeRules | null; remote: Remote | null;
   file: { name: string; size: number; hash: string } | null; unreadable: string | null; done?: () => Promise<void>;
+  /** A report's own totals as compared (spec 2026-12-01 §8), null otherwise. */
+  totals?: ImportReportTotalsResult | null;
+  /** A report's own date (its header's), information only. */
+  reportDate?: string | null;
 };
 
 /** A run's first look at a file feed's date (the second, readySeconds later, tells a file still being written). */
@@ -224,13 +230,18 @@ async function readFileDate(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dat
     return notReady ? "NOT_READY" : "FAILED";
   }
   const kept = got.kept;
-  const rows = await readFileRows(Bun.file(kept.local).stream(), read);
+  // streamed from the kept file (both readers read a line at a time); a report is checked against its own totals and
+  // its format (spec 2026-12-01 §7.3, §8) here, before anything is claimed or loaded
+  // at most IMPORT_FILE_MAX_ROWS rows are held (a report still checks every line); past it the date fails, nothing loaded
+  const rows = await readFileRows(Bun.file(kept.local).stream(), read, fileMaxRows());
   const card: CardRead = { id: "file", name: got.name, columns: rows.columns, rows: rows.rows, capped: false };
+  if (rows.report) log.info({ ...tag, lines: rows.report.lines, rows: rows.report.rows, unclassified: rows.report.roles.unclassified, totals: rows.report.totals ? `${rows.report.totals.matched}/${rows.report.totals.checked}` : "off", problems: rows.report.problems.length }, "import report read");
   return {
     key: batchKeyOf(null, date), fileName: got.name, fileSize: kept.size, hash: kept.hash, total: rows.rows.length + (rows.bad?.count ?? 0), cards: [card],
     mappingOf: () => spec.mapping ?? [], codeRules: null,
     remote: { path: got.path, size: got.size, mtime: got.mtime, downloadedAt: new Date() },
-    file: { name: got.name, size: kept.size, hash: kept.hash }, unreadable: rows.bad ? unreadableMessage(rows.bad) : null, done: kept.drop,
+    file: { name: got.name, size: kept.size, hash: kept.hash }, unreadable: rows.capped ? tooManyRowsMessage() : rows.bad ? unreadableMessage(rows.bad) : rows.report ? reportProblemMessage(rows.report) : null, done: kept.drop,
+    totals: rows.report?.totals ?? null, reportDate: rows.report?.reportDate ?? null,
   };
 }
 
@@ -238,13 +249,15 @@ async function readFileDate(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dat
 async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: string, o: RunOpts, got: Got): Promise<Outcome> {
   const tag = tagOf(feed, date, o);
   const { hash, total, file } = got;
+  const totals = got.totals ?? null;
+  const reportDate = got.reportDate ?? null;
   const st = stagingForJobs();
   // staging still refusing this host after the pool's retries: a failed check saying so (Monitoring: Connection
   // failing); nothing was written, the refused statement never reached the server
   const refused = async (e: unknown): Promise<Outcome> => {
     if (!isHbaRefusal(e)) throw e;
     log.warn({ ...tag, kind: "access" }, "import staging refused");
-    await check(on, feed, date, o, "failed", { rows: total, file, message: messageOf(e) });
+    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, message: messageOf(e) });
     return "FAILED";
   };
   let d: Awaited<ReturnType<typeof decide>>;
@@ -257,17 +270,17 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
   // before it queued (a dry run releases nothing, and a FAILED batch with this content would stop it here)
   if (o.force && (d.action === SKIP_IMPORTED || d.action === SKIP_FAILED)) d = { ...d, action: REVISION, historyId: null };
   if (d.action === IN_PROGRESS) {
-    await check(on, feed, date, o, "skipped", { rows: total, file, historyId: d.historyId, message: "Another run is loading this date." });
+    await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, historyId: d.historyId, message: "Another run is loading this date." });
     return "SKIPPED";
   }
   if (d.action === SKIP_IMPORTED) {
     // a file downloaded again with the same bytes: its version remembers the server's size and time now (import-biller's update_remote)
     if (got.remote && !o.dryRun && d.historyId) await updateRemote(st, d.historyId, got.remote).catch(() => {});
-    await check(on, feed, date, o, "skipped", { rows: total, file, historyId: d.historyId, message: file ? "The same file is already imported." : "The same content is already imported." });
+    await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, historyId: d.historyId, message: file ? "The same file is already imported." : "The same content is already imported." });
     return "SKIPPED";
   }
   if (d.action === SKIP_FAILED) {
-    await check(on, feed, date, o, "failed", { rows: total, file, historyId: d.historyId, message: file ? "The same file already failed: fix the cause, then retry the date." : "The same content already failed: fix the cause, then retry the date." });
+    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, historyId: d.historyId, message: file ? "The same file already failed: fix the cause, then retry the date." : "The same content already failed: fix the cause, then retry the date." });
     return "FAILED";
   }
   let historyId: string | null = null;
@@ -279,7 +292,7 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
       return refused(e);
     }
     if (!historyId) {
-      await check(on, feed, date, o, "skipped", { rows: total, file, message: "Another run claimed this date just now." });
+      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, message: "Another run claimed this date just now." });
       return "SKIPPED";
     }
   }
@@ -293,7 +306,7 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
     const counts = await load(on, st, spec, got, date, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
     const r = counts.revision;
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
-      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file,
+      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file, totals, reportDate,
       ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged } : counts.restored ? { updated: counts.restored } : {}),
       message: loadedText(counts, d.rerunIds.length > 0),
     });
@@ -304,14 +317,14 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
     if (e instanceof NotWritten) {
       if (historyId) await closeClaim(st, historyId, e.message).catch(() => {}); // else reclaimed as stale after 60 minutes
       const r = e.counts?.revision;
-      await check(on, feed, date, o, "skipped", { rows: total, file, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
+      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
       log.info({ ...tag, kind: e.kind }, "import date not written");
       return "SKIPPED";
     }
     const message = messageOf(e);
     if (!(e instanceof ImportFailure)) log.error({ ...tag, historyId, err: { name: (e as Error).name } }, "import date failed");
     if (historyId) await markFailed(st, historyId, message).catch(() => {}); // else reclaimed as stale after 60 minutes
-    await check(on, feed, date, o, "failed", { rows: total, file, historyId, message });
+    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, historyId, message });
     return "FAILED";
   }
 }

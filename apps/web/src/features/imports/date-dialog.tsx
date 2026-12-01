@@ -16,6 +16,7 @@ import { feedUrl } from "./feed-api";
 import { checkChip, checkRowsText, DATE_DESCRIPTION, dateChip, historyChip, historyRowsText, triggerLabel } from "./import-model";
 import { MANAGE_REASON } from "./monitoring-model";
 import { IMPORTS_KEY, useFeedDate } from "./use-imports";
+import { batchDateTerm, type FeedKind } from "@starterkit/shared/import-files";
 
 const at = (iso: string | null) => (iso ? formatDateTime(Date.parse(iso)) : "–");
 const LIST = "grid divide-y divide-line";
@@ -27,7 +28,8 @@ const ROW = "grid gap-1 py-2.5 first:pt-0 last:pb-0";
  * again is the calendar's Run.
  * Mounted on the day's click, so focus goes back to that day when it closes (Radix has no trigger to return to).
  */
-export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string; feedName: string; date: string; onClose: () => void }) {
+export function DateDialog({ feedId, feedName, kind, date, onClose }: { feedId: string; feedName: string; kind: FeedKind; date: string; onClose: () => void }) {
+  const term = batchDateTerm(kind);
   const q = useFeedDate(feedId, date);
   const { can } = useAuth();
   const qc = useQueryClient();
@@ -50,7 +52,7 @@ export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string
       <DialogContent onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(opener); }}>
         <DialogHeader>
           <DialogTitle>{feedName}, {day}</DialogTitle>
-          <DialogDescription>{q.data ? DATE_DESCRIPTION[q.data.state] : "Every batch of this MIS date in the staging history and every check of it."}</DialogDescription>
+          <DialogDescription>{q.data ? DATE_DESCRIPTION[q.data.state] : `Every batch of this ${term.lower} in the staging history and every check of it.`}</DialogDescription>
         </DialogHeader>
         <DialogBody className="grid gap-5">
           {q.error && !q.data && <Failure title="Couldn't load this date" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} />}
@@ -91,6 +93,8 @@ export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string
                         </span>
                         {c.file && <span className="text-caption wrap-anywhere text-fg-3">File <span className="font-mono">{c.file.name}</span>, {formatNumber(c.file.size)} bytes, SHA-256 <span className="font-mono">{c.file.hash.slice(0, 12)}</span></span>}
                         {c.rows !== null && <span className="text-caption text-fg-3">Rows: {checkRowsText(c)}</span>}
+                        {c.reportDate && <span className="text-caption text-fg-3">Report date in the file: {formatDate(appDayStart(c.reportDate))} {c.reportDate.slice(0, 4)}</span>}
+                        {c.totals && !c.totals.mismatch && <span className="text-caption text-fg-3">Totals check: {c.totals.message}</span>}
                         {c.message && <span className="text-caption break-words text-fg-3">{c.message}</span>}
                       </li>
                     ))}

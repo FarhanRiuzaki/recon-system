@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { ImportAttentionDto, ImportCalendarDayDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
 import { appDayStart } from "@starterkit/ui/lib/format";
+import { batchDateTerm } from "@starterkit/shared/import-files";
 import { readyText, reconGroup } from "./monitor-recons";
-import { attentionHref, clockText, datesLabel, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText, timelineLayout } from "./monitoring-model";
+import { attentionHref, clockText, datesLabel, dueAfter, MIXED_TERM, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText, timelineLayout } from "./monitoring-model";
 
 const F = { id: "f1", name: "GL balances" };
 const item = (a: Partial<ImportAttentionDto>): ImportAttentionDto => ({
@@ -168,3 +169,20 @@ describe("the recons table", () => {
   });
 });
 
+
+describe("a feed's batch date in words (owner, 1 Dec: a host feed's MIS date, a file feed's File date, a mixed list's date)", () => {
+  const file = batchDateTerm("file");
+  it("calendar, run and punctuality texts take the feed's term", () => {
+    expect(datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }], file)).toBe("2 file dates");
+    expect(datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }])).toBe("2 MIS dates");
+    expect(dayBlock({ date: "2026-12-05", state: null }, "2026-11-30", null, file)).toBe("Not due yet: yesterday is the newest file date.");
+    expect(clockText(-30, file)).toBe("23:30 on the file date");
+    expect(punctualityText({ counted: 30, onTime: 27, share: 0.9, medianMinutes: 460 }, MIXED_TERM)!.basis).toBe("27 of 30 dates");
+  });
+
+  it("when a date is due, from its due instant: the next day, the same day, days later", () => {
+    expect(dueAfter("2026-11-29", "2026-11-30T08:00:00.000Z", file)).toBe("the day after the file date");
+    expect(dueAfter("2026-11-29", "2026-11-29T08:00:00.000Z", file)).toBe("on the file date");
+    expect(dueAfter("2026-11-29", "2026-12-01T08:00:00.000Z")).toBe("2 days after the MIS date");
+  });
+});

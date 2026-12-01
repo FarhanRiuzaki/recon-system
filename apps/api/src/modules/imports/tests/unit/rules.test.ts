@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { blockers, codesInTwoCards, feedChanges, renamesHistory, twiceReadMessage, validateRow } from "../../rules";
+import { blockers, codesInTwoCards, dueOf, feedChanges, renamesHistory, twiceReadMessage, validateRow } from "../../rules";
 
 const watch: ImportFeedSpec = { kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:00", graceMinutes: 30 } };
 const full: ImportFeedSpec = {
@@ -100,5 +100,14 @@ describe("codesInTwoCards: a code the rows of two cards hold would load twice", 
     const many = Array.from({ length: 7 }, (_, i) => ({ code: String(i), cards: ["A", "B"] }));
     expect(twiceReadMessage("TLBTCD", many)).toContain("TLBTCD 4 (A, B); 2 more. Keep");
     expect(twiceReadMessage("TLBTCD", [{ code: "", cards: ["A", "B"] }])).toContain("TLBTCD (empty) (A, B)");
+  });
+});
+
+describe("when a batch date is due", () => {
+  it("a host feed's MIS date the next day; a file feed's File date `days` days after it (1 to 7)", () => {
+    const at = (d: Date) => d.toISOString();
+    expect(at(dueOf("2026-11-29", { time: "15:00", graceMinutes: 60 }))).toBe("2026-11-30T09:00:00.000Z");
+    expect(at(dueOf("2026-11-29", { time: "15:00", graceMinutes: 60, days: 1 }))).toBe("2026-11-30T09:00:00.000Z");
+    expect(at(dueOf("2026-11-29", { time: "09:00", graceMinutes: 30, days: 3 }))).toBe("2026-12-02T02:30:00.000Z");
   });
 });

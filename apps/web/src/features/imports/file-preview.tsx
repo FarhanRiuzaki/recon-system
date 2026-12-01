@@ -1,11 +1,11 @@
 "use client";
 
-// A file feed's date read as a run would read it, nothing written (POST …/preview, spec 2026-12-01 §11): the file on its
-// server (or a saved feed's kept copy of the date's imported version), read through the format, its rows or (`mapped`)
-// its rows through the mapping with each row's problems; no file yet, several files, and lines the format can't read
-// are said as such.
+// Preview a date (owner, 1 Dec: under Table and mapping): a file feed's File date read and mapped as a run would, nothing
+// written (POST …/preview, spec 2026-12-01 §11): the file on its server (or a saved feed's kept copy of the date's
+// imported version), read through the format, shown as the table gets its rows (through the mapping, each row's
+// problems) or as read; no file yet, several files, lines the format can't read and a report's checks are said as such.
 import { useState } from "react";
-import { BlockedButton, Field, Notice } from "@starterkit/ui/ds";
+import { BlockedButton, Field, Notice, Segmented } from "@starterkit/ui/ds";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { SpinnerIcon } from "@starterkit/ui/ui/icons";
@@ -15,6 +15,7 @@ import type { ImportFileConnectionTyped, ImportFileFeedSpec, ImportPreviewDto } 
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl, misDate } from "./feed-api";
+import { reportCheckText } from "./file-model";
 
 type Props = {
   id: string;
@@ -35,7 +36,8 @@ export function FilePreview({ id, spec, connection, feedId, mapped, blocked: giv
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [p, setP] = useState<ImportPreviewDto | null>(null);
-  const label = mapped ? "Test mapping" : "Read the date's file";
+  const [view, setView] = useState<"mapped" | "read">(mapped ? "mapped" : "read");
+  const label = "Preview the date";
 
   async function go() {
     setBusy(true);
@@ -52,11 +54,12 @@ export function FilePreview({ id, spec, connection, feedId, mapped, blocked: giv
       setBusy(false);
     }
   }
-  const columns = mapped ? Object.keys(p?.mapped.find((m) => m.values)?.values ?? {}) : p?.columns ?? [];
+  const asMapped = view === "mapped" && !!p?.mapped.length;
+  const columns = asMapped ? Object.keys(p?.mapped.find((m) => m.values)?.values ?? {}) : p?.columns ?? [];
   return (
     <div className="grid">
       <div className="flex flex-wrap items-end gap-3">
-        <Field id={`${id}-date`} label="MIS date"><Input id={`${id}-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="md:w-44" /></Field>
+        <Field id={`${id}-date`} label="File date"><Input id={`${id}-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="md:w-44" /></Field>
         <BlockedButton type="button" variant="secondary" reason={blocked} disabled={busy} aria-busy={busy || undefined} onClick={() => void go()}>
           {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}{label}
         </BlockedButton>
@@ -72,17 +75,22 @@ export function FilePreview({ id, spec, connection, feedId, mapped, blocked: giv
           </p>
         )}
         {p?.ready && p.unmapped.map((u) => <Notice key={u.reason} tone="warn">{u.reason}</Notice>)}
+        {p?.ready && p.report && p.report.problems.map((x) => <Notice key={x} tone="warn">{x}</Notice>)}
+        {p?.ready && p.report && !p.report.problems.length && <Notice>{reportCheckText(p.report, p.capped)}</Notice>}
         {p?.ready && p.total === 0 && <Notice>The file is there and empty: a day without transactions loads as 0 rows.</Notice>}
         {p?.ready && mapped && p.total > 0 && !p.mapped.length && <Notice>Map the table&apos;s columns to see the rows as the table would get them.</Notice>}
+        {p?.ready && mapped && p.mapped.length > 0 && (
+          <Segmented label="Rows" value={view} onChange={setView} options={[{ value: "mapped", label: "As the table gets them" }, { value: "read", label: "As read from the file" }]} />
+        )}
       </div>
       {p?.ready && p.total > 0 && columns.length > 0 && (
         <div className="scroll-quiet mt-3 max-h-96 overflow-auto rounded-md border border-line">
-          <Table aria-label={mapped ? "Mapped rows" : "File rows"}>
-            <TableHeader><TableRow>{mapped && <TableHead>Problems</TableHead>}{columns.map((c) => <TableHead key={c} className="font-mono">{c}</TableHead>)}</TableRow></TableHeader>
+          <Table aria-label={asMapped ? "Mapped rows" : "File rows"}>
+            <TableHeader><TableRow>{asMapped && <TableHead>Problems</TableHead>}{columns.map((c) => <TableHead key={c} className="font-mono">{c}</TableHead>)}</TableRow></TableHeader>
             <TableBody>
-              {(mapped ? p.mapped.map((m) => ({ values: m.values ?? {}, errors: m.errors })) : p.rows.map((r) => ({ values: r, errors: [] as string[] }))).map((r, i) => (
+              {(asMapped ? p.mapped.map((m) => ({ values: m.values ?? {}, errors: m.errors })) : p.rows.map((r) => ({ values: r, errors: [] as string[] }))).map((r, i) => (
                 <TableRow key={i}>
-                  {mapped && <TableCell className="min-w-48 whitespace-normal text-caption text-down-ink">{r.errors.join("; ")}</TableCell>}
+                  {asMapped && <TableCell className="min-w-48 whitespace-normal text-caption text-down-ink">{r.errors.join("; ")}</TableCell>}
                   {columns.map((c) => <TableCell key={c} className="font-mono text-body-sm whitespace-pre">{r.values[c] ?? <span className="text-fg-3">NULL</span>}</TableCell>)}
                 </TableRow>
               ))}

@@ -28,7 +28,7 @@ const SENTENCE: Record<FileServerErrorKind, string> = {
   host_key: "The server's host key isn't the one confirmed for this feed: it may have been replaced, or someone may be in between. Test the connection and confirm the new key only if the change is expected.",
   tls: "The TLS handshake with the server failed.",
   not_found: "The folder or the file isn't on the server.",
-  too_large: "The file is over the size limit for this release.",
+  too_large: "The file is over the size limit for a feed's file.",
   stopped: "The work on the server was stopped: it took longer than allowed.",
   error: "The server answered with an error.",
 };
@@ -347,5 +347,5 @@ export async function withServer<T>(o: ServerOptions, s: ServerSecret, fn: (srv:
       stop?.remove(srv);
       await srv.close().catch(() => {});
     }
-  }, { target: serverTarget(o), retryIf: (e) => !stop?.stopped && e instanceof FileServerError && e.kind === "refused" });
+  }, { target: serverTarget(o), what: "file server", retryIf: (e) => !stop?.stopped && e instanceof FileServerError && e.kind === "refused" });
 }

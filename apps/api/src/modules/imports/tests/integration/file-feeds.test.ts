@@ -123,7 +123,7 @@ describe("routes", () => {
     expect((await call("PUT", `/v1/imports/feeds/${host.id}/connection`, { token: sa, body: ftpConn() })).status).toBe(409);
     // a location outside its rules: a token that isn't a date, a folder wildcard, a step out
     for (const p of ["/{yyyyMMddHH}/x.txt", "/out*/x.txt", "/../x.txt"]) {
-      expect((await call("POST", "/v1/imports/feeds", { token: sa, body: { name: `bad ${p}`, spec: spec({ location: { path: p, offsetDays: 0, readySeconds: 0 } }) } })).status).toBe(400);
+      expect((await call("POST", "/v1/imports/feeds", { token: sa, body: { name: `bad ${p}`, spec: spec({ location: { path: p, readySeconds: 0 } }) } })).status).toBe(400);
     }
   });
 
@@ -182,7 +182,7 @@ describe("routes", () => {
   it("Test connection lists the location's folder for a date, matching files first; a wrong password is a fixed sentence", async () => {
     await ftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE);
     await ftp.put(`20261102/OTHER.txt`, "x");
-    const r = await json<ImportFileTestDto>(call("POST", "/v1/imports/file-connections/test", { token: sa, body: { connection: ftpConn(), location: { path: KAI.location.path, offsetDays: 0 }, date: D } }));
+    const r = await json<ImportFileTestDto>(call("POST", "/v1/imports/file-connections/test", { token: sa, body: { connection: ftpConn(), location: { path: KAI.location.path }, date: D } }));
     expect(r).toMatchObject({ ok: true, folder: "/20261102", pattern: "MEGA_KAI_20261102.txt", path: "/20261102/MEGA_KAI_20261102.txt", hostKey: null, truncated: false });
     expect(r.files.map((f) => [f.name, f.matches, f.size])).toEqual([["MEGA_KAI_20261102.txt", true, KAI_FILE.length], ["OTHER.txt", false, 1]]);
     const bad = await json<ImportFileTestDto>(call("POST", "/v1/imports/file-connections/test", { token: sa, body: { connection: ftpConn({ password: "wrong" }) } }));
@@ -191,10 +191,10 @@ describe("routes", () => {
 
   it("Detect reads the date's file as a sample and proposes how to read it (the Sources reader's detect)", async () => {
     await ftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE);
-    const r = await json<ImportFileDetectDto>(call("POST", "/v1/imports/file-detect", { token: sa, body: { connection: ftpConn(), location: { path: KAI.location.path, offsetDays: 0 }, date: D } }));
+    const r = await json<ImportFileDetectDto>(call("POST", "/v1/imports/file-detect", { token: sa, body: { connection: ftpConn(), location: { path: KAI.location.path }, date: D } }));
     expect(r.file).toEqual({ path: "/20261102/MEGA_KAI_20261102.txt", size: KAI_FILE.length });
     expect(r.detect).toMatchObject({ supported: true, format: { kind: "delimited", delimiter: ";", header: false } });
-    expect((await call("POST", "/v1/imports/file-detect", { token: sa, body: { connection: ftpConn(), location: { path: KAI.location.path, offsetDays: 0 }, date: "2026-11-03" } })).status).toBe(400);
+    expect((await call("POST", "/v1/imports/file-detect", { token: sa, body: { connection: ftpConn(), location: { path: KAI.location.path }, date: "2026-11-03" } })).status).toBe(400);
   });
 
   it("Preview reads the date's file through the format and the mapping, nothing written; the kept copy once it is imported", async () => {
@@ -235,7 +235,7 @@ describe("a date's file", () => {
     try {
       await sftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE);
       const conn = { engine: "sftp", host: "127.0.0.1", port: sftp.port, user: "feed", tls: false, auth: "password", connectTimeoutSeconds: 5, password: "secret" };
-      const t = await json<ImportFileTestDto>(call("POST", "/v1/imports/file-connections/test", { token: sa, body: { connection: conn, location: { path: KAI.location.path, offsetDays: 0 }, date: D } }));
+      const t = await json<ImportFileTestDto>(call("POST", "/v1/imports/file-connections/test", { token: sa, body: { connection: conn, location: { path: KAI.location.path }, date: D } }));
       expect(t).toMatchObject({ ok: true, hostKey: sftp.hostKey, hostKeyChanged: false });
       expect(t.files.map((x) => x.name)).toEqual(["MEGA_KAI_20261102.txt"]);
       const f = await feedOf(spec(), { ...conn, hostKey: t.hostKey });
@@ -270,16 +270,27 @@ describe("a date's file", () => {
     }
   });
 
-  it("a wildcard and a file date one day after the MIS date: the one match loads; two matches fail naming them", async () => {
-    const s = spec({ location: { path: "/out/H2HBM-{ddMMyy}_*.txt", offsetDays: 1, readySeconds: 0 } });
+  it("a wildcard: the File date's one match loads (its date is the one in its name, no offset); two matches fail naming them", async () => {
+    const s = spec({ location: { path: "/out/H2HBM-{ddMMyy}_*.txt", readySeconds: 0 } });
     const f = await feedOf(s);
-    await ftp.put("out/H2HBM-031126_0001.txt", KAI_FILE);
+    await ftp.put("out/H2HBM-021126_0001.txt", KAI_FILE);
     expect(await processDate(db, f, D, manual)).toBe("SUCCESS");
-    expect((await hist()).map((h) => [h.file_name, h.file_date])).toEqual([["H2HBM-031126_0001.txt", D]]);
-    await ftp.put("out/H2HBM-041126_0001.txt", KAI_FILE.replaceAll("20261102", "20261103"));
-    await ftp.put("out/H2HBM-041126_0002.txt", KAI_FILE.replaceAll("20261102", "20261103"));
+    expect((await hist()).map((h) => [h.file_name, h.file_date])).toEqual([["H2HBM-021126_0001.txt", D]]);
+    await ftp.put("out/H2HBM-031126_0001.txt", KAI_FILE.replaceAll("20261102", "20261103"));
+    await ftp.put("out/H2HBM-031126_0002.txt", KAI_FILE.replaceAll("20261102", "20261103"));
     expect(await processDate(db, f, "2026-11-03", manual)).toBe("FAILED");
-    expect((await checks()).at(-1)!.message).toBe("2 files in /out match H2HBM-041126_*.txt (H2HBM-041126_0001.txt, H2HBM-041126_0002.txt), and the feed takes one file per date. Make the file name pattern match one file.");
+    expect((await checks()).at(-1)!.message).toBe("2 files in /out match H2HBM-031126_*.txt (H2HBM-031126_0001.txt, H2HBM-031126_0002.txt), and the feed takes one file per date. Make the file name pattern match one file.");
+  });
+
+  it("a spec stored as stage 1 left it (offsetDays 0, no due days: before 0099 ran) still runs: the reading code never reads the key", async () => {
+    await ftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE);
+    const f = await feedOf();
+    const s = f.spec as ImportFileFeedSpec;
+    const stage1 = { ...s, due: { time: s.due.time, graceMinutes: s.due.graceMinutes }, location: { ...s.location!, offsetDays: 0 } };
+    await db.update(importFeeds).set({ spec: stage1 }).where(eq(importFeeds.id, f.id));
+    const [row] = await db.select().from(importFeeds).where(eq(importFeeds.id, f.id));
+    expect(await processDate(db, row as FeedRow, D, manual)).toBe("SUCCESS");
+    expect((await stg()).length).toBe(4);
   });
 
   it("missing: NOT READY, nothing in history; an empty file is a real file (IMPORTED, 0 rows)", async () => {
@@ -424,7 +435,7 @@ describe("limits", () => {
     process.env.IMPORT_FILE_MAX_MB = "1";
     try {
       expect(await processDate(db, f, D, manual)).toBe("FAILED");
-      expect((await checks()).at(-1)!.message).toStartWith("The file is 2 MB, over the 1 MB limit for this release");
+      expect((await checks()).at(-1)!.message).toStartWith("The file is 2 MB, over the 1 MB limit for a feed's file");
       expect(await readdir(dir)).toEqual([]);
       expect(await hist()).toEqual([]);
     } finally {

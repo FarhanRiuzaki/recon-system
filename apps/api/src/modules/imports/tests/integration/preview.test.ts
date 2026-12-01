@@ -11,7 +11,7 @@ import { importConnections, importFeeds } from "../../schema";
 
 const D = "2026-11-03";
 const J = 2026307;
-const spec = (more: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
+const spec = (more: Partial<ImportDbFeedSpec> = {}): ImportFeedSpec => ({
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 },
   queries: [{ id: "q1", name: "Query 1", query: KAI_QUERY, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) }], readinessQuery: READY_QUERY,
   table: { name: "stg_kai_host", columns: HOST_BILLER_COLUMNS.map((c) => ({ ...c })), dedupe: HOST_BILLER_DEDUPE.map((d) => ({ ...d })) },

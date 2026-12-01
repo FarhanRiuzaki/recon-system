@@ -5,6 +5,7 @@
 // on it, so a state reads the same everywhere.
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 import type { Page } from "@starterkit/shared/contracts/common";
+import type { ImportReportTotalsResult } from "@starterkit/shared/contracts/import-report";
 import type {
   ImportCheckDto, ImportCheckListQuery, ImportDateDto, ImportFeedSpec, ImportHistoryDto, ImportHistoryListQuery, ImportRunDto, ImportRunListQuery,
   ImportSchedulerDto,
@@ -39,6 +40,8 @@ const checkDto = (r: CheckRow): ImportCheckDto => ({
   rows: r.rows, inserted: r.inserted, replaced: r.replaced, updated: r.updated, deleted: r.deleted, unchanged: r.unchanged, historyId: r.historyId, message: r.message,
   by: r.userId ? { id: r.userId, name: r.byName ?? "Deleted user" } : null,
   file: r.fileName !== null && r.fileHash !== null ? { name: r.fileName, size: r.fileSize ?? 0, hash: r.fileHash } : null,
+  totals: (r.totals as ImportReportTotalsResult | null) ?? null,
+  reportDate: r.reportDate ?? null,
 });
 type HistoryRow = ReturnType<typeof history>["$inferSelect"];
 const historyDto = (r: HistoryRow): ImportHistoryDto => ({

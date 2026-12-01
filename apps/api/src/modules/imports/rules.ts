@@ -72,9 +72,12 @@ export const hhmm = (at: Date) => new Date(at.getTime() + 7 * 60 * MIN).toISOStr
 /** `hhmm` on `date` in Asia/Jakarta (no daylight saving), as an instant. */
 export const jakartaAt = (date: string, hhmm: string): Date => new Date(`${date}T${hhmm}:00+07:00`);
 
-/** When MIS date `date` is due: the next day at `due.time` (Asia/Jakarta), plus the grace. */
-export const dueOf = (date: string, due: { time: string; graceMinutes: number }): Date =>
-  new Date(jakartaAt(shiftDate(date, 1), due.time).getTime() + due.graceMinutes * MIN);
+/**
+ * When batch date `date` is due: `due.days` days later (a host feed's MIS date: always the next day; a file feed's File
+ * date: its own, default 1) at `due.time` (Asia/Jakarta), plus the grace.
+ */
+export const dueOf = (date: string, due: { time: string; graceMinutes: number; days?: number }): Date =>
+  new Date(jakartaAt(shiftDate(date, due.days ?? 1), due.time).getTime() + due.graceMinutes * MIN);
 
 export type HistoryVersion = {
   status: HistoryStatus; totalRows: number | null; errorMessage: string | null; createdAt: Date; finishedAt: Date | null; updatedAt: Date;

@@ -25,10 +25,11 @@ import { PathLine } from "./attention-panel";
 import { FeedLogs } from "./feed-logs";
 import { FeedStrip, Punctuality, StripHelp } from "./feed-strip";
 import { DATE_LEGEND, dateChip, feedHref, SCHEDULER_DESCRIPTION, schedulerChip } from "./import-model";
-import { clockText, DATES_PARAM, datesLabel, datesOf, dayBlock, dayNote, MANAGE_REASON, monthLabel, monthNav, monthWeeks, pathParts, pickDays } from "./monitoring-model";
+import { clockText, DATES_PARAM, dueAfter, datesLabel, datesOf, dayBlock, dayNote, MANAGE_REASON, monthLabel, monthNav, monthWeeks, pathParts, pickDays } from "./monitoring-model";
 import { RUN_UNDER_WAY, RunWatchers, useRunPhase } from "./run-watch";
 import { FEED_MONITOR_SHAPE } from "./shapes";
 import { NOT_SET_UP_NOTE, notSetUp, useFeedMonitor } from "./use-imports";
+import { batchDateTerm } from "@starterkit/shared/import-files";
 
 /** Opened on a press only: each dialog loads then, outside the page's first load. */
 const DateDialog = dynamic(() => import("./date-dialog").then((m) => m.DateDialog), { ssr: false });
@@ -61,6 +62,7 @@ export function FeedMonitorPage({ id }: { id: string }) {
 
 function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; busy: boolean }) {
   const f = d.feed;
+  const term = batchDateTerm(f.kind);
   const first = d.recons[0];
   const parts = pathParts({ category: first ? first.category?.name ?? UNCATEGORIZED_LABEL : null, recon: first?.name ?? null, moreRecons: Math.max(0, d.recons.length - 1), feed: f.name });
   const where = first ? <PathLine parts={parts} /> : d.hidden ? "Not in a recon you can see." : "No source reads it yet.";
@@ -74,13 +76,13 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
       <FeedCalendar d={d} busy={busy} />
       <div className="grid gap-section md:grid-cols-2">
         <Panel icon={TimeIcon} title="Punctuality and scheduler" className="h-full"
-          description="Over the last 30 MIS dates: the share that arrived by the due time, and when they arrived.">
+          description={`Over the last 30 ${term.plural}: the share that arrived by the due time, and when they arrived.`}>
           <Facts items={[
-            { label: "On time", value: <Punctuality p={f.punctuality} /> },
-            { label: "Median arrival", value: f.punctuality.medianMinutes === null ? "No arrival yet" : `${clockText(f.punctuality.medianMinutes)} (${APP_TIME_ZONE_LABEL}), the day after the MIS date` },
-            { label: "Due", value: `${formatTime(Date.parse(f.current.due))} (${APP_TIME_ZONE_LABEL}), the day after the MIS date` },
-            { label: "Last arrival", value: f.lastArrivalAt ? <RelativeTime at={Date.parse(f.lastArrivalAt)} /> : "None in the last 30 MIS dates" },
-            { label: "Last 14 MIS dates", value: <span className="inline-flex items-center gap-1"><FeedStrip strip={f.strip} /><StripHelp /></span> },
+            { label: "On time", value: <Punctuality p={f.punctuality} kind={f.kind} /> },
+            { label: "Median arrival", value: f.punctuality.medianMinutes === null ? "No arrival yet" : `${clockText(f.punctuality.medianMinutes, term)} (${APP_TIME_ZONE_LABEL}), the day after the ${term.lower}` },
+            { label: "Due", value: `${formatTime(Date.parse(f.current.due))} (${APP_TIME_ZONE_LABEL}), ${dueAfter(f.current.date, f.current.due, term)}` },
+            { label: "Last arrival", value: f.lastArrivalAt ? <RelativeTime at={Date.parse(f.lastArrivalAt)} /> : `None in the last 30 ${term.plural}` },
+            { label: `Last 14 ${term.plural}`, value: <span className="inline-flex items-center gap-1"><FeedStrip strip={f.strip} kind={f.kind} /><StripHelp label={`Last 14 ${term.plural}`} /></span> },
             { label: "Scheduler", value: (
               <span className="grid justify-items-start gap-1">
                 <StatusChip {...chip} description={SCHEDULER_DESCRIPTION[f.scheduler.state]} />
@@ -109,7 +111,7 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
           )}
         </Panel>
       </div>
-      <FeedLogs feed={{ id: f.id, name: f.name }} />
+      <FeedLogs feed={{ id: f.id, name: f.name, kind: f.kind }} />
       <RunWatchers />
     </div>
   );
@@ -140,10 +142,11 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
     window.history.replaceState(null, "", q.size ? `${pathname}?${q}` : pathname);
   }, [sp, pathname]);
   const [anchor, setAnchor] = useState<string | null>(null);
-  const nav = monthNav(d.month, d.date, d.days);
+  const term = batchDateTerm(d.feed.kind);
+  const nav = monthNav(d.month, d.date, d.days, term);
   const showBusy = useDelayedFlag(busy);
   const lockDate = d.feed.scheduler.state === "lock_left" ? d.feed.scheduler.lockDate : null;
-  const blockOf = (x: { date: string; state: DateState | null; signedOff?: boolean }) => dayBlock(x, d.date, lockDate);
+  const blockOf = (x: { date: string; state: DateState | null; signedOff?: boolean }) => dayBlock(x, d.date, lockDate, term);
   const go = (month: string) => {
     const q = new URLSearchParams(sp.toString());
     if (month === d.date.slice(0, 7)) q.delete("month"); else q.set("month", month);
@@ -157,15 +160,15 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
   const judged = d.days.some((x) => x.state !== null);
   // a chosen date of this month reads its state as the calendar shows it now (it may have changed since it was chosen)
   const chosen = [...selected].map(([date, state]) => ({ date, state: d.days.find((x) => x.date === date)?.state ?? state }));
-  const runReason = d.runBlocked ?? (phase ? RUN_UNDER_WAY : chosen.length === 0 ? "Choose the MIS dates to run on the calendar: press a date, Shift and press another for a range." : null);
+  const runReason = d.runBlocked ?? (phase ? RUN_UNDER_WAY : chosen.length === 0 ? `Choose the ${term.plural} to run on the calendar: press a date, Shift and press another for a range.` : null);
   // catch-up without Shift: this month's dates not loaded or failed
   const todo = d.days.filter((x) => (x.state === "missing" || x.state === "failed" || x.state === "not_ready") && !blockOf(x));
   const chooseTodo = () => setSelected((s) => new Map([...s, ...todo.map((x) => [x.date, x.state] as const)]));
   return (
     <Panel icon={CalendarIcon} title={monthLabel(d.month)} legend={DATE_LEGEND}
       description={manage
-        ? "Each MIS date of the month, yesterday's outlined. Choose dates to run them now, or open a date's details for its batches and checks."
-        : "Each MIS date of the month, yesterday's outlined. Open a date for its batches and checks."}
+        ? `Each ${term.lower} of the month, yesterday's outlined. Choose dates to run them now, or open a date's details for its batches and checks.`
+        : `Each ${term.lower} of the month, yesterday's outlined. Open a date for its batches and checks.`}
       actions={<div className="flex items-center gap-1">
         <BlockedButton type="button" variant="ghost" size="icon-sm" aria-label="Previous month" caption={false} reason={nav.prev.reason} onClick={() => go(nav.prev.month)}><Icon icon={ChevronLeftIcon} /></BlockedButton>
         <BlockedButton type="button" variant="ghost" size="icon-sm" aria-label="Next month" caption={false} reason={nav.next.reason} onClick={() => go(nav.next.month)}><Icon icon={ChevronRightIcon} /></BlockedButton>
@@ -174,7 +177,7 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
         <div className="flex flex-wrap items-center gap-2">
           <BlockedButton type="button" reason={manage ? runReason : MANAGE_REASON.run} aria-busy={phase ? true : undefined} onClick={() => setRunning(true)}>
             {phase && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}
-            {phase === "running" ? "Running…" : phase === "queued" ? "Queued…" : chosen.length ? `Run ${datesLabel(chosen)}…` : "Run dates…"}
+            {phase === "running" ? "Running…" : phase === "queued" ? "Queued…" : chosen.length ? `Run ${datesLabel(chosen, term)}…` : "Run dates…"}
           </BlockedButton>
           {manage && <>
             <span role="status" className="text-body-sm text-fg-3">{chosen.length ? `${plural(chosen.length, "date", "dates")} chosen${chosen.some((c) => !d.days.some((x) => x.date === c.date)) ? ", some in other months" : ""}` : ""}</span>
@@ -186,8 +189,8 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
           <div aria-hidden="true" className="grid grid-cols-7 gap-1 max-md:hidden">
             {WEEK.map((w) => <span key={w} className="px-2 text-caption text-fg-3">{w}</span>)}
           </div>
-          {!judged && <p className="text-body-sm text-fg-3 md:hidden">No MIS date of this feed falls in this month.</p>}
-          <ol aria-label={`MIS dates of ${monthLabel(d.month)}`} className="grid gap-1 md:grid-cols-7">
+          {!judged && <p className="text-body-sm text-fg-3 md:hidden">No {term.lower} of this feed falls in this month.</p>}
+          <ol aria-label={`${term.label}s of ${monthLabel(d.month)}`} className="grid gap-1 md:grid-cols-7">
             {weeks.flat().map((x, i) => (x === null
               ? <li key={`pad-${i}`} aria-hidden="true" className="max-md:hidden" />
               : <Day key={x.date} x={x} newest={x.date === d.date} block={blockOf(x)} manage={manage} chosen={selected.has(x.date)}
@@ -195,8 +198,8 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
           </ol>
         </div>
       </div>
-      {open && <DateDialog feedId={d.feed.id} feedName={d.feed.name} date={open} onClose={() => setOpen(null)} />}
-      {running && <RunDialog feedId={d.feed.id} feedName={d.feed.name} dates={chosen} onClose={() => setRunning(false)}
+      {open && <DateDialog feedId={d.feed.id} feedName={d.feed.name} kind={d.feed.kind} date={open} onClose={() => setOpen(null)} />}
+      {running && <RunDialog feedId={d.feed.id} feedName={d.feed.name} kind={d.feed.kind} dates={chosen} onClose={() => setRunning(false)}
         onStarted={() => { setSelected(new Map()); setAnchor(null); }} />}
     </Panel>
   );

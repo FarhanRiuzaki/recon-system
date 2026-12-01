@@ -4,6 +4,7 @@ import { copyFile, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import { billerFileParts } from "@starterkit/shared/import-files";
 import { migrate } from "../../src/db/migrate";
 
 const url = process.env.DATABASE_URL!;
@@ -98,6 +99,56 @@ describe("migrate", () => {
       expect(got.watch).toEqual(specs.watch);
       // what it wrote is a spec the contract accepts
       for (const s of Object.values(got)) expect(ImportFeedSpec.safeParse(s).success).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  it("0099 keys a file feed by its File date: the location's offset removed, due a day after (days 1) unless set; host feeds untouched", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "migrations-"));
+    try {
+      const src = join(import.meta.dir, "../../drizzle");
+      const file = FILES.find((x) => x.startsWith("0099"))!;
+      for (const f of FILES.filter((x) => x < "0099")) await copyFile(join(src, f), join(dir, f));
+      await migrate(db, dir);
+      const biller = billerFileParts("kai", "/home/biller");
+      // a biller's spec as stage 1 stored it: offsetDays 0, no due days
+      const stored = { kind: "file", ...biller, due: { time: "15:00", graceMinutes: 60 }, location: { path: biller.location.path, offsetDays: 0, readySeconds: 60 } };
+      const bare = { kind: "file", historySource: "BARE_FILE", startDate: "2026-11-01", due: { time: "09:00", graceMinutes: 0, days: 2 } };
+      const host = { kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-10-31", due: { time: "06:30", graceMinutes: 30 } };
+      for (const [name, kind, spec] of [["kai", "file", stored], ["bare", "file", bare], ["host", "db_host", host]] as const) {
+        await db`insert into import_feeds (id, name, kind, spec) values (${Bun.randomUUIDv7()}, ${name}, ${kind}, ${spec})`;
+      }
+      expect(ImportFeedSpec.safeParse(stored).success).toBe(false);
+      await copyFile(join(src, file), join(dir, file));
+      expect(await migrate(db, dir)).toEqual([file]);
+      const got = Object.fromEntries((await db`select name, spec from import_feeds`).map((r: { name: string; spec: unknown }) => [r.name, r.spec]));
+      expect(got.kai).toEqual({ kind: "file", ...biller });
+      expect(got.kai.due).toEqual({ time: "15:00", graceMinutes: 60, days: 1 });
+      expect(got.bare).toEqual(bare);
+      expect(got.host).toEqual(host);
+      for (const s of Object.values(got)) expect(ImportFeedSpec.safeParse(s).success).toBe(true);
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
+
+  it("0099 refuses a file feed whose offset isn't 0, naming it, and changes nothing", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "migrations-"));
+    try {
+      const src = join(import.meta.dir, "../../drizzle");
+      const file = FILES.find((x) => x.startsWith("0099"))!;
+      for (const f of FILES.filter((x) => x < "0099")) await copyFile(join(src, f), join(dir, f));
+      await migrate(db, dir);
+      const biller = billerFileParts("kai", "/home/biller");
+      const shifted = { kind: "file", ...biller, due: { time: "15:00", graceMinutes: 60 }, location: { path: "/out/CXRM010_MD{ddMMyyyy}*.TXT", offsetDays: 1, readySeconds: 60 } };
+      await db`insert into import_feeds (id, name, kind, spec) values (${Bun.randomUUIDv7()}, ${"CXRM outgoing"}, ${"file"}, ${shifted})`;
+      await copyFile(join(src, file), join(dir, file));
+      const e = await migrate(db, dir).catch((x: unknown) => x);
+      expect(String((e as Error).message)).toContain("CXRM outgoing (1 days)");
+      const [row] = await db`select spec from import_feeds`;
+      expect(row.spec).toEqual(shifted);
+      expect((await db`select 1 from information_schema.columns where table_schema = ${schema} and table_name = 'import_checks' and column_name = 'report_date'`).length).toBe(0);
     } finally {
       await rm(dir, { recursive: true });
     }

@@ -1,7 +1,7 @@
 "use client";
 
 // /imports/feeds/new?kind=file (spec 2026-12-01 §11, stage 1): a file feed's wizard, as a host feed's: Server (its own
-// FTP or SFTP server, tested, an SFTP host key confirmed), Location (where a MIS date's file is, its files listed for a
+// FTP or SFTP server, tested, an SFTP host key confirmed), Location (where a File date's file is, its files listed for a
 // date; the dates and the history source), Read the file (a date's file read as a sample, the reader's proposal, the
 // columns), Table and mapping (from the file's columns or a biller's layout), Schedule, Review and create. Nothing is
 // saved before Create feed: then the feed, its server, and its table (created or adopted); the scheduler stays off.
@@ -29,10 +29,10 @@ import { useLeaveGuard } from "@/lib/client/use-leave-guard";
 import { Advanced } from "./create-feed";
 import { feedUrl } from "./feed-api";
 import { FeedKindPick } from "./feed-kind";
-import { DateFields, HistoryFields, NameField, SETTINGS_LABELS, SETTINGS_SCHEMA, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
+import { DateFields, HistoryFields, NameField, SETTINGS_SCHEMA, settingsLabels, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
 import { CONNECTION_LABELS, ServerFields, ServerTest } from "./file-connection";
 import {
-  connectionBody, type ConnectionDraft, connectionDraftOf, connectionProblems, type LocationDraft, LOCATION_DEFAULT, locationOf, locationProblems, readProblems, typedConnection,
+  connectionBody, type ConnectionDraft, connectionDraftOf, dueDayText, connectionProblems, type LocationDraft, LOCATION_DEFAULT, locationOf, locationProblems, readProblems, readSummary, typedConnection,
 } from "./file-model";
 import { FilePreview } from "./file-preview";
 import { LOCATION_LABELS, LocationFields, ReadTheFile } from "./file-source";
@@ -47,14 +47,15 @@ const STEPS = ["Server", "Location", "Read the file", "Table and mapping", "Sche
 const NEXT = ["Next: location", "Next: read the file", "Next: table and mapping", "Next: schedule", "Next: review", "Create feed"] as const;
 const DESCRIPTION = [
   "The feed's own FTP or SFTP server, where its file arrives. Test it: an SFTP server's host key is confirmed here.",
-  "Where one MIS date's file is on the server, and which dates the feed keeps complete.",
+  "Where one File date's file is on the server, and which dates the feed keeps complete.",
   "A date's file read as a sample: check how it is read and name its columns. They are what the table is mapped from.",
   "Name the staging table, give it its columns and say which column of the file, or which expression, fills each.",
   "When the feed runs once its scheduler is on. It stays off until you turn it on, so nothing loads on its own yet.",
   "Check the feed, then create it. Its table is created in the staging database, or the existing one is used.",
 ] as const;
 type TableChoice = "create" | "adopt";
-const STEP1: readonly (keyof SettingsValues & string)[] = ["startDate", "dueTime", "graceMinutes", "historySource"];
+const STEP1: readonly (keyof SettingsValues & string)[] = ["startDate", "dueDays", "dueTime", "graceMinutes", "historySource"];
+const SETTINGS_LABELS = settingsLabels("file");
 const STEP1_LABELS = { ...SETTINGS_LABELS, ...LOCATION_LABELS };
 
 export function CreateFileFeed() {
@@ -89,13 +90,13 @@ export function CreateFileFeed() {
   const typed = Object.keys(connectionProblems(conn, { stored: false, test: true })).length ? null : typedConnection(conn);
   const schedule = { crons: crons.map((c) => c.trim()), maxMinutes: Number(max) || 30 };
   const base = (v: SettingsValues): ImportFileFeedSpec => fileSpecWithDraft(withSettings<ImportFileFeedSpec>({
-    kind: "file", historySource: "", startDate: "", due: { time: "", graceMinutes: 0 }, ...(location ? { location } : {}), ...(read ? { read } : {}), schedule,
+    kind: "file", historySource: "", startDate: "", due: { time: "", graceMinutes: 0, days: 1 }, ...(location ? { location } : {}), ...(read ? { read } : {}), schedule,
   }, v), draft);
   const spec = () => base(values);
   /** What a preview sends while settings aren't valid yet: stand-ins that change nothing the file read. */
   const previewSpec = () => base({
     ...values, historySource: HISTORY_SOURCE.test(values.historySource) ? values.historySource : "PREVIEW_FILE", startDate: values.startDate || "2000-01-01",
-    dueTime: RUN_TIME.test(values.dueTime) ? values.dueTime : "15:00", graceMinutes: /^\d{1,3}$/.test(values.graceMinutes) ? values.graceMinutes : "60",
+    dueTime: RUN_TIME.test(values.dueTime) ? values.dueTime : "15:00", graceMinutes: /^\d{1,3}$/.test(values.graceMinutes) ? values.graceMinutes : "60", dueDays: /^[1-7]$/.test(values.dueDays) ? values.dueDays : "1",
   });
   const dirty = !done && !!(values.name || conn.host || loc.path || read || draft.rows.length);
   const guard = useLeaveGuard(dirty && !busy);
@@ -117,8 +118,9 @@ export function CreateFileFeed() {
     f.set("startDate", p.startDate);
     f.set("dueTime", p.due.time);
     f.set("graceMinutes", String(p.due.graceMinutes));
+    f.set("dueDays", String(p.due.days));
     if (!values.name.trim()) f.set("name", `${BILLER_FILE_PRESETS[key].label} biller`);
-    setLoc({ path: p.location.path, offset: String(p.location.offsetDays), ready: String(p.location.readySeconds) });
+    setLoc({ path: p.location.path, ready: String(p.location.readySeconds) });
     setRead(p.read);
     setCrons([...p.schedule.crons]);
     setDraft((d) => billerLayout({ ...d, name: "" }, key));
@@ -259,12 +261,12 @@ export function CreateFileFeed() {
                   </Select>
                 </Field>
               </FormSection>
-              <FormSection title="Location" description="Where one MIS date's file is on the server. One file per date: several matching files fail the date, naming them.">
+              <FormSection title="Location" description="Where one File date's file is on the server. One file per date: several matching files fail the date, naming them.">
                 <LocationFields d={loc} onChange={setLoc} errors={locErrors} idPrefix="nff" />
                 {location && <ServerTest d={conn} onChange={setConn} location={location} idPrefix="nff-loc" />}
               </FormSection>
-              <FormSection title="Dates" description="Which MIS dates the feed keeps complete, and when a date counts as late or missing.">
-                <DateFields f={settingsForm} />
+              <FormSection title="Dates" description="Which File dates the feed keeps complete, and when a date counts as late or missing.">
+                <DateFields f={settingsForm} kind="file" />
               </FormSection>
               <Advanced summary={`History ${values.historySource || "not set"}`} open={advancedOpen} onToggle={setAdvancedOpen}>
                 <HistoryFields f={settingsForm} kind="file" />
@@ -274,9 +276,6 @@ export function CreateFileFeed() {
           {step === 2 && (
             <>
               <ReadTheFile read={read} onRead={setRead} location={location} connection={typed} idPrefix="nff-read" errors={readErrors} />
-              <Panel title="Rows of a date" description="A MIS date's file read as a run reads it, through the format above. Nothing is written.">
-                <FilePreview id="nff-rows" spec={previewSpec()} connection={typed ?? undefined} blocked={read ? null : "Read a sample of the file first."} />
-              </Panel>
             </>
           )}
           {step === 3 && (
@@ -287,14 +286,14 @@ export function CreateFileFeed() {
                   <TableMappingEditor value={draft} onChange={setDraft} queryColumns={{ [FILE_CARD.id]: read?.columns ?? [] }} cards={[FILE_CARD]} errors={tableErrors} reveal={reveal} idPrefix="nff-tm" kind="file" />
                 </div>
               </Panel>
-              <Panel title="Test mapping" description="A MIS date's file as the table would get it, with each row's problems. Nothing is written.">
+              <Panel title="Preview a date" description="A File date's file read and mapped as a run would: each row's problems, the report's checks. Nothing is written.">
                 <FilePreview id="nff-mapped" spec={previewSpec()} connection={typed ?? undefined} mapped blocked={Object.keys(validateDraft(draft, [FILE_CARD], "file")).length ? "Finish the table and mapping first." : null} />
               </Panel>
             </>
           )}
           {step === 4 && (
             <Panel bodyClassName="md:p-6">
-              <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={false} />
+              <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={false} kind="file" />
             </Panel>
           )}
           {step === 5 && (
@@ -303,9 +302,9 @@ export function CreateFileFeed() {
                 { id: "name", label: "Name", value: values.name.trim(), action: edit(0, "the name") },
                 { id: "server", label: "Server", value: <>{FILE_ENGINE_LABEL[conn.engine]} <span className="font-mono">{conn.user.trim()}@{conn.host.trim()}:{conn.port}</span>{conn.engine === "sftp" ? `, signs in with ${conn.auth === "key" ? "a private key" : "a password"}` : conn.tls ? ", explicit TLS" : ", plain FTP"}</>, action: edit(0, "the server") },
                 { id: "location", label: "Location", value: <span className="font-mono">{loc.path.trim()}</span>, action: edit(1, "the location") },
-                { id: "dates", label: "Dates", value: `From ${values.startDate}; due at ${values.dueTime} (${APP_TIME_ZONE_LABEL}) the next day, plus ${values.graceMinutes} minutes`, action: edit(1, "the dates") },
+                { id: "dates", label: "Dates", value: `File dates from ${values.startDate}; due ${dueDayText(Number(values.dueDays))} at ${values.dueTime} (${APP_TIME_ZONE_LABEL}), plus ${values.graceMinutes} minutes`, action: edit(1, "the dates") },
                 { id: "history", label: "History", value: <span className="font-mono">{values.historySource}</span>, action: edit(1, "the history source") },
-                { id: "read", label: "Reading", value: `${read?.format.kind === "fixed_width" ? "Fixed width" : "Delimited"}, ${read?.columns.length ?? 0} columns`, action: edit(2, "how the file is read") },
+                { id: "read", label: "Reading", value: readSummary(read), action: edit(2, "how the file is read") },
                 { id: "table", label: "Table", value: <><span className="font-mono">{draft.name.trim()}</span>, {draft.rows.length} column{draft.rows.length === 1 ? "" : "s"}{draft.dedupe.length ? `, ${draft.dedupe.length} in the dedupe key` : ""}</>, action: edit(3, "the table") },
                 { id: "schedule", label: "Schedule", value: `${describeCrons(crons).text} (${APP_TIME_ZONE_LABEL}); stuck after ${max} minutes. The scheduler stays off until you turn it on.`, action: edit(4, "the schedule") },
               ]} />

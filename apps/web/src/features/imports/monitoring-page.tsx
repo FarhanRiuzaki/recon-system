@@ -25,7 +25,7 @@ import { RunWatchers } from "./run-watch";
 import { MONITORING_SHAPE } from "./shapes";
 import { NOT_SET_UP_NOTE, notSetUp, useMonitoring } from "./use-imports";
 
-const HEAD = { title: "Monitoring", description: "Whether yesterday's MIS date has arrived for every feed, what needs attention now, and how each recon's feeds are doing." };
+const HEAD = { title: "Monitoring", description: "Whether yesterday's date has arrived for every feed (a host feed's MIS date, a file feed's File date), what needs attention now, and how each recon's feeds are doing." };
 /** The summary's parts (spec §6.1): Imported · Late · Waiting · Not ready · Missing · Failed, and Rerun while a date is set to load again. */
 const SUMMARY_STATES: readonly DateState[] = ["imported", "late", "waiting", "not_ready", "missing", "failed", "rerun"];
 const day = (d: string) => formatDate(appDayStart(d));
@@ -95,10 +95,10 @@ function Summary({ m, t }: { m: ImportMonitoringDto; t: MonitorTables["shown"] }
     }
   }
   return (
-    <BreakdownCard className="h-full" icon={CalendarIcon} title={`MIS date ${day(m.date)}`} unit="feeds" order="given" otherLabel="Other states"
-      description="Every feed by the state of yesterday's MIS date. Select a state to show only the recons, or feeds, in it."
+    <BreakdownCard className="h-full" icon={CalendarIcon} title={`Date ${day(m.date)}`} unit="feeds" order="given" otherLabel="Other states"
+      description="Every feed by the state of yesterday's date. Select a state to show only the recons, or feeds, in it."
       parts={parts} onSelect={pick} selected={selected}
-      empty={{ title: "No feed is due yet", description: "Feeds appear here once their first MIS date has passed." }} />
+      empty={{ title: "No feed is due yet", description: "Feeds appear here once their first date has passed." }} />
   );
 }
 

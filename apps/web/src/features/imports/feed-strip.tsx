@@ -4,7 +4,8 @@ import { cn } from "@starterkit/ui/lib/cn";
 import type { ImportMonitorFeedDto, ImportPunctualityDto } from "@starterkit/shared/contracts/imports";
 import { DATE_STATES, type DateState } from "@starterkit/shared/imports";
 import { dateChip, markColor, STRIP_NOTE, STRIP_TICK } from "./import-model";
-import { punctualityText, stripText } from "./monitoring-model";
+import { MIXED_TERM, punctualityText, stripText } from "./monitoring-model";
+import { batchDateTerm, type FeedKind } from "@starterkit/shared/import-files";
 
 const HEIGHT = { full: "h-4", three: "h-3", half: "h-2", quarter: "h-1" } as const;
 
@@ -20,14 +21,15 @@ function Tick({ state, title }: { state: DateState | null; title?: string }) {
 }
 
 /**
- * A feed's last MIS dates as thin ticks, oldest first, the newest (D-1) at the right: each tick's height and fill name
+ * A feed's last batch dates (MIS or File dates, by its kind) as thin ticks, oldest first, the newest (D-1) at the right: each tick's height and fill name
  * its state (STRIP_TICK), in the state's status mark; hovering one gives its date and state. One image for assistive
  * tech, its text the counts by state and the newest date's state (stripText). StripKey explains the ticks.
  */
-export function FeedStrip({ strip, className }: { strip: ImportMonitorFeedDto["strip"]; className?: string }) {
+export function FeedStrip({ strip, kind, className }: { strip: ImportMonitorFeedDto["strip"]; kind?: FeedKind; className?: string }) {
+  const term = kind ? batchDateTerm(kind) : MIXED_TERM;
   return (
-    <span role="img" aria-label={stripText(strip)} data-slot="feed-strip" className={cn("inline-flex h-4 shrink-0 items-end gap-0.5", className)}>
-      {strip.map((d) => <Tick key={d.date} state={d.state} title={`${formatDate(appDayStart(d.date))}: ${d.state ? dateChip(d.state).label : "before its first MIS date"}`} />)}
+    <span role="img" aria-label={stripText(strip, term)} data-slot="feed-strip" className={cn("inline-flex h-4 shrink-0 items-end gap-0.5", className)}>
+      {strip.map((d) => <Tick key={d.date} state={d.state} title={`${formatDate(appDayStart(d.date))}: ${d.state ? dateChip(d.state).label : `before its first ${term.lower}`}`} />)}
     </span>
   );
 }
@@ -41,18 +43,18 @@ export function StripKey() {
         {DATE_STATES.map((s) => (
           <span key={s} className="flex items-center gap-2"><span className="inline-flex h-4 w-1.5 items-end"><Tick state={s} /></span>{dateChip(s).label}</span>
         ))}
-        <span className="flex items-center gap-2"><span className="inline-flex h-4 w-1.5 items-end"><Tick state={null} /></span>Before its first MIS date</span>
+        <span className="flex items-center gap-2"><span className="inline-flex h-4 w-1.5 items-end"><Tick state={null} /></span>Before its first date</span>
       </span>
     </span>
   );
 }
 
 /** The strip's key behind an ⓘ, for a place without a column header (a card's actions, a fact). */
-export const StripHelp = () => <InfoTip label="Last 14 MIS dates"><StripKey /></InfoTip>;
+export const StripHelp = ({ label = "Last 14 dates" }: { label?: string }) => <InfoTip label={label}><StripKey /></InfoTip>;
 
 /** A feed's punctuality: the share on time, its basis and the median arrival on one line each; "Not judged yet" before any date is due. */
-export function Punctuality({ p, inline = false }: { p: ImportPunctualityDto; inline?: boolean }) {
-  const t = punctualityText(p);
+export function Punctuality({ p, kind, inline = false }: { p: ImportPunctualityDto; kind?: FeedKind; inline?: boolean }) {
+  const t = punctualityText(p, kind ? batchDateTerm(kind) : MIXED_TERM);
   if (!t) return <span className="text-fg-3">Not judged yet</span>;
   if (inline) return <span>{t.share} <span className="text-fg-3">· {t.median}</span></span>;
   return (

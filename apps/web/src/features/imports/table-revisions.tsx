@@ -19,6 +19,7 @@ import { importTableStatus } from "@/lib/shared/queries-imports";
 import { feedUrl } from "./feed-api";
 import { correctableKeyColumns, dedupeText, DEDUPE_MAX } from "./table-model";
 import { IMPORTS_KEY, useTableStatus } from "./use-imports";
+import { batchDateTerm } from "@starterkit/shared/import-files";
 
 /** What the dedupe key is for, said where it is changed (spec 2026-11-30 §8). */
 const KEY_PURPOSE = "The dedupe key is how a transaction is recognised when its date is read again: a row with the same key is the same transaction, "
@@ -168,7 +169,7 @@ function DedupeDialog({ feed, table, opener, onClose, onChanged }: {
             {correctable.length > 0 ? <Notice tone="warn">{correctable.join(", ")} {correctable.length === 1 ? "is" : "are"} in the key. {CORRECTABLE}</Notice>
               : <p className="text-caption text-fg-3">{CORRECTABLE}</p>}
             {clashes && (
-              <Notice tone="warn" live lines={clashes.map((c) => ({ key: c.key.join("|"), text: `${c.key.map((v) => v ?? "empty").join(" / ")}: ${plural(c.rows, "row", "rows")} (${c.dates.join(", ") || "no MIS date"})` }))}>
+              <Notice tone="warn" live lines={clashes.map((c) => ({ key: c.key.join("|"), text: `${c.key.map((v) => v ?? "empty").join(" / ")}: ${plural(c.rows, "row", "rows")} (${c.dates.join(", ") || `no ${batchDateTerm(feed.kind).lower}`})` }))}>
                 The rows already in the table, deleted ones included, aren&apos;t unique under this key{clashes.length >= 10 ? ` (the first ${formatNumber(clashes.length)} keys)` : ""}, so nothing changed. Add a column that tells them apart.
               </Notice>
             )}

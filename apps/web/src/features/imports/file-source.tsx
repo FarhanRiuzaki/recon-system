@@ -1,12 +1,14 @@
 "use client";
 
 // Where a file feed's file is and how it is read (spec 2026-12-01 §5, §7), one implementation for the New feed wizard and
-// the feed's File tab: the location (a path with date tokens, the file's date offset, the readiness wait, with what a
-// MIS date resolves to), and Read the file: a date's file read as a sample from the server, how the Sources file reader
-// proposes to read it (the shared FileRead: delimited or fixed width in stage 1) and the columns' names the mapping reads.
+// the feed's File tab: the location (a path whose date tokens are the File date, the readiness wait, with what a
+// File date resolves to), and Read the file: a date's file read as a sample (the server's, or the kept copy), how the
+// Sources file reader proposes to read a table (the shared FileRead: delimited or fixed width) or the report editor a print
+// report (report-read.tsx, stage 2), and the columns' names the mapping reads.
 import { useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import { type FormEvent, useState } from "react";
-import { BlockedButton, ErrorSummary, Field, FormFooter, FormSection, InputAffix, Notice, Panel, RequiredNote } from "@starterkit/ui/ds";
+import { BlockedButton, ErrorSummary, Field, FormFooter, FormSection, InputAffix, Notice, Panel, RequiredNote, Segmented } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { SpinnerIcon } from "@starterkit/ui/ui/icons";
@@ -17,50 +19,77 @@ import { canonicalJson } from "@starterkit/shared/imports";
 import { type Detected, FileRead } from "@/components/file-read/file-read";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
+import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { feedUrl, misDate } from "./feed-api";
-import { connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, lookAt, READ_DEFAULT, type ReadErrors, readProblems } from "./file-model";
+import { connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, dueDayText, invalidNames, lookAt, READ_DEFAULT, type ReadErrors, readProblems, totalsState } from "./file-model";
 import { ServerTest } from "./file-connection";
 import { useFeedConnection } from "./file-connection-query";
-import { FilePreview } from "./file-preview";
 import type { FileFeed } from "./import-model";
 import { LeaveGuard } from "./leave-guard";
 import { IMPORTS_KEY } from "./use-imports";
 
-export const LOCATION_LABELS: Record<keyof LocationErrors, string> = { path: "Path", offset: "File date", ready: "Ready after" };
-export const READ_LABELS: Record<keyof ReadErrors, string> = { format: "How the file is read", columns: "Columns" };
+// the report editor carries the report engine: loaded when a print report is read, outside the wizard's first load
+const ReportRead = dynamic(() => import("./report-read").then((m) => m.ReportRead), { ssr: false, loading: () => <div className="h-64" /> });
 
-/** The location's fields and what yesterday's MIS date resolves to. */
+export const LOCATION_LABELS: Record<keyof LocationErrors, string> = { path: "Path", ready: "Ready after" };
+export const READ_LABELS: Record<keyof ReadErrors, string> = { format: "How the file is read", columns: "Column names" };
+
+/** The location's fields and the path yesterday's File date resolves to. */
 export function LocationFields({ d, onChange, errors, idPrefix }: { d: LocationDraft; onChange: (d: LocationDraft) => void; errors: LocationErrors; idPrefix: string }) {
   const id = (k: string) => `${idPrefix}-${k}`;
   const example = locationExample(d, misDate());
   return (
     <div className="grid gap-4">
       <Field id={id("path")} label="Path" required error={errors.path}
-        note="The folder and the file's name, with the date in tokens: {yyyyMMdd}, {ddMMyyyy}, {ddMMyy}, {yyMMdd}, {yyyy-MM-dd}. A * in the name stands for an unknown part, such as a sequence number.">
+        note="The folder and the file's name, with its File date in tokens: {yyyyMMdd}, {ddMMyyyy}, {ddMMyy}, {yyMMdd}, {yyyy-MM-dd}. A * in the name stands for an unknown part, such as a sequence number.">
         <Input id={id("path")} value={d.path} placeholder="/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt" onChange={(e) => onChange({ ...d, path: e.target.value })} autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono" />
       </Field>
       {example && <p className="-mt-2 text-caption text-fg-2">For example, <span className="font-mono">{example}</span></p>}
-      <div className="grid gap-4 md:grid-cols-2">
-        <Field id={id("offset")} label="File date" required error={errors.offset} note="Days after the MIS date the file is named for: 0 when the file of D carries D, 1 when it carries D + 1.">
-          <InputAffix id={id("offset")} value={d.offset} inputMode="numeric" suffix="days" onChange={(e) => onChange({ ...d, offset: e.target.value })} className="md:w-36" />
-        </Field>
-        <Field id={id("ready")} label="Ready after" required error={errors.ready} note="A file is read once its size held this long, so a file still being uploaded is never read half. 0: read at once.">
-          <InputAffix id={id("ready")} value={d.ready} inputMode="numeric" suffix="seconds" onChange={(e) => onChange({ ...d, ready: e.target.value })} className="md:w-36" />
-        </Field>
-      </div>
+      <Field id={id("ready")} label="Ready after" required error={errors.ready} note="A file is read once its size held this long, so a file still being uploaded is never read half. 0: read at once.">
+        <InputAffix id={id("ready")} value={d.ready} inputMode="numeric" suffix="seconds" onChange={(e) => onChange({ ...d, ready: e.target.value })} className="md:w-36" />
+      </Field>
     </div>
   );
 }
 
+/** What a file is: a table (delimited or fixed width, the Sources file reader) or a print report (stage 2). */
+type ReadMode = "table" | "report";
+const READ_MODES = [{ value: "table", label: "Delimited or fixed width" }, { value: "report", label: "Print report" }] as const;
+
 /**
- * Read the file: a MIS date's file read as a sample (from the saved feed's server, or a new feed's as typed), what the
- * file reader proposes and the columns' names, which the user may change. `onRead` gets the reading to keep.
+ * Read the file: what the file is (a table or a print report); a File date's file read as a sample (from the saved feed's
+ * server, or a new feed's as typed), what detect proposes and the columns' names, which the user may change. `onRead`
+ * gets the reading to keep (null: none yet, after switching what the file is).
  */
 export function ReadTheFile({ read, onRead, location, feedId, connection, idPrefix, errors = {}, canChange = true }: {
-  read: ImportFileRead | null; onRead: (r: ImportFileRead) => void; location: Pick<ImportFileLocation, "path" | "offsetDays"> | null;
+  read: ImportFileRead | null; onRead: (r: ImportFileRead | null) => void; location: Pick<ImportFileLocation, "path"> | null;
   feedId?: string; connection?: ImportFileConnectionTyped | null; idPrefix: string; errors?: ReadErrors; canChange?: boolean;
 }) {
+  const [mode, setMode] = useState<ReadMode>(read?.format.kind === "report" ? "report" : "table");
   const [date, setDate] = useState(misDate());
+  const pick = (m: ReadMode) => {
+    setMode(m);
+    if (read && (read.format.kind === "report") !== (m === "report")) onRead(null);
+  };
+  return (
+    <div className="grid gap-4">
+      {canChange && <Segmented label="What the file is" value={mode} onChange={pick} options={READ_MODES} />}
+      {mode === "report"
+        ? <ReportRead read={read} onRead={onRead} location={location} feedId={feedId} connection={connection} idPrefix={idPrefix} canChange={canChange} date={date} onDate={setDate} />
+        : <TableRead read={read} onRead={onRead} location={location} feedId={feedId} connection={connection} idPrefix={idPrefix} canChange={canChange} date={date} onDate={setDate} />}
+      {(errors.format || errors.columns) && <div id={`${idPrefix}-columns`} tabIndex={-1} className="grid gap-1 outline-none">
+        {errors.format && <p className="text-body-sm text-down-ink">{errors.format}</p>}
+        {errors.columns && <p className="text-body-sm text-down-ink">{errors.columns}</p>}
+      </div>}
+    </div>
+  );
+}
+
+/** A delimited or fixed-width file: the Sources file reader's proposal for a sample, and its settings. */
+function TableRead({ read, onRead, location, feedId, connection, idPrefix, canChange, date, onDate }: {
+  read: ImportFileRead | null; onRead: (r: ImportFileRead | null) => void; location: Pick<ImportFileLocation, "path"> | null;
+  feedId?: string; connection?: ImportFileConnectionTyped | null; idPrefix: string; canChange: boolean; date: string; onDate: (d: string) => void;
+}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ImportFileDetectDto | null>(null);
@@ -81,37 +110,26 @@ export function ReadTheFile({ read, onRead, location, feedId, connection, idPref
     }
   }
   const result: Detected | null = found?.detect ?? null;
-  const format = read?.format ?? READ_DEFAULT.format;
+  const format = read && read.format.kind !== "report" ? read.format : READ_DEFAULT.format;
   const actions = canChange ? (
     <div className="flex flex-wrap items-end gap-2">
-      <Field id={`${idPrefix}-sample-date`} label="MIS date"><Input id={`${idPrefix}-sample-date`} type="date" value={date} onChange={(e) => setDate(e.target.value)} className="h-8 md:w-40" /></Field>
+      <Field id={`${idPrefix}-sample-date`} label="File date"><Input id={`${idPrefix}-sample-date`} type="date" value={date} onChange={(e) => onDate(e.target.value)} className="h-8 md:w-40" /></Field>
       <BlockedButton type="button" variant="secondary" size="sm" reason={blocked} disabled={busy} aria-busy={busy || undefined} onClick={() => void detect()}>
         {busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Read a sample
       </BlockedButton>
     </div>
   ) : undefined;
+  const columns = read && read.format.kind !== "report" ? read.columns : [];
+  const names = {
+    values: columns, idPrefix, invalid: invalidNames(columns), note: <>These names are what the mapping reads (<span className="font-mono">row.&lt;name&gt;</span>). Select a column&apos;s name in the table&apos;s header to rename it.</>,
+    ...(canChange && read && read.format.kind !== "report" ? { onChange: (i: number, name: string) => onRead({ ...read, columns: columns.map((x, k) => (k === i ? name : x)) }) } : {}),
+  };
   return (
-    <div className="grid gap-4">
-      <FileRead title="Read the file" result={result} busy={busy} error={error} format={format} canChange={canChange} kinds={["delimited", "fixed_width"]} actions={actions}
-        onChange={(f) => { if (f.kind !== "excel") onRead({ format: f, columns: read?.columns ?? [] }); }} />
+    <>
+      <FileRead title="Read the file" result={result} busy={busy} error={error} format={format} canChange={canChange} kinds={["delimited", "fixed_width"]} actions={actions} names={names}
+        onChange={(f) => { if (f.kind !== "excel") onRead({ format: f, columns }); }} />
       {found && <p className="text-caption text-fg-3">Sample: <span className="font-mono">{found.file.path}</span>, {found.file.size.toLocaleString("en-US")} bytes.</p>}
-      {errors.format && <p className="text-body-sm text-down-ink">{errors.format}</p>}
-      <div id={`${idPrefix}-columns`} tabIndex={-1} className="grid gap-2 outline-none">
-        <h3 className="text-label text-fg">Columns <span className="font-normal text-fg-3 tabular">{read?.columns.length ?? 0}</span></h3>
-        <p className="text-caption text-fg-3">The names a mapping reads, in the file&apos;s order: <span className="font-mono">row.col_01</span>, or <span className="font-mono">row[&quot;Ref ID&quot;]</span> for a name with spaces. With a header row, they are its names.</p>
-        {errors.columns && <p className="text-body-sm text-down-ink">{errors.columns}</p>}
-        {read && read.columns.length > 0 && (
-          <ol className="grid gap-2 md:grid-cols-3">
-            {read.columns.map((c, i) => (
-              <li key={i}>
-                <Input aria-label={`Column ${i + 1} name`} value={c} readOnly={!canChange} onChange={(e) => onRead({ ...read, columns: read.columns.map((x, k) => (k === i ? e.target.value : x)) })}
-                  autoComplete="off" spellCheck={false} className="font-mono" />
-              </li>
-            ))}
-          </ol>
-        )}
-      </div>
-    </div>
+    </>
   );
 }
 
@@ -159,8 +177,9 @@ export function FileSourceTab({ feed }: { feed: FileFeed }) {
           {tried && Object.keys(shown).length > 0 && <div className="mb-6"><ErrorSummary errors={shown} idPrefix="fs" labels={{ ...LOCATION_LABELS, ...READ_LABELS }} /></div>}
           {manage && <RequiredNote className="mb-6" />}
           <fieldset disabled={busy || !manage} className="contents">
-            <FormSection title="Location" description="Where one MIS date's file is on the feed's server. One file per date: several matching files fail the date, naming them.">
+            <FormSection title="Location" description="Where one File date's file is on the feed's server. One file per date: several matching files fail the date, naming them.">
               <LocationFields d={loc} onChange={setLoc} errors={shown} idPrefix="fs" />
+              <p className="text-body-sm text-fg-2">Due {dueDayText(feed.spec.due.days)} at {feed.spec.due.time} ({APP_TIME_ZONE_LABEL}), plus {feed.spec.due.graceMinutes} minutes. Change it under Settings.</p>
               {!hasServer && !conn.isPending && <Notice>Save the feed&apos;s server on the Connection tab to list its files.</Notice>}
               {hasServer && location && <ServerTest d={connectionDraftOf(conn.data)} feedId={feed.id} location={location} idPrefix="fs" />}
             </FormSection>
@@ -174,10 +193,7 @@ export function FileSourceTab({ feed }: { feed: FileFeed }) {
             cancel={dirty ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setLoc(locationDraftOf(feed.spec.location)); setRead(feed.spec.read ?? null); setTried(false); }}>Discard changes</Button> : undefined} />
         </>}
       </form>
-      <Panel title="Rows of a date" description="A MIS date's file read as a run reads it, with the saved location and reading. Nothing is written.">
-        <FilePreview id="fs-preview" feedId={feed.id}
-          blocked={!feed.spec.location || !feed.spec.read ? "Save where the file is and how it is read first." : dirty ? "Save your changes first: this reads with the saved settings." : !hasServer ? "Save the feed's server first." : null} />
-      </Panel>
+      <p className="text-body-sm text-fg-2"><span className="text-label text-fg">Totals check.</span> {totalsState(feed.spec.read)} Preview a date&apos;s rows under Table and mapping.</p>
       <LeaveGuard dirty={manage && dirty && !busy} what="the location and reading" />
     </div>
   );

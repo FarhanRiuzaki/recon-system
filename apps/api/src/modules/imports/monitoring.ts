@@ -31,6 +31,7 @@ import { pullRefusals } from "../ingest";
 import { hostTarget } from "./connections";
 import { byCategoryThenName, type Derived, derive, type FeedRecon } from "./derive";
 import { type FeedSnap, snapshot, type Snapshot } from "./monitor";
+import { batchDateTerm } from "@starterkit/shared/import-files";
 import { attentionOrder, dueOf, hhmm, prefixOf, punctuality, refusedOften, stateRank, worstState } from "./rules";
 import { runBlocked } from "./actions";
 import { importFeeds, importRuns } from "./schema";
@@ -54,7 +55,7 @@ export function feedDto(snap: Snapshot, f: FeedSnap): ImportMonitorFeedDto {
   const judged = f.dates.filter((d) => d.date > shiftDate(snap.to, -PUNCTUALITY_DAYS));
   const lastArrival = judged.map((d) => d.arrival).filter((a): a is Date => a !== null).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
   return {
-    id: f.id, name: f.name, historySource: f.spec.historySource, table: f.table, schedulerOn: f.schedulerOn, scheduler: f.scheduler,
+    id: f.id, name: f.name, kind: f.spec.kind, historySource: f.spec.historySource, table: f.table, schedulerOn: f.schedulerOn, scheduler: f.scheduler,
     current: {
       date: snap.to, state: d1?.state ?? null, at: d1?.arrival?.toISOString() ?? null,
       due: (d1?.due ?? dueOf(snap.to, f.spec.due)).toISOString(),
@@ -84,18 +85,20 @@ export function attention(snap: Snapshot, connections: ImportConnectionHealthDto
   const recent = new Set(snap.window.slice(-MONITOR_DAYS));
   for (const f of snap.feeds) {
     const dates = f.dates.filter((d) => recent.has(d.date));
+    // a file feed's batch date is its File date (owner, 1 Dec); a host feed's says "date" as before
+    const what = f.spec.kind === "file" ? batchDateTerm("file").lower : "date";
     const missing = dates.filter((d) => d.state === "missing");
     if (missing.length) {
       add(f, {
         kind: "missing", dates: missing.map((d) => d.date), since: missing[0]!.due.toISOString(), action: "run",
-        message: `${plural(missing.length, "date")} past due and not loaded: ${missing.map((d) => d.date).join(", ")}.`,
+        message: `${plural(missing.length, what)} past due and not loaded: ${missing.map((d) => d.date).join(", ")}.`,
       });
     }
     const failed = dates.filter((d) => d.state === "failed");
     if (failed.length) {
       add(f, {
         kind: "failed", dates: failed.map((d) => d.date), since: (failed[0]!.at ?? failed[0]!.due).toISOString(), action: "retry",
-        message: `${plural(failed.length, "date")} failed. ${failed.at(-1)!.message ?? "Open the date for the error."}`,
+        message: `${plural(failed.length, what)} failed. ${failed.at(-1)!.message ?? "Open the date for the error."}`,
       });
     }
     const s = f.scheduler;
@@ -111,7 +114,7 @@ export function attention(snap: Snapshot, connections: ImportConnectionHealthDto
       const days = changed.map((d) => formatDate(appDayStart(d.date))).join(", ");
       add(f, {
         kind: "file_changed", dates: changed.map((d) => d.date), since: changed[0]!.changedAt!.toISOString(), action: "run",
-        message: `The file of ${days} changed on the server after it was loaded; run the ${changed.length === 1 ? "date" : "dates"} to load the new version.`,
+        message: `The file of ${days} changed on the server after it was loaded; run the ${changed.length === 1 ? what : `${what}s`} to load the new version.`,
       });
     }
     const d1 = at(f, snap.to);

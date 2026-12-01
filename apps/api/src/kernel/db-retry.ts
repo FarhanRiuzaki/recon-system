@@ -132,7 +132,7 @@ export function refusalTally(): RefusalTally {
  * SQLSTATE or code, host, database), or null when it was the last attempt (counted as exhausted; the caller's failure
  * is logged as before).
  */
-export function noteRefusal(e: unknown, target: DbTarget, attempt: number, of: number, waitMs: number | null): void {
+export function noteRefusal(e: unknown, target: DbTarget, attempt: number, of: number, waitMs: number | null, what: RetryWhat = "database"): void {
   const s = statOf(target);
   const code = codeOf(e);
   s.refused++;
@@ -152,16 +152,21 @@ export function noteRefusal(e: unknown, target: DbTarget, attempt: number, of: n
   const top = (e ?? {}) as Fields;
   // `sqlstate`, not `code`: the log redacts a key named code (one-time codes)
   log.warn({ errorName: typeof top.name === "string" ? top.name : "Error", sqlstate: code, host: target.host, database: target.database, attempt, of, waitMs },
-    "database connection refused; trying again");
+    `${what} connection refused; trying again`);
 }
 
 /** Counts a connection of `target` that opened after `refused` refusals (a retry that ended in success); one info line. */
-export function noteRecovered(target: DbTarget, refused: number): void {
+export function noteRecovered(target: DbTarget, refused: number, what: RetryWhat = "database"): void {
   statOf(target).recovered++;
-  log.info({ host: target.host, database: target.database, refused }, "database connection opened after refusals");
+  log.info({ host: target.host, database: target.database, refused }, `${what} connection opened after refusals`);
 }
 
+/** What a target is, as its log lines name it (an Import file feed's FTP / SFTP server is a "file server"). */
+export type RetryWhat = "database" | "file server";
+
 export type RetryOptions = {
+  /** What the target is, for the log lines (default "database"). */
+  what?: RetryWhat;
   /** Which errors are tried again (default: a pg_hba refusal only). Anything else is thrown at once. */
   retryIf?: (e: unknown) => boolean;
   target: DbTarget;
@@ -186,13 +191,13 @@ export async function withConnectRetry<T>(fn: (attempt: number) => Promise<T>, o
     } catch (e) {
       if (!retryIf(e)) throw e;
       const wait = delays[attempt - 1];
-      noteRefusal(e, o.target, attempt, delays.length + 1, wait ?? null);
+      noteRefusal(e, o.target, attempt, delays.length + 1, wait ?? null, o.what);
       o.onRefused?.(attempt, e);
       if (wait === undefined) throw e;
       await sleep(wait);
       continue;
     }
-    if (attempt > 1) noteRecovered(o.target, attempt - 1);
+    if (attempt > 1) noteRecovered(o.target, attempt - 1, o.what);
     return value;
   }
 }

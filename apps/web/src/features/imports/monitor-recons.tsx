@@ -47,8 +47,8 @@ const STATE_OPTIONS = DATE_STATES_WORST_FIRST.map((s) => ({ value: s, label: dat
 const SCHEDULER_OPTIONS = SCHEDULER_STATES.map((s) => ({ value: s, label: schedulerChip(s).label }));
 const stateLabel = (v: string) => STATE_OPTIONS.find((o) => o.value === v)?.label ?? v;
 const schedulerLabel = (v: string) => SCHEDULER_OPTIONS.find((o) => o.value === v)?.label ?? v;
-/** "MIS date 29 Nov", or "yesterday's MIS date" before the overview has said which. */
-const misName = (date: string | null) => (date ? `MIS date ${formatDate(appDayStart(date))}` : "yesterday's MIS date");
+/** "Date 29 Nov", or "yesterday's date" before the overview has said which (feeds of both kinds: a neutral word). */
+const misName = (date: string | null) => (date ? `Date ${formatDate(appDayStart(date))}` : "yesterday's date");
 
 /** A recon's group: its category, Uncategorized last (the API sorts the list by them). */
 export const reconGroup = (r: Pick<ImportMonitorReconDto, "category">) => ({ key: r.category?.id ?? "none", label: r.category?.name ?? UNCATEGORIZED_LABEL });
@@ -78,11 +78,11 @@ function FeedNames({ r }: { r: ImportMonitorReconDto }) {
         <li key={f.id} className="flex h-9 min-w-0 items-center max-md:grid max-md:h-auto max-md:gap-1.5 max-md:rounded-md max-md:border max-md:border-line max-md:p-2">
           <Truncate title={f.name}><Link href={monitorFeedHref(f.id)} className={LINK}>{f.name}</Link></Truncate>
           <span className="flex flex-wrap items-center gap-2 md:hidden">
-            <FeedState f={f} /><FeedStrip strip={f.strip} /><Scheduler f={f} />
+            <FeedState f={f} /><FeedStrip strip={f.strip} kind={f.kind} /><Scheduler f={f} />
           </span>
           <span className="flex flex-wrap gap-x-3 text-caption text-fg-3 md:hidden">
             <span>Last arrival <Arrived f={f} /></span>
-            <Punctuality p={f.punctuality} inline />
+            <Punctuality p={f.punctuality} kind={f.kind} inline />
           </span>
         </li>
       ))}
@@ -108,13 +108,13 @@ function columns(date: string | null): Column<ImportMonitorReconDto>[] {
       ) },
     { key: "feeds", header: "Feeds", hideable: false, mobile: "meta", className: `${TOP} min-w-40 max-md:w-full ${CELL_TRUNCATE}`, cell: (r) => <FeedNames r={r} /> },
     { key: "feedState", header: "Feed state", mobile: "hidden", className: TOP, help: `Each feed's ${misName(date)}.`, cell: lines((f) => <FeedState f={f} />) },
-    { key: "strip", header: "Last 14 MIS dates", mobile: "hidden", className: TOP, help: <StripKey />, cell: lines((f) => <FeedStrip strip={f.strip} />) },
+    { key: "strip", header: "Last 14 dates", mobile: "hidden", className: TOP, help: <StripKey />, cell: lines((f) => <FeedStrip strip={f.strip} kind={f.kind} />) },
     { key: "arrival", header: "Last arrival", mobile: "hidden", className: `${TOP} whitespace-nowrap`, cell: lines((f) => <Arrived f={f} />) },
     { key: "scheduler", header: "Scheduler", mobile: "hidden", className: TOP, cell: lines((f) => <Scheduler f={f} />) },
     { key: "nextRun", header: "Next run", mobile: "hidden", defaultHidden: true, className: `${TOP} whitespace-nowrap`, cell: lines((f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE)) },
     { key: "punctuality", header: "On time", mobile: "hidden", className: `${TOP} whitespace-nowrap`,
-      help: `The share of the last 30 MIS dates that arrived by their due time, and their median arrival (${APP_TIME_ZONE_LABEL}, the day after the MIS date).`,
-      cell: lines((f) => <Punctuality p={f.punctuality} inline />) },
+      help: `The share of the last 30 dates that arrived by their due time, and their median arrival (${APP_TIME_ZONE_LABEL}, the day after the date).`,
+      cell: lines((f) => <Punctuality p={f.punctuality} kind={f.kind} inline />) },
   ];
 }
 
@@ -229,13 +229,13 @@ function feedColumns(date: string | null): Column<ImportMonitorFeedRowDto>[] {
     ) },
     { key: "recons", header: "Recons", mobile: "meta", className: "min-w-48 max-w-80", cell: (f) => <ReconsOf f={f} /> },
     { key: "worst", header: "State", sortable: true, mobile: "meta", help: `The feed's ${misName(date)}.`, cell: (f) => <FeedState f={f} /> },
-    { key: "strip", header: "Last 14 MIS dates", mobile: "hidden", help: <StripKey />, cell: (f) => <FeedStrip strip={f.strip} /> },
+    { key: "strip", header: "Last 14 dates", mobile: "hidden", help: <StripKey />, cell: (f) => <FeedStrip strip={f.strip} kind={f.kind} /> },
     { key: "arrival", header: "Last arrival", mobile: "hidden", className: "whitespace-nowrap", cell: (f) => <Arrived f={f} /> },
     { key: "scheduler", header: "Scheduler", mobile: "meta", cell: (f) => <Scheduler f={f} /> },
     { key: "nextRun", header: "Next run", mobile: "hidden", defaultHidden: true, className: "whitespace-nowrap", cell: (f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE) },
     { key: "punctuality", header: "On time", mobile: "meta", className: "whitespace-nowrap",
-      help: `The share of the last 30 MIS dates that arrived by their due time, and their median arrival (${APP_TIME_ZONE_LABEL}, the day after the MIS date).`,
-      cell: (f) => <Punctuality p={f.punctuality} inline /> },
+      help: `The share of the last 30 dates that arrived by their due time, and their median arrival (${APP_TIME_ZONE_LABEL}, the day after the date).`,
+      cell: (f) => <Punctuality p={f.punctuality} kind={f.kind} inline /> },
   ];
 }
 
@@ -281,7 +281,7 @@ function FeedSection({ title, description, feeds, empty, loading }: {
                       <FeedState f={f} />
                     </span>
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-fg-3">
-                      <FeedStrip strip={f.strip} /><Scheduler f={f} /><span>Last arrival <Arrived f={f} /></span>
+                      <FeedStrip strip={f.strip} kind={f.kind} /><Scheduler f={f} /><span>Last arrival <Arrived f={f} /></span>
                     </span>
                   </li>
                 ))}

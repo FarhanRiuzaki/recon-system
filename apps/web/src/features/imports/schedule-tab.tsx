@@ -21,6 +21,7 @@ import { feedUrl, saveSpec } from "./feed-api";
 import { schedulerSwitch, schedulerSwitchChip } from "./import-model";
 import { monitorFeedHref } from "./monitoring-model";
 import { LeaveGuard } from "./leave-guard";
+import { batchDateTerm, type FeedKind } from "@starterkit/shared/import-files";
 
 const MAX_CRONS = 5;
 const DEFAULT_CRON = "30 6,8 * * *";
@@ -70,8 +71,8 @@ export const stuckProblem = (max: string) => (/^\d+$/.test(max) && Number(max) >
 export const scheduleProblem = (crons: readonly string[], max: string) => cronsProblem(crons) ?? stuckProblem(max);
 
 /** When the feed runs (its crons, in words, with the next runs) and when a run counts as stuck, as two form sections. */
-export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn }: {
-  crons: string[]; onCrons: (crons: string[]) => void; max: string; onMax: (max: string) => void; schedulerOn: boolean;
+export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn, kind = "db_host" }: {
+  crons: string[]; onCrons: (crons: string[]) => void; max: string; onMax: (max: string) => void; schedulerOn: boolean; kind?: FeedKind;
 }) {
   const words = crons.map((c) => describeCron(c));
   const upcoming = cronsProblem(crons) ? [] : nextOf(crons, 4);
@@ -94,7 +95,7 @@ export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn }: {
   return (
     <>
       <FormSection title="When it runs"
-        description={`Each run loads every MIS date not imported yet, from the first MIS date to yesterday, and the dates set to rerun. A run with nothing new only checks. Times are ${APP_TIME_ZONE_LABEL}.`}>
+        description={`Each run loads every ${batchDateTerm(kind).lower} not imported yet, from the first one to yesterday, and the dates set to rerun. A run with nothing new only checks. Times are ${APP_TIME_ZONE_LABEL}.`}>
         <div className="grid gap-4">
           {crons.map((c, i) => (
             <div key={ids[i] ?? i} className="flex items-start gap-3">
@@ -179,7 +180,7 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
     <Panel bodyClassName="md:p-6">
       <form noValidate onSubmit={(e) => void save(e)} aria-label="Schedule">
         <fieldset disabled={busy} className="contents">
-          <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={feed.schedulerOn} />
+          <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={feed.schedulerOn} kind={feed.kind} />
         </fieldset>
         {error && <p role="alert" className="mb-4 text-body-sm text-down-ink">{error}</p>}
           <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"
@@ -217,7 +218,7 @@ function SchedulerSwitch({ feed, manage, savedCrons }: { feed: ImportFeedDto; ma
       {confirm && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setConfirm(false); }} auditFields={false} reasons={[]} destructive={feed.schedulerOn}
           title={feed.schedulerOn ? `Turn off the scheduler of ${feed.name}` : `Turn on the scheduler of ${feed.name}`}
-          description={feed.schedulerOn ? "Nothing of this feed runs on its own until it is turned on again." : `It runs ${when} (${APP_TIME_ZONE_LABEL}) and loads every pending MIS date into ${feed.spec.table?.name}.`}
+          description={feed.schedulerOn ? "Nothing of this feed runs on its own until it is turned on again." : `It runs ${when} (${APP_TIME_ZONE_LABEL}) and loads every pending ${batchDateTerm(feed.kind).lower} into ${feed.spec.table?.name}.`}
           impact={feed.schedulerOn ? ["Its dates are still watched in Monitoring.", "Its dates can still be run from Monitoring."]
             : ["If the earlier import job still loads this feed, turn its schedule off: both share the history, so nothing loads twice, but one is enough."]}
           actionLabel={feed.schedulerOn ? "Turn scheduler off" : "Turn scheduler on"} onConfirm={toggle} />
@@ -231,7 +232,7 @@ function RunPointer({ feed }: { feed: ImportFeedDto }) {
   return (
     <Panel title="Run dates now">
       <p className="text-body-sm text-fg-2">
-        Dates run from the feed&apos;s calendar in Monitoring: choose the MIS dates there, and each is loaded, retried or read again as its state asks.{" "}
+        Dates run from the feed&apos;s calendar in Monitoring: choose the {batchDateTerm(feed.kind).plural} there, and each is loaded, retried or read again as its state asks.{" "}
         <Link href={monitorFeedHref(feed.id)} className="font-medium text-fg underline">Run dates from Monitoring › {feed.name}</Link>
       </p>
     </Panel>

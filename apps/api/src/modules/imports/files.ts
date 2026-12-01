@@ -13,13 +13,19 @@ import type { FileServer } from "./file-server";
 /** The folder every kept file is under. */
 export const filesDir = (): string => loadImportFilesConfig(process.env).IMPORT_FILES_DIR;
 
+/** The most rows a file feed's date reads (IMPORT_FILE_MAX_ROWS). */
+export const fileMaxRows = (): number => loadImportFilesConfig(process.env).IMPORT_FILE_MAX_ROWS;
+/** Why a file with more rows than IMPORT_FILE_MAX_ROWS isn't loaded (read until the limit passed, nothing loaded). */
+export const tooManyRowsMessage = (): string =>
+  `The file has more than ${fileMaxRows().toLocaleString("en-US")} rows, over the limit for one date (IMPORT_FILE_MAX_ROWS), so nothing was loaded. Ask for the limit to be raised with the worker's memory, or for the file to be split.`;
+
 /** The largest file a feed downloads (IMPORT_FILE_MAX_MB), in bytes. */
 export const fileMaxBytes = (): number => loadImportFilesConfig(process.env).IMPORT_FILE_MAX_MB * 1024 * 1024;
 /** Why a file over the limit isn't loaded (`size` known, or past the limit while it was read). */
 export function tooLargeMessage(size: number | null): string {
   const max = loadImportFilesConfig(process.env).IMPORT_FILE_MAX_MB;
   const mb = size === null ? null : Math.ceil(size / (1024 * 1024));
-  return `The file is ${mb === null ? "more than" : `${mb} MB,`} ${mb === null ? `${max} MB,` : ""} over the ${max} MB limit for this release, so it wasn't loaded. Ask for IMPORT_FILE_MAX_MB to be raised, or for the file to be split.`.replace("  ", " ");
+  return `The file is ${mb === null ? "more than" : `${mb} MB,`} ${mb === null ? `${max} MB,` : ""} over the ${max} MB limit for a feed's file, so it wasn't loaded. Ask for IMPORT_FILE_MAX_MB to be raised, or for the file to be split.`.replace("  ", " ");
 }
 
 /** A dry run's downloads, removed when its date is done. */

@@ -22,15 +22,16 @@ import { feedUrl } from "./feed-api";
 import { dateChip } from "./import-model";
 import { datesLabel, PLAN_TEXT, type RunDate } from "./monitoring-model";
 import { watchRun } from "./run-watch";
+import { batchDateTerm, type FeedKind } from "@starterkit/shared/import-files";
 
 const day = (d: string) => formatDate(appDayStart(d));
-const what = (dates: readonly string[]) => (dates.length === 1 ? day(dates[0]!) : plural(dates.length, "MIS date", "MIS dates"));
+const what = (dates: readonly string[], kind: FeedKind) => (dates.length === 1 ? day(dates[0]!) : plural(dates.length, batchDateTerm(kind).lower, batchDateTerm(kind).plural));
 
 /** The toast of a run queued: what it plans to do with the dates (a dry run writes, so releases, nothing). */
-export function queuedText(feedName: string, s: Pick<ImportRunStartedDto, "dates" | "dryRun" | "plan">): string {
+export function queuedText(feedName: string, s: Pick<ImportRunStartedDto, "dates" | "dryRun" | "plan">, kind: FeedKind = "db_host"): string {
   const n = (p: string) => s.plan.filter((x) => x.plan === p).length;
   const parts = s.dryRun ? [] : [n("load") && `${n("load")} to load`, n("retry") && `${n("retry")} failed, to load again`, n("revise") && `${n("revise")} to revise`, n("held") && `${n("held")} still loading`].filter(Boolean);
-  return `${feedName}: queued a ${s.dryRun ? "dry run" : "run"} of ${what(s.dates)}${parts.length ? ` (${parts.join(", ")})` : ""}. It starts as soon as the worker is free; this page follows it until it ends.`;
+  return `${feedName}: queued a ${s.dryRun ? "dry run" : "run"} of ${what(s.dates, kind)}${parts.length ? ` (${parts.join(", ")})` : ""}. It starts as soon as the worker is free; this page follows it until it ends.`;
 }
 
 /**
@@ -43,9 +44,10 @@ export function queuedText(feedName: string, s: Pick<ImportRunStartedDto, "dates
  * confirmation, with its impact). The run is then followed (run-watch) until it ends, its result a toast. The same
  * dialog on a feed's calendar and in Needs attention, so the user stays where they are. A failure stays in the dialog.
  */
-export function RunDialog({ feedId, feedName, dates, onClose, onStarted }: {
-  feedId: string; feedName: string; dates: readonly RunDate[]; onClose: () => void; onStarted?: () => void;
+export function RunDialog({ feedId, feedName, kind, dates, onClose, onStarted }: {
+  feedId: string; feedName: string; kind: FeedKind; dates: readonly RunDate[]; onClose: () => void; onStarted?: () => void;
 }) {
+  const term = batchDateTerm(kind);
   const qc = useQueryClient();
   const [opener] = useState(activeElement);
   const [dryRun, setDryRun] = useState(false);
@@ -61,7 +63,7 @@ export function RunDialog({ feedId, feedName, dates, onClose, onStarted }: {
   const revised = plan.filter((p) => p.plan === "revise").map((p) => p.date);
   const signed = plan.filter((p) => p.plan === "signed_off").map((p) => p.date);
   const revising = revised.length > 0 && !dryRun;
-  const reason = tooMany ? `A run takes at most ${RUN_DATES_MAX} MIS dates; ${dates.length} are chosen. Choose fewer.`
+  const reason = tooMany ? `A run takes at most ${RUN_DATES_MAX} ${term.plural}; ${dates.length} are chosen. Choose fewer.`
     : q.data?.blocked ?? (!q.data ? "Reading what the run would do with each date."
       : signed.length ? `${signed.map(day).join(", ")} ${signed.length === 1 ? "is" : "are"} signed off in a recon: leave ${signed.length === 1 ? "it" : "them"} out of the run. A signed-off date is final.` : null);
 
@@ -69,7 +71,7 @@ export function RunDialog({ feedId, feedName, dates, onClose, onStarted }: {
   async function send() {
     const s = await api<ImportRunStartedDto>(feedUrl(feedId, "run"), { method: "POST", body: JSON.stringify({ dates: plan.map((p) => p.date), dryRun }) });
     watchRun(feedId, feedName, s.jobId);
-    toast(queuedText(feedName, s));
+    toast(queuedText(feedName, s, kind));
     await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
     onStarted?.();
     onClose();
@@ -85,14 +87,14 @@ export function RunDialog({ feedId, feedName, dates, onClose, onStarted }: {
     <Dialog open onOpenChange={(o) => { if (!o && !busy) onClose(); }}>
       <DialogContent onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(opener); }}>
         <DialogHeader>
-          <DialogTitle>Run {datesLabel(dates)}</DialogTitle>
-          <DialogDescription>{feedName}: one run now, in the background, of exactly these MIS dates. Each is loaded, loaded again or revised as its history asks.</DialogDescription>
+          <DialogTitle>Run {datesLabel(dates, term)}</DialogTitle>
+          <DialogDescription>{feedName}: one run now, in the background, of exactly these {term.plural}. Each is loaded, loaded again or revised as its history asks.</DialogDescription>
         </DialogHeader>
         <DialogBody className="grid gap-4">
           {q.error && !q.data ? <Failure title="Couldn't read what the run would do" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} />
             : !q.data ? (!tooMany && <div aria-hidden="true" className={skeleton ? "grid gap-2" : "invisible grid gap-2"}>{dates.slice(0, 4).map((d) => <Skeleton key={d.date} className="h-10 w-full" />)}</div>)
               : (
-                <ul aria-label="MIS dates to run" className="scroll-quiet grid max-h-72 divide-y divide-line overflow-y-auto">
+                <ul aria-label={`${term.label}s to run`} className="scroll-quiet grid max-h-72 divide-y divide-line overflow-y-auto">
                   {plan.map((p) => {
                     const state = stateOf.get(p.date) ?? null;
                     return (
@@ -122,7 +124,7 @@ export function RunDialog({ feedId, feedName, dates, onClose, onStarted }: {
         </DialogFooter>
         {confirming && (
           <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setConfirming(false); }} auditFields={false} reasons={[]}
-            title={`Revise ${what(revised)}`}
+            title={`Revise ${what(revised, kind)}`}
             description={`${feedName}: ${revised.map(day).join(", ")} ${revised.length === 1 ? "is" : "are"} read again from the DWH and compared with the rows loaded before, on the dedupe key.`}
             impact={["Changed rows are updated in place and keep their identity; new rows are added; unchanged rows stay as they are.",
               "Rows the DWH no longer has are marked deleted, never removed; sources reading the table see every change at their next pull.",

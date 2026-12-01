@@ -1,15 +1,17 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
 import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportDedupeBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportFileConnectionBody, ImportFileDetectBody, ImportFilePreviewBody, ImportFileTestBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportReportSampleQuery } from "@starterkit/shared/contracts/import-report";
 import { ApiError, notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { release, rerunDate, retryDate, runNow, runPlan, setScheduler } from "./actions";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
-import { detectFile, feedConnection, saveFeedConnection, testFileServer } from "./file-connections";
+import { detectFile, detectReportFile, feedConnection, saveFeedConnection, testFileServer } from "./file-connections";
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
 import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
 import { preview } from "./preview";
+import { detectReportUpload } from "./report-sample";
 import {
   addFeedColumn, adoptFeedTable, changeFeedDedupe, createFeed, createFeedTable, deleteFeed, feedById, feedPage, prepareFeedTable, tableDdl, tableStatus, updateFeed,
 } from "./service";
@@ -52,6 +54,13 @@ export const importsController = () =>
     /** A new file feed's server as typed (spec 2026-12-01 §4): connect and list the location's folder; read the date's file as a sample. */
     .post("/v1/imports/file-connections/test", async (c) => testFileServer(c.ctx, null, await body(c, ImportFileTestBody)), { guard: "import.manage" })
     .post("/v1/imports/file-detect", async (c) => detectFile(c.ctx, null, await body(c, ImportFileDetectBody)), { guard: "import.manage" })
+    /** The date's file read as a print report's sample, and how detect proposes to read it (spec 2026-12-01 §7.2; card numbers in full). */
+    .post("/v1/imports/file-detect/report", async (c) => detectReportFile(c.ctx, null, await body(c, ImportFileDetectBody)), { guard: "import.manage" })
+    /** A report sample picked on the computer: the raw bytes (≤ REPORT_UPLOAD_MAX, a big file's head and tail), detected, nothing kept. */
+    .post("/v1/imports/report-sample", (c) => {
+      const h = c.request.headers;
+      return detectReportUpload(c.ctx, h.get("x-file-name"), h.get("content-length"), c.query, c.request.body);
+    }, { query: ImportReportSampleQuery, guard: "import.manage" })
     /** One page of feeds, name A–Z unless `sort` says otherwise; `q` matches the name. */
     .get("/v1/imports/feeds", ({ query }) => feedPage(query), { query: ImportFeedListQuery, guard: "import.view" })
     .post("/v1/imports/feeds", async (c) => {
@@ -103,6 +112,10 @@ export const importsController = () =>
     .post("/v1/imports/feeds/:id/detect", async (c) => {
       const b = await body(c, ImportFileDetectBody);
       return detectFile(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/detect/report", async (c) => {
+      const b = await body(c, ImportFileDetectBody);
+      return detectReportFile(c.ctx, idParam(c.params.id, "import feed"), b);
     }, { guard: "import.manage" })
     /** The target table: the DDL Create would run, Create, Adopt an existing one, add one nullable column. */
     .get("/v1/imports/feeds/:id/table/ddl", ({ params }) => tableDdl(idParam(params.id, "import feed")), { guard: "import.view" })
