@@ -16,6 +16,7 @@ import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl, misDate } from "./feed-api";
 import { reportCheckText } from "./file-model";
+import { MembersRead } from "./package-fields";
 
 type Props = {
   id: string;
@@ -73,6 +74,10 @@ export function FilePreview({ id, spec, connection, feedId, mapped, blocked: giv
             {formatNumber(p.total)}{p.capped ? "+" : ""} {p.total === 1 ? "row" : "rows"}{p.total > p.rows.length ? `, the first ${formatNumber(p.rows.length)} shown` : ""}.
             {p.hash && <> SHA-256 <span className="font-mono">{p.hash.slice(0, 12)}</span>.</>}
           </p>
+        )}
+        {p?.ready && p.members && p.members.length > 0 && <MembersRead members={p.members} />}
+        {p?.ready && p.members && (p.membersTotal ?? 0) > p.members.length && (
+          <p className="text-caption text-fg-3">The preview reads the first {formatNumber(p.members.length)} of the {formatNumber(p.membersTotal!)} members the pattern picks; a run reads them all.</p>
         )}
         {p?.ready && p.unmapped.map((u) => <Notice key={u.reason} tone="warn">{u.reason}</Notice>)}
         {p?.ready && p.report && p.report.problems.map((x) => <Notice key={x} tone="warn">{x}</Notice>)}

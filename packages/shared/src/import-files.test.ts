@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchDateTerm, billerFileParts, defaultFileHistorySource, locationProblem, nameMatches, resolveLocation, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
+import { batchDateTerm, billerFileParts, defaultFileHistorySource, isZipName, locationProblem, memberPatternProblem, nameMatches, packageFileName, resolveLocation, resolveMember, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
 
 describe("a file feed's location (spec 2026-12-01 §5)", () => {
   it("date tokens take the File date (the date in the file's name, no offset), in any order of yyyy, yy, MM, dd and separators", () => {
@@ -57,5 +57,24 @@ describe("hostile paths and patterns", () => {
     expect(nameMatches("*_0*1.TXT", "H2HBM-031126_0001.txt")).toBe(true);
     expect(nameMatches("a*b*c", "aXbYc")).toBe(true);
     expect(nameMatches("a*b*c", "aXbY")).toBe(false);
+  });
+});
+
+describe("a zip package's members (spec 2026-12-01 §6)", () => {
+  it("a member pattern takes date tokens and *, never a path out of the zip", () => {
+    expect(resolveMember("PT.BANK_BPJSKS_{ddMMyyyy}.RTG", "2026-11-30")).toBe("PT.BANK_BPJSKS_30112026.RTG");
+    for (const p of ["PT.BANK_BPJSKS_{ddMMyyyy}.RTG", "*_ACQ_*.txt", "out/{yyMMdd}*.TXT"]) expect(memberPatternProblem(p), p).toBeNull();
+    for (const p of ["", "../x.txt", "/abs.txt", "a/./b", "a\\b", "x\u0001", "{HH}.txt", "{yyyy", "a*b*c*d*e*f"]) expect(memberPatternProblem(p), p).not.toBeNull();
+    expect(isZipName("PKG.ZIP")).toBe(true);
+    expect(isZipName("PKG.zip.txt")).toBe(false);
+  });
+
+  it("a package's history file name: the zip and its members, cut past 1,000 characters with how many more", () => {
+    expect(packageFileName("PKG.zip", ["A.TXT", "B.TXT"])).toBe("PKG.zip: A.TXT, B.TXT");
+    const many = Array.from({ length: 200 }, (_, i) => `MEMBER_${String(i).padStart(3, "0")}.TXT`);
+    const name = packageFileName("PKG.zip", many);
+    expect(name.length).toBeLessThanOrEqual(1000);
+    expect(name.startsWith("PKG.zip: MEMBER_000.TXT, ")).toBe(true);
+    expect(name).toMatch(/ \(\+\d+ more\)$/);
   });
 });

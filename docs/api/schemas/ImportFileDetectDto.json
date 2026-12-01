@@ -556,6 +556,142 @@
           "additionalProperties": false
         }
       ]
+    },
+    "zip": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "size": {
+                  "type": "integer",
+                  "minimum": -9007199254740991,
+                  "maximum": 9007199254740991
+                },
+                "from": {
+                  "type": "string",
+                  "enum": [
+                    "server",
+                    "kept",
+                    "upload"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "path",
+                "size",
+                "from"
+              ],
+              "additionalProperties": false
+            },
+            "pattern": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "members": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "packed": {
+                    "type": "integer",
+                    "minimum": -9007199254740991,
+                    "maximum": 9007199254740991
+                  },
+                  "modifiedAt": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "encryption": {
+                    "type": "string",
+                    "enum": [
+                      "none",
+                      "zipcrypto",
+                      "aes"
+                    ]
+                  },
+                  "matches": {
+                    "type": "boolean"
+                  },
+                  "problem": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "name",
+                  "size",
+                  "packed",
+                  "modifiedAt",
+                  "encryption",
+                  "matches",
+                  "problem"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "total": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "problem": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "member": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "file",
+            "pattern",
+            "members",
+            "total",
+            "truncated",
+            "problem",
+            "member"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [

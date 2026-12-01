@@ -4,7 +4,9 @@
 // interactive deadline; 60 a minute per user; one log line.
 import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
-import type { ImportFeedSpec, ImportFileConnectionTyped, ImportFileFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
+import type { ImportFilePackage } from "@starterkit/shared/contracts/import-zip";
+import type { ImportFeedSpec, ImportFileConnectionTyped, ImportFileFeedSpec, ImportFileLocation, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
+import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
 import { PREVIEW_COUNT_CAP, PREVIEW_ROWS } from "@starterkit/shared/imports";
 import { ApiError, tooManyAttempts } from "../../kernel/errors";
 import { log } from "../../kernel/log";
@@ -15,23 +17,30 @@ import { contentHash } from "./hash";
 import { compileAll, mapRow } from "./mapping";
 import { validateRow } from "./rules";
 import { readDate } from "./source";
-import { deadline, feedCredential, typedServer } from "./file-connections";
+import { deadline, feedCredential, keptName, sameFile, typedServer } from "./file-connections";
 import { FileServerError, withServer } from "./file-server";
 import { bytesOf, look, lookProblem, readFileRows, remotePath, unreadableMessage } from "./file-source";
 import { keptCopy } from "./files";
+import { readPackage } from "./packages";
+import { withServerZip } from "./package-reads";
+import { fileSource, type ZipSource } from "./zip";
 import { checkOf } from "./report-file";
 import { history } from "./staging/history-table";
 import { staging } from "./staging/pool";
 
 /** The preview's deadline, under the web's 10 s wait. */
 const PREVIEW_SECONDS = 9;
+/** A zip package's preview downloads the date's zip first: under the web's minute for these reads (REPORT_DETECT_DEADLINE_MS). */
+const PACKAGE_PREVIEW_SECONDS = 45;
+/** A package's preview reads its first few members, each up to its first PREVIEW_FILE_BYTES. */
+const PREVIEW_MEMBERS = 5;
 const previews = new RateLimiter("import-preview", 60, 60_000);
 
 /**
  * `queryId`: the card to read; the first one when left out. A file feed reads its date's file instead (`feedId`: a saved
  * feed, its server and its kept copy; `typed`: a new feed's server as typed).
  */
-export async function preview(ctx: Ctx, spec: ImportFeedSpec, date: string, queryId?: string, file: { feedId?: string; typed?: ImportFileConnectionTyped } = {}): Promise<ImportPreviewDto> {
+export async function preview(ctx: Ctx, spec: ImportFeedSpec, date: string, queryId?: string, file: PreviewFrom = {}): Promise<ImportPreviewDto> {
   const wait = await previews.hit(ctx.user.id);
   if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
   if (spec.kind === "file") return previewFile(ctx, spec, date, file);
@@ -84,8 +93,12 @@ const notRead = (note: string): ImportPreviewDto => ({ ready: false, columns: []
  * date's imported version when there is one (no server needed), else the file on its server (no wait for readiness); its
  * rows through the format, the first PREVIEW_ROWS mapped with their problems, the lines the format can't read grouped.
  */
-async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: { feedId?: string; typed?: ImportFileConnectionTyped }): Promise<ImportPreviewDto> {
+/** Where a file preview reads: a saved feed (`saved` = its saved location, so its kept copy is read only for the same file), or a server as typed. */
+type PreviewFrom = { feedId?: string; typed?: ImportFileConnectionTyped; zipPassword?: string; saved?: ImportFileLocation };
+
+async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: PreviewFrom): Promise<ImportPreviewDto> {
   if (!spec.location || !spec.read) throw new ApiError("bad_request", "Set where the file is and how it is read to preview a date.");
+  if (spec.location.package) return previewPackage(ctx, spec, date, o);
   const { location, read } = spec;
   let result = "error";
   try {
@@ -139,4 +152,76 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
   } finally {
     log.info({ userId: ctx.user.id, feedId: o.feedId ?? null, date, result }, "import file preview");
   }
+}
+
+/**
+ * A package feed's date as a run would read it (spec 2026-12-01 §6), nothing written: the zip (a saved feed's kept copy
+ * of the imported version, else the server's, read in a temporary folder), the members its pattern picks, each read on
+ * its own; every row (a member's name in source_member when the feed takes several), the first PREVIEW_ROWS mapped,
+ * what each member gave, and why the date wouldn't load. The password: one typed for this read, else the stored one of
+ * the feed's own server (a server typed with fresh credentials only gets the one typed with it).
+ */
+async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: PreviewFrom): Promise<ImportPreviewDto> {
+  const location = spec.location!, read = spec.read!, pkg = location.package!;
+  let result = "error";
+  const readOf = async (src: ZipSource, name: string, password: string | null) =>
+    readPackage(src, name, pkg, read, date, password, PREVIEW_COUNT_CAP, { preview: { members: PREVIEW_MEMBERS, bytes: PREVIEW_FILE_BYTES } });
+  try {
+    type Got = { p: Awaited<ReturnType<typeof readOf>>; path: string; size: number; hash: string; kept: boolean } | { note: string };
+    let got: Got | null = null;
+    const saved = o.feedId ? await feedCredential(o.feedId) : null;
+    // the kept zip of the date's imported version, when the edited location still names the same file
+    if (o.feedId && !o.typed && sameFile(o.saved, location)) {
+      const h = history();
+      const [v] = await staging().select({ name: h.fileName, hash: h.fileHash, path: h.remotePath }).from(h)
+        .where(and(eq(h.source, spec.historySource), eq(h.fileDate, date), eq(h.status, "IMPORTED"))).limit(1);
+      const name = v ? keptName(spec, v.name, v.path) : null;
+      const local = v && name ? await keptCopy(o.feedId, date, v.hash.trim(), name) : null;
+      if (v && name && local) got = { p: await readOf(fileSource(local), name, o.zipPassword ?? saved?.zipPassword ?? null), path: v.path ?? name, size: Bun.file(local).size, hash: v.hash.trim(), kept: true };
+    }
+    if (!got) {
+      const server = o.typed ? typedServer(o.typed) : saved;
+      if (!server) throw new ApiError("invalid_state", "Save the feed's server first.");
+      const password = o.zipPassword ?? server.zipPassword;
+      got = await deadline(PACKAGE_PREVIEW_SECONDS, (stop) => withServer(server.server, server.secret, async (srv): Promise<Got> => {
+        const l = await look(srv, location, date);
+        const problem = lookProblem(l);
+        if (problem) return { note: problem.message };
+        const f = l.matches[0]!;
+        const path = remotePath(l.folder, f.name);
+        return withServerZip(srv, path, async (src, hash) => ({ p: await readOf(src, f.name, password), path, size: f.size, hash: await hash(), kept: false }));
+      }, stop));
+    }
+    if ("note" in got) { result = "no_file"; return notRead(got.note); }
+    result = got.p.unreadable ? "unreadable" : "ok";
+    return packageDto(spec, pkg, got);
+  } catch (e) {
+    if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }
+    throw e;
+  } finally {
+    log.info({ userId: ctx.user.id, feedId: o.feedId ?? null, date, result }, "import package preview");
+  }
+}
+
+function packageDto(spec: ImportFileFeedSpec, pkg: ImportFilePackage, g: { p: Awaited<ReturnType<typeof readPackage>>; path: string; size: number; hash: string; kept: boolean }): ImportPreviewDto {
+  const tag = pkg.take === "all";
+  // the mapping reads a row as a run does (no source_member: the run writes it beside the mapped columns)
+  const read = g.p.cards.flatMap((c) => c.rows.map((raw) => ({ member: c.name, raw })));
+  const rows = read.map((x) => (tag ? { [SOURCE_MEMBER]: x.member, ...x.raw } : x.raw));
+  const compiled = spec.mapping?.length ? compileAll(spec.mapping) : null;
+  if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
+  const mapped: ImportPreviewDto["mapped"] = [];
+  if (compiled) {
+    for (const { member, raw } of read.slice(0, PREVIEW_ROWS)) {
+      const m = mapRow(raw, null, compiled);
+      mapped.push("values" in m
+        ? { values: tag ? { ...m.values, [SOURCE_MEMBER]: member } : m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] }
+        : { values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });
+    }
+  }
+  return {
+    ready: true, columns: tag ? [SOURCE_MEMBER, ...spec.read!.columns] : spec.read!.columns, rows: rows.slice(0, PREVIEW_ROWS), total: rows.length, capped: g.p.capped,
+    hash: g.hash, mapped, unmapped: g.p.unreadable ? [{ reason: g.p.unreadable, rows: g.p.bad }] : [],
+    file: { path: g.path, size: g.size, kept: g.kept }, note: null, report: null, members: g.p.members, membersTotal: g.p.members.length + g.p.more,
+  };
 }

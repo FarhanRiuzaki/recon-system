@@ -5,9 +5,12 @@
 // password or key is sent) until someone confirms the new one. A test or a detect lists or reads the folder of the feed's
 // location for a date; 20 a minute per user each, one log line without the user, password or key.
 import { and, eq, inArray, sql } from "drizzle-orm";
+import path from "node:path";
 import type {
-  ImportFileConnectionBody, ImportFileConnectionDto, ImportFileConnectionTyped, ImportFileDetectBody, ImportFileDetectDto, ImportFileFeedSpec, ImportFileTestBody, ImportFileTestDto,
+  ImportFileConnectionBody, ImportFileConnectionDto, ImportFileConnectionTyped, ImportFileDetectBody, ImportFileDetectDto, ImportFileFeedSpec, ImportFileLocation, ImportFileMembersBody, ImportFileTestBody,
+  ImportFileTestDto,
 } from "@starterkit/shared/contracts/imports";
+import type { ImportFilePackage, ImportZipDto } from "@starterkit/shared/contracts/import-zip";
 import { FILE_ENGINE_LABEL } from "@starterkit/shared/import-files";
 import type { ImportReportDetectDto } from "@starterkit/shared/contracts/import-report";
 import { REPORT_SAMPLE_BYTES, REPORT_UPLOAD_TAIL } from "@starterkit/shared/import-report";
@@ -22,6 +25,9 @@ import { FileServerError, type ServerOptions, type ServerSecret, ServerStop, wit
 import { listing, look, lookProblem, remotePath } from "./file-source";
 import { importConnections, importFeeds } from "./schema";
 import { keptCopy } from "./files";
+import { pickMembers, zipDto, zipLimits } from "./packages";
+import { memberSample, memberToRead, withServerZip, zipBadRequest } from "./package-reads";
+import { fileSource, readZipDirectory, type ZipSource } from "./zip";
 import { detectBounded } from "./report-detect-run";
 import { guessEncoding, sampleOfBytes } from "./report-file";
 import { yesterday } from "./staging/history";
@@ -51,11 +57,19 @@ export const detects = new RateLimiter("import-file-detect", 20, 60_000);
 /** A detect reads the file's first lines: at most this many bytes, cut at DETECT_LINES lines (as sampleOfFile). */
 const DETECT_BYTES = 4 * 1024 * 1024, DETECT_LINES = 2000;
 
+/** What the encrypted secret holds: the server's (a password, or a key and its passphrase) and a package's zip password. */
+type Stored = ServerSecret & { zipPassword?: string };
+const storedOf = (r: Row): Stored => JSON.parse(decryptSecret(r.secretEnc)) as Stored;
+/** The server's part of the secret only: the zip password never goes to a server. */
+const serverSecret = (s: Stored): ServerSecret => {
+  const { zipPassword: _, ...rest } = s;
+  return rest;
+};
+
 const dto = (r: Row): ImportFileConnectionDto => {
   const o = r.options as FileOptions;
-  return { id: r.id, feedId: r.feedId!, ...o, hostKey: o.hostKey ?? null, updatedAt: r.updatedAt.toISOString() };
+  return { id: r.id, feedId: r.feedId!, ...o, hostKey: o.hostKey ?? null, zipPassword: !!storedOf(r).zipPassword, updatedAt: r.updatedAt.toISOString() };
 };
-const secretOf = (r: Row): ServerSecret => JSON.parse(decryptSecret(r.secretEnc)) as ServerSecret;
 
 async function rowOf(feedId: string, on: Tx = db): Promise<Row | null> {
   const [r] = await on.select().from(importConnections).where(and(eq(importConnections.scope, "feed"), eq(importConnections.feedId, feedId)));
@@ -87,12 +101,16 @@ export async function feedsWithConnection(on: Tx = db, ids?: readonly string[]):
   return new Set(rows.map((r) => r.feedId!));
 }
 
-/** The saved server and its secret, for a run or a preview; null when none is saved. */
-export async function feedCredential(feedId: string, on: Tx = db): Promise<{ options: FileOptions; server: ServerOptions; secret: ServerSecret } | null> {
+/**
+ * The saved server and its secret, for a run or a preview, and the zip password stored with them (a package's, spec
+ * 2026-12-01 §6: used only on files from this feed's own server); null when none is saved.
+ */
+export async function feedCredential(feedId: string, on: Tx = db): Promise<{ options: FileOptions; server: ServerOptions; secret: ServerSecret; zipPassword: string | null } | null> {
   const r = await rowOf(feedId, on);
   if (!r) return null;
   const options = r.options as FileOptions;
-  return { options, server: serverOf(options), secret: secretOf(r) };
+  const stored = storedOf(r);
+  return { options, server: serverOf(options), secret: serverSecret(stored), zipPassword: stored.zipPassword ?? null };
 }
 
 /** The secret a typed connection carries for its sign-in, or null when it carries none. */
@@ -124,7 +142,8 @@ export async function saveFeedConnection(ctx: Ctx, feedId: string, b: ImportFile
     const [cur] = await tx.select().from(importConnections).where(and(eq(importConnections.scope, "feed"), eq(importConnections.feedId, feedId))).for("update");
     const next = optionsOf(b);
     const typed = typedSecret(b);
-    const stored = cur ? secretOf(cur) : null;
+    const all = cur ? storedOf(cur) : null;
+    const stored = all ? serverSecret(all) : null;
     if (!typed && !(stored && fits(stored, b.auth))) {
       throw new ApiError("bad_request", b.auth === "password" ? "Enter the password: the server has none saved for this feed." : "Paste the private key: the server has none saved for this feed.");
     }
@@ -132,8 +151,14 @@ export async function saveFeedConnection(ctx: Ctx, feedId: string, b: ImportFile
     // the stored secret stays only with the server and user it was saved for
     if (!typed && before && !sameServer(before, next)) throw typeAgain(b.auth);
     const changed = OPTION_KEYS.filter((k) => !before || before[k] !== next[k]);
-    if (cur && !changed.length && !typed) return dto(cur);
-    const secretEnc = typed ? encryptSecret(JSON.stringify(typed)) : cur!.secretEnc;
+    // the zip password: typed = replaced, null = removed, left out = kept, but only while the server and user stay (it
+    // is reused only for this feed's files from the server it was saved with)
+    const keptZip = all?.zipPassword && b.zipPassword === undefined && before && sameServer(before, next) ? all.zipPassword : undefined;
+    const zip = b.zipPassword === undefined ? keptZip : b.zipPassword ?? undefined;
+    const zipChanged = (zip ?? null) !== (all?.zipPassword ?? null);
+    if (cur && !changed.length && !typed && !zipChanged) return dto(cur);
+    const server = typed ?? stored!;
+    const secretEnc = typed || zipChanged ? encryptSecret(JSON.stringify({ ...server, ...(zip ? { zipPassword: zip } : {}) })) : cur!.secretEnc;
     let row: Row;
     if (cur) {
       [row] = await tx.update(importConnections).set({ engine: next.engine, options: next, secretEnc, updatedAt: sql`now()`, updatedBy: ctx.user.id })
@@ -144,36 +169,43 @@ export async function saveFeedConnection(ctx: Ctx, feedId: string, b: ImportFile
     const pick = (o: FileOptions | null) => (o ? Object.fromEntries(changed.map((k) => [k, o[k]])) : null);
     await recordActivity(tx, ctx, {
       action: "import.file_connection_save", target: { type: "import_feed", id: feedId, label: feed.name },
-      before: pick(before), after: { ...pick(next), ...(typed?.password ? { password: true } : {}), ...(typed?.privateKey ? { privateKey: true } : {}) },
+      before: pick(before), after: { ...pick(next), ...(typed?.password ? { password: true } : {}), ...(typed?.privateKey ? { privateKey: true } : {}), ...(zipChanged ? { zipPassword: !!zip } : {}) },
     });
     return dto(row);
   });
 }
 
 /** The server a test or a detect goes to: the typed one (its secret, else the feed's stored one), or the feed's saved one. */
-async function targetOf(feedId: string | null, typed: ImportFileConnectionTyped | undefined): Promise<{ options: FileOptions; secret: ServerSecret; expected: string | null }> {
+/**
+ * `zipPassword`: the one typed with the server, else the stored one, but only for the stored server and user (a server
+ * typed with fresh credentials never gets the stored zip password: it can't be tried on someone else's zip).
+ */
+export async function targetOf(feedId: string | null, typed: ImportFileConnectionTyped | undefined): Promise<{ options: FileOptions; secret: ServerSecret; expected: string | null; zipPassword: string | null }> {
   const saved = feedId ? await feedCredential(feedId) : null;
   if (typed) {
     const fresh = typedSecret(typed);
     if (fresh) {
       // credentials typed now: the key is the one typed (confirmed on screen), else any key, shown so it can be confirmed
-      return { options: optionsOf(typed), secret: fresh, expected: typed.engine === "sftp" ? (typed.hostKey ?? null) : null };
+      return { options: optionsOf(typed), secret: fresh, expected: typed.engine === "sftp" ? (typed.hostKey ?? null) : null, zipPassword: typed.zipPassword ?? null };
     }
     if (!saved || !fits(saved.secret, typed.auth)) throw new ApiError("bad_request", typed.auth === "password" ? "Enter the password to test the server." : "Paste the private key to test the server.");
     if (!sameServer(saved.options, optionsOf(typed))) throw typeAgain(typed.auth);
     // the stored secret: only to the server whose key was pinned with it (no key can turn the check off)
-    return { options: optionsOf(typed), secret: saved.secret, expected: typed.engine === "sftp" ? saved.options.hostKey : null };
+    return { options: optionsOf(typed), secret: saved.secret, expected: typed.engine === "sftp" ? saved.options.hostKey : null, zipPassword: typed.zipPassword ?? saved.zipPassword };
   }
   if (!saved) throw new ApiError("invalid_state", "Save the feed's server first.");
-  return { options: saved.options, secret: saved.secret, expected: saved.options.hostKey };
+  return { options: saved.options, secret: saved.secret, expected: saved.options.hostKey, zipPassword: saved.zipPassword };
 }
 
 /** A server as typed with its secret (a new feed's preview); 400 without the secret. */
-export function typedServer(t: ImportFileConnectionTyped): { server: ServerOptions; secret: ServerSecret } {
+export function typedServer(t: ImportFileConnectionTyped): { server: ServerOptions; secret: ServerSecret; zipPassword: string | null } {
   const secret = typedSecret(t);
   if (!secret) throw new ApiError("bad_request", t.auth === "password" ? "Enter the server's password." : "Paste the server's private key.");
-  return { server: serverOf(optionsOf(t)), secret };
+  return { server: serverOf(optionsOf(t)), secret, zipPassword: t.zipPassword ?? null };
 }
+
+/** `serverOf` for the other files of the module (a package's cache key names the server and user). */
+export const serverOptionsOf = (o: FileOptions, hostKey: string | null = o.hostKey): ServerOptions => serverOf(o, hostKey);
 
 /**
  * `run` within `seconds`, else a timeout: when it gives up, the work's connections are closed and no retry starts (its
@@ -243,22 +275,36 @@ export async function detectFile(ctx: Ctx, feedId: string | null, b: ImportFileD
   if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
   if (feedId) await fileFeed(db, feedId);
   const t = await targetOf(feedId, b.connection);
+  const pkg = b.location.package;
+  const password = b.zipPassword ?? t.zipPassword;
   let result = "error";
   try {
-    const got = await deadline(TEST_SECONDS, (stop) => withServer(serverOf(t.options, t.expected), t.secret, async (srv) => {
+    // a package's kept zip (a saved feed's imported date, the same file): no server, no download
+    const kept = pkg && feedId && !b.connection ? await keptOf(await fileFeed(db, feedId), b.date, b.location) : null;
+    const got = kept ? await (async () => {
+      const z = await sampleMember(fileSource(kept.local), { name: path.posix.basename(kept.path), path: kept.path, size: Bun.file(kept.local).size, from: "kept" }, pkg!, b.date, b.member, password, DETECT_BYTES);
+      return { path: kept.path, name: z.zip.member!, size: z.size, head: { bytes: z.head, complete: z.complete }, zip: z.zip };
+    })() : await deadline(pkg ? REPORT_READ_SECONDS : TEST_SECONDS, (stop) => withServer(serverOf(t.options, t.expected), t.secret, async (srv) => {
       const l = await look(srv, b.location, b.date);
       const problem = lookProblem(l);
       if (problem) return { problem: problem.message };
       const f = l.matches[0]!;
       const path = remotePath(l.folder, f.name);
+      if (pkg) {
+        // a package: the date's zip downloaded (the longer deadline of these reads), the member asked for (else the first the pattern picks) read as the file
+        return withServerZip(srv, path, async (src) => {
+          const z = await sampleMember(src, { name: f.name, path, size: f.size, from: "server" }, pkg, b.date, b.member, password, DETECT_BYTES);
+          return { path, name: z.zip.member!, size: z.size, head: { bytes: z.head, complete: z.complete }, zip: z.zip };
+        });
+      }
       const head = await srv.head(path, DETECT_BYTES);
-      return { path, name: f.name, size: f.size, head };
+      return { path, name: f.name, size: f.size, head, zip: null };
     }, stop));
     if ("problem" in got) { result = "no_file"; throw new ApiError("bad_request", got.problem); }
     result = "ok";
     const sample = firstLines(got.head.bytes, DETECT_LINES);
     const found = detect({ head: sample, tail: null, size: got.head.complete && sample.length === got.head.bytes.length ? sample.length : Math.max(got.size, sample.length + 1), name: got.name });
-    return { file: { path: got.path, size: got.size }, detect: found };
+    return { file: { path: got.path, size: got.size }, detect: found, zip: got.zip };
   } catch (e) {
     if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }
     throw e;
@@ -279,8 +325,16 @@ export async function detectReportFile(ctx: Ctx, feedId: string | null, b: Impor
   const feed = feedId ? await fileFeed(db, feedId) : null;
   let result = "error";
   let engine: string | null = null;
+  const pkg = b.location.package;
   try {
-    const kept = feed && !b.connection ? await keptOf(feed, b.date) : null;
+    const kept = feed && !b.connection ? await keptOf(feed, b.date, b.location) : null;
+    if (kept && pkg) {
+      // a package's kept zip: its member read from it (the feed's stored zip password, or one typed for this read)
+      const password = b.zipPassword ?? (await feedCredential(feed!.id))?.zipPassword ?? null;
+      const z = await sampleMember(fileSource(kept.local), { name: path.posix.basename(kept.path), path: kept.path, size: Bun.file(kept.local).size, from: "kept" }, pkg, b.date, b.member, password, REPORT_SAMPLE_BYTES);
+      result = "ok";
+      return withMemberNote(await reportDetectDto({ name: z.zip.member!, size: z.size, path: kept.path, from: "kept" }, z.head, null, z.complete), z);
+    }
     if (kept) {
       const f = Bun.file(kept.local);
       const size = f.size;
@@ -292,17 +346,25 @@ export async function detectReportFile(ctx: Ctx, feedId: string | null, b: Impor
     }
     const t = await targetOf(feedId, b.connection);
     engine = t.options.engine;
+    const password = b.zipPassword ?? t.zipPassword;
     const got = await deadline(REPORT_READ_SECONDS, (stop) => withServer(serverOf(t.options, t.expected), t.secret, async (srv) => {
       const l = await look(srv, b.location, b.date);
       const problem = lookProblem(l);
       if (problem) return { problem: problem.message };
       const f = l.matches[0]!;
       const path = remotePath(l.folder, f.name);
-      return { path, name: f.name, size: f.size, head: await srv.head(path, REPORT_SAMPLE_BYTES) };
+      if (pkg) {
+        return withServerZip(srv, path, async (src) => {
+          const z = await sampleMember(src, { name: f.name, path, size: f.size, from: "server" }, pkg, b.date, b.member, password, REPORT_SAMPLE_BYTES);
+          return { path, name: z.zip.member!, size: z.size, head: { bytes: z.head, complete: z.complete }, tail: null, zip: z.zip };
+        });
+      }
+      return { path, name: f.name, size: f.size, head: await srv.head(path, REPORT_SAMPLE_BYTES), tail: null, zip: null };
     }, stop));
     if ("problem" in got) { result = "no_file"; throw new ApiError("bad_request", got.problem); }
     result = "ok";
-    return await reportDetectDto({ name: got.name, size: got.size, path: got.path, from: "server" }, got.head.bytes, null, got.head.complete);
+    const dto = await reportDetectDto({ name: got.name, size: got.size, path: got.path, from: "server" }, got.head.bytes, got.tail, got.head.complete);
+    return got.zip ? withMemberNote(dto, { complete: got.head.complete, zip: got.zip }) : { ...dto, zip: null };
   } catch (e) {
     if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }
     throw e;
@@ -311,15 +373,28 @@ export async function detectReportFile(ctx: Ctx, feedId: string | null, b: Impor
   }
 }
 
-/** A feed's kept copy of the date's imported version (its local file, name and server path), or null (none, purged, or staging unreachable). */
-async function keptOf(feed: typeof importFeeds.$inferSelect, date: string): Promise<{ local: string; name: string; path: string } | null> {
+/**
+ * Whether an edited location names the file a saved one does (its path, and whether it is a zip): only then is the saved
+ * feed's kept copy that file. A zip's member pattern, take and password don't change the zip's bytes.
+ */
+export const sameFile = (saved: Pick<ImportFileLocation, "path" | "package"> | undefined, edited: Pick<ImportFileLocation, "path" | "package">): boolean =>
+  !!saved && saved.path.trim() === edited.path.trim() && !!saved.package === !!edited.package;
+
+/**
+ * A feed's kept copy of the date's imported version (its local file, name and server path), or null (none, purged,
+ * staging unreachable, or the location as edited names another file than the saved one: the server is read then).
+ */
+async function keptOf(feed: typeof importFeeds.$inferSelect, date: string, location: Pick<ImportFileLocation, "path" | "package">): Promise<{ local: string; name: string; path: string } | null> {
   const spec = feed.spec as ImportFileFeedSpec;
+  if (!sameFile(spec.location, location)) return null;
   try {
     const h = history();
     const [v] = await staging().select({ name: h.fileName, hash: h.fileHash, path: h.remotePath }).from(h)
       .where(and(eq(h.source, spec.historySource), eq(h.fileDate, date), eq(h.status, "IMPORTED"))).limit(1);
-    const local = v ? await keptCopy(feed.id, date, v.hash.trim(), v.name) : null;
-    return v && local ? { local, name: v.name, path: v.path ?? v.name } : null;
+    // a package's version names its zip and members ("PKG.zip: A.TXT"): its kept file is the zip, named by its server path
+    const name = v ? keptName(spec, v.name, v.path) : null;
+    const local = v && name ? await keptCopy(feed.id, date, v.hash.trim(), name) : null;
+    return v && local ? { local, name: name!, path: v.path ?? v.name } : null;
   } catch {
     return null;
   }
@@ -331,4 +406,78 @@ export async function reportDetectDto(file: ImportReportDetectDto["file"], head:
   const sample = await sampleOfBytes(head, tail, complete, encoding);
   const p = await detectBounded(sample, encoding);
   return { file, sample: { lines: sample.lines, tailFrom: sample.tailFrom, tailLine: sample.tailLine, complete: sample.complete }, format: p.format, kinds: p.kinds, context: p.context, notes: p.notes };
+}
+
+/** The name a version's kept file has: a plain file's own, a package's zip (the last part of its server path). */
+export const keptName = (spec: ImportFileFeedSpec, fileName: string, remote: string | null): string | null =>
+  (spec.location?.package ? (remote ? path.posix.basename(remote) : null) : fileName);
+
+/**
+ * A package's member read as a detect sample: the zip's directory, the members the pattern picks for `date`, the member
+ * asked for (else the first picked), the whole member up to `headMax` bytes, else its first `headMax` only; a zip or
+ * member that can't be read is a 400.
+ */
+export async function sampleMember(src: ZipSource, file: ImportZipDto["file"], pkg: Pick<ImportFilePackage, "member" | "take">, date: string, wanted: string | undefined, password: string | null, headMax: number) {
+  try {
+    const members = await readZipDirectory(src, zipLimits());
+    const pick = pickMembers(members, pkg, date, file.name);
+    const m = memberToRead(members, pick.picked, wanted);
+    const s = await memberSample(src, m, password, headMax);
+    return { ...s, size: m.size, zip: zipDto(file, members, pick, m.name) };
+  } catch (e) {
+    return zipBadRequest(e);
+  }
+}
+
+/**
+ * POST /v1/imports/file-members and /v1/imports/feeds/:id/members (spec 2026-12-01 §6): a package's zip of the date (a
+ * saved feed's kept copy when its date is imported, else the server's) and its members, which the pattern picks, why the
+ * feed couldn't read them as set. The central directory only: no member is read, no password is needed. 400 without a
+ * package, without the file, or for a zip that can't be read.
+ */
+export async function listMembers(ctx: Ctx, feedId: string | null, b: ImportFileMembersBody): Promise<ImportZipDto> {
+  const wait = await detects.hit(ctx.user.id);
+  if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
+  const feed = feedId ? await fileFeed(db, feedId) : null;
+  const pkg = b.location.package;
+  if (!pkg) throw new ApiError("bad_request", "Say the file is a zip, and which members the feed reads, to list its members.");
+  let result = "error";
+  try {
+    const kept = feed && !b.connection ? await keptOf(feed, b.date, b.location) : null;
+    const list = async (src: ZipSource, file: ImportZipDto["file"]) => {
+      try {
+        const members = await readZipDirectory(src, zipLimits());
+        return zipDto(file, members, pickMembers(members, pkg, b.date, file.name));
+      } catch (e) {
+        return zipBadRequest(e);
+      }
+    };
+    if (kept) {
+      result = "ok";
+      return await list(fileSource(kept.local), { name: path.posix.basename(kept.path), path: kept.path, size: Bun.file(kept.local).size, from: "kept" });
+    }
+    const t = await targetOf(feedId, b.connection);
+    const got = await deadline(REPORT_READ_SECONDS, (stop) => withServer(serverOf(t.options, t.expected), t.secret, async (srv) => {
+      const l = await look(srv, b.location, b.date);
+      const problem = lookProblem(l);
+      if (problem) return { problem: problem.message };
+      const f = l.matches[0]!;
+      const p = remotePath(l.folder, f.name);
+      return { zip: await withServerZip(srv, p, (src) => list(src, { name: f.name, path: p, size: f.size, from: "server" })) };
+    }, stop));
+    if ("problem" in got) { result = "no_file"; throw new ApiError("bad_request", got.problem); }
+    result = "ok";
+    return got.zip;
+  } catch (e) {
+    if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }
+    throw e;
+  } finally {
+    log.info({ userId: ctx.user.id, feedId, date: b.date, result }, "import zip members");
+  }
+}
+
+/** A report detect of a member read only in part says so: its end (a file-level total line) isn't in the sample. */
+export function withMemberNote(dto: ImportReportDetectDto, z: { complete: boolean; zip: ImportZipDto }): ImportReportDetectDto {
+  const notes = z.complete ? dto.notes : [...dto.notes, `The member is over ${REPORT_SAMPLE_BYTES / 1024 / 1024} MB: the sample is its first ${REPORT_SAMPLE_BYTES / 1024 / 1024} MB, so a total line at its end isn't in it. Check the totals on a dry run.`];
+  return { ...dto, notes, zip: z.zip };
 }

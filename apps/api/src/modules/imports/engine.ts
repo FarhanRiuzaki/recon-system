@@ -11,7 +11,8 @@
 import { and, eq, inArray, sql, TransactionRollbackError } from "drizzle-orm";
 import type { ImportReportTotalsResult } from "@starterkit/shared/contracts/import-report";
 import type { ImportCodeRules, ImportDbFeedSpec, ImportFeedSpec, ImportFileFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
-import { FILE_ENGINE_LABEL } from "@starterkit/shared/import-files";
+import type { ImportZipReadMemberDto } from "@starterkit/shared/contracts/import-zip";
+import { FILE_ENGINE_LABEL, packageFileName, SOURCE_MEMBER, ZIP_MEMBERS_KEPT } from "@starterkit/shared/import-files";
 import { CONNECTION_FAILED, FILE_CHANGED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, MONITOR_DAYS, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
@@ -26,6 +27,8 @@ import { FileServerError, isServerTarget, SERVER_UNREACHABLE, ServerStop, withSe
 import { type Look, look, lookProblem, readFileRows, remotePath, unreadableMessage } from "./file-source";
 import { download, fileMaxBytes, fileMaxRows, type Kept, tooLargeMessage, tooManyRowsMessage } from "./files";
 import { reportProblemMessage } from "./report-file";
+import { keepPackage, PackageBusyError, readPackage } from "./packages";
+import { fileSource } from "./zip";
 import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
 import { codesInTwoCards, jakartaAt, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
@@ -38,7 +41,7 @@ import {
 import { datePairsOf, existingKeys, hasRows, imageOf, insertRows, keyOf, type Revision, revise } from "./staging/load";
 import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
 import { history } from "./staging/history-table";
-import { revisionsReady, tableExists, writerLock, writeStamp } from "./staging/table";
+import { membersReady, revisionsReady, tableExists, writerLock, writeStamp } from "./staging/table";
 import { type CardRead, readDate } from "./source";
 
 export type Outcome = "SUCCESS" | "DRY_RUN" | "SKIPPED" | "NOT_READY" | "FAILED";
@@ -56,6 +59,14 @@ class NotWritten extends Error {
 /** Why a revision can't run on a table made before revisions (no deleted_at). */
 export const PREPARE_FIRST = "The table isn't prepared for revisions: a date read again marks the rows the source no longer has as deleted, "
   + "and the table has no deleted_at column for it yet. Prepare it under Table and mapping (Prepare for revisions), then run the date again.";
+/**
+ * Columns written with a row but left out of a revision's compare: a row otherwise the same keeps its old source_member
+ * (a member renamed, or the first revision after Prepare for zip members, doesn't mark every row updated).
+ */
+const QUIET = [SOURCE_MEMBER];
+/** Why a feed taking every matching member of a zip can't load into a table without source_member (spec 2026-12-01 §6). */
+export const PREPARE_MEMBERS_FIRST = "The table isn't prepared for zip members: the feed reads several members into it, and each row says which member it came from "
+  + `in ${SOURCE_MEMBER}, a column the table doesn't have yet. Prepare it under Table and mapping (Prepare for zip members), then run the date again.`;
 
 /** Connector failures that mean the source couldn't be reached (Monitoring: Connection failing), not a bad query. */
 const UNREACHABLE = new Set(["timeout", "login", "access", "tls", "host", "database"]);
@@ -86,12 +97,14 @@ function messageOf(e: unknown): string {
 
 type CheckCounts = { rows?: number; inserted?: number; updated?: number; deleted?: number; unchanged?: number };
 async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "not_ready" | "imported" | "skipped" | "failed" | "dry_run",
-  more: CheckCounts & { historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null; totals?: ImportReportTotalsResult | null; reportDate?: string | null } = {}): Promise<void> {
+  more: CheckCounts & { historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null; totals?: ImportReportTotalsResult | null; reportDate?: string | null; members?: ImportZipReadMemberDto[] | null } = {}): Promise<void> {
   await on.insert(importChecks).values({
     id: Bun.randomUUIDv7(), feedId: feed.id, runId: o.runId ?? null, fileDate: date, trigger: o.trigger, result,
     rows: more.rows ?? null, inserted: more.inserted ?? null, updated: more.updated ?? null, deleted: more.deleted ?? null, unchanged: more.unchanged ?? null,
     historyId: more.historyId ?? null, message: more.message ?? null, userId: o.userId ?? null,
     fileName: more.file?.name ?? null, fileSize: more.file?.size ?? null, fileHash: more.file?.hash ?? null, totals: more.totals ?? null, reportDate: more.reportDate ?? null,
+    // a package's members, the first ZIP_MEMBERS_KEPT and how many in all
+    members: more.members ? { list: more.members.slice(0, ZIP_MEMBERS_KEPT), total: more.members.length } : null,
   });
 }
 
@@ -121,6 +134,10 @@ type Got = {
   totals?: ImportReportTotalsResult | null;
   /** A report's own date (its header's), information only. */
   reportDate?: string | null;
+  /** A package's members read (spec 2026-12-01 §6), each on its card; null for a plain file. */
+  members?: ImportZipReadMemberDto[] | null;
+  /** A package's rows say their member (source_member): `required` when the feed takes every matching member. */
+  memberColumn?: "required" | "optional" | null;
 };
 
 /** A run's first look at a file feed's date (the second, readySeconds later, tells a file still being written). */
@@ -191,7 +208,7 @@ async function readFileDate(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dat
     await check(on, feed, date, o, "failed", { message: "Save the feed's server first (Connection)." });
     return "FAILED";
   }
-  type Fetched = { problem: { kind: "missing" | "several" | "changing" | "too_large"; message: string } } | { kept: Kept; name: string; path: string; size: number; mtime: Date | null };
+  type Fetched = { problem: { kind: "missing" | "several" | "changing" | "too_large"; message: string } } | { kept: Kept; name: string; path: string; size: number; mtime: Date | null; reused?: boolean };
   let got: Fetched;
   try {
     got = await withServer(cred.server, cred.secret, async (srv): Promise<Fetched> => {
@@ -207,16 +224,21 @@ async function readFileDate(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dat
         const now = await srv.stat(path);
         if (now.size !== f.size) return { problem: { kind: "changing", message: `${f.name} is still being written: its size changed from ${f.size} to ${now.size} bytes between two looks. The next run takes it.` } };
       }
-      const kept = await download(srv, path, f.name, feed.id, date, !!o.dryRun);
+      // a zip package (spec 2026-12-01 §6): one download per date shared with the other feeds naming the same zip
+      const kept: Kept & { reused?: boolean } = location.package
+        ? await keepPackage(srv, cred.server, { path, name: f.name, size: f.size, mtime: f.modifiedAt }, feed.id, date, !!o.dryRun, o.stop)
+        : await download(srv, path, f.name, feed.id, date, !!o.dryRun);
       if (kept.size !== f.size) {
         await kept.drop();
         return { problem: { kind: "changing", message: `${f.name} changed while it was downloaded (${f.size} bytes listed, ${kept.size} read). The next run takes it.` } };
       }
-      return { kept, name: f.name, path, size: f.size, mtime: f.modifiedAt };
+      return { kept, name: f.name, path, size: f.size, mtime: f.modifiedAt, reused: kept.reused };
     }, o.stop);
   } catch (e) {
     const where = `The ${FILE_ENGINE_LABEL[cred.server.engine]} server (${cred.server.host})`;
-    const message = !(e instanceof FileServerError) ? messageOf(e)
+    // another feed's run downloading the same zip past the wait: this run's failure, not the server's (no Connection failing)
+    const message = e instanceof PackageBusyError ? e.message
+      : !(e instanceof FileServerError) ? messageOf(e)
       : e.kind === "too_large" ? tooLargeMessage(null)
       : e.kind === "stopped" ? `${STOPPED} The date is taken again by the next run.`
       : SERVER_UNREACHABLE.has(e.kind) ? `${CONNECTION_FAILED} ${where}: ${e.message}` : `${where}: ${e.message}`;
@@ -230,6 +252,19 @@ async function readFileDate(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dat
     return notReady ? "NOT_READY" : "FAILED";
   }
   const kept = got.kept;
+  if (location.package) {
+    // each member read on its own, checked against its own totals; any one failing fails the date (nothing loaded)
+    const pkg = location.package;
+    const p = await readPackage(fileSource(kept.local), got.name, pkg, read, date, cred.zipPassword, fileMaxRows());
+    log.info({ ...tag, members: p.members.length, rows: p.cards.reduce((n, c) => n + c.rows.length, 0), shared: !!got.reused, failed: !!p.unreadable }, "import package read");
+    return {
+      key: batchKeyOf(null, date), fileName: packageFileName(got.name, p.names.length ? p.names : [pkg.member]), fileSize: kept.size, hash: kept.hash,
+      total: p.cards.reduce((n, c) => n + c.rows.length, 0) + p.bad, cards: p.cards, mappingOf: () => spec.mapping ?? [], codeRules: null,
+      remote: { path: got.path, size: got.size, mtime: got.mtime, downloadedAt: new Date() },
+      file: { name: got.name, size: kept.size, hash: kept.hash }, unreadable: p.unreadable, done: kept.drop,
+      totals: p.totals, reportDate: p.reportDate, members: p.members, memberColumn: pkg.take === "all" ? "required" : "optional",
+    };
+  }
   // streamed from the kept file (both readers read a line at a time); a report is checked against its own totals and
   // its format (spec 2026-12-01 §7.3, §8) here, before anything is claimed or loaded
   // at most IMPORT_FILE_MAX_ROWS rows are held (a report still checks every line); past it the date fails, nothing loaded
@@ -251,13 +286,14 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
   const { hash, total, file } = got;
   const totals = got.totals ?? null;
   const reportDate = got.reportDate ?? null;
+  const members = got.members ?? null;
   const st = stagingForJobs();
   // staging still refusing this host after the pool's retries: a failed check saying so (Monitoring: Connection
   // failing); nothing was written, the refused statement never reached the server
   const refused = async (e: unknown): Promise<Outcome> => {
     if (!isHbaRefusal(e)) throw e;
     log.warn({ ...tag, kind: "access" }, "import staging refused");
-    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, message: messageOf(e) });
+    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, members, message: messageOf(e) });
     return "FAILED";
   };
   let d: Awaited<ReturnType<typeof decide>>;
@@ -270,17 +306,17 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
   // before it queued (a dry run releases nothing, and a FAILED batch with this content would stop it here)
   if (o.force && (d.action === SKIP_IMPORTED || d.action === SKIP_FAILED)) d = { ...d, action: REVISION, historyId: null };
   if (d.action === IN_PROGRESS) {
-    await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, historyId: d.historyId, message: "Another run is loading this date." });
+    await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, historyId: d.historyId, message: "Another run is loading this date." });
     return "SKIPPED";
   }
   if (d.action === SKIP_IMPORTED) {
     // a file downloaded again with the same bytes: its version remembers the server's size and time now (import-biller's update_remote)
     if (got.remote && !o.dryRun && d.historyId) await updateRemote(st, d.historyId, got.remote).catch(() => {});
-    await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, historyId: d.historyId, message: file ? "The same file is already imported." : "The same content is already imported." });
+    await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, historyId: d.historyId, message: file ? "The same file is already imported." : "The same content is already imported." });
     return "SKIPPED";
   }
   if (d.action === SKIP_FAILED) {
-    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, historyId: d.historyId, message: file ? "The same file already failed: fix the cause, then retry the date." : "The same content already failed: fix the cause, then retry the date." });
+    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, members, historyId: d.historyId, message: file ? "The same file already failed: fix the cause, then retry the date." : "The same content already failed: fix the cause, then retry the date." });
     return "FAILED";
   }
   let historyId: string | null = null;
@@ -292,7 +328,7 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
       return refused(e);
     }
     if (!historyId) {
-      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, message: "Another run claimed this date just now." });
+      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, message: "Another run claimed this date just now." });
       return "SKIPPED";
     }
   }
@@ -306,7 +342,7 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
     const counts = await load(on, st, spec, got, date, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
     const r = counts.revision;
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
-      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file, totals, reportDate,
+      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file, totals, reportDate, members,
       ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged } : counts.restored ? { updated: counts.restored } : {}),
       message: loadedText(counts, d.rerunIds.length > 0),
     });
@@ -317,14 +353,14 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
     if (e instanceof NotWritten) {
       if (historyId) await closeClaim(st, historyId, e.message).catch(() => {}); // else reclaimed as stale after 60 minutes
       const r = e.counts?.revision;
-      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
+      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
       log.info({ ...tag, kind: e.kind }, "import date not written");
       return "SKIPPED";
     }
     const message = messageOf(e);
     if (!(e instanceof ImportFailure)) log.error({ ...tag, historyId, err: { name: (e as Error).name } }, "import date failed");
     if (historyId) await markFailed(st, historyId, message).catch(() => {}); // else reclaimed as stale after 60 minutes
-    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, historyId, message });
+    await check(on, feed, date, o, "failed", { rows: total, file, totals, reportDate, members, historyId, message });
     return "FAILED";
   }
 }
@@ -345,12 +381,13 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
   const several = cards.length > 1;
   // a code two cards both read would load its rows twice: refused before anything is written
   const column = got.codeRules?.column ?? "TLBTCD";
-  const twice = several ? codesInTwoCards(cards, column) : [];
+  // a file feed's cards are a package's members, each read as its own file: no code rules to split them
+  const twice = several && spec.kind === "db_host" ? codesInTwoCards(cards, column) : [];
   if (twice.length) throw new ImportFailure(twiceReadMessage(column, twice));
   const mappings: { card: CardRead; compiled: CompiledMapping }[] = [];
   for (const card of cards) {
     const compiled = compileAll(got.mappingOf(card.id));
-    if ("error" in compiled) throw new ImportFailure(`${several ? `Mapping of ${card.name}` : "Mapping"}: ${compiled.column}: ${compiled.error}.`);
+    if ("error" in compiled) throw new ImportFailure(`${several && spec.kind === "db_host" ? `Mapping of ${card.name}` : "Mapping"}: ${compiled.column}: ${compiled.error}.`);
     mappings.push({ card, compiled });
   }
   let result: Loaded | undefined;
@@ -361,6 +398,13 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
       const problems = new Map<string, number>();
       const invalid: string[] = [];
       const mapped: Record<string, string | null>[] = [];
+      /** Each mapped row's member (a package's card), by index. */
+      const memberOf: string[] = [];
+      // a package's rows say which member they came from (spec 2026-12-01 §6): source_member, a system column the
+      // table gets when it is created for a zip, or through Prepare for zip members; written as one more column
+      const withMember = got.memberColumn ? await membersReady(tx, table.name) : false;
+      if (got.memberColumn === "required" && !withMember) throw new ImportFailure(PREPARE_MEMBERS_FIRST);
+      const target = withMember ? { ...table, columns: [...table.columns, { name: SOURCE_MEMBER, type: "varchar" as const, required: false }] } : table;
       for (const { card, compiled } of mappings) {
         const where = several ? `${card.name}: ` : "";
         for (const raw of card.rows) {
@@ -369,7 +413,8 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
           if ("error" in m) { invalid.push(where + m.error); continue; }
           const errors = validateRow(m.values, table);
           if (errors.length) { invalid.push(where + errors.join("; ")); continue; }
-          mapped.push(m.values);
+          mapped.push(withMember ? { ...m.values, [SOURCE_MEMBER]: card.name } : m.values);
+          memberOf.push(card.name);
         }
       }
       const total = cards.reduce((n, c) => n + c.rows.length, 0);
@@ -382,20 +427,39 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
       const revision = await hasRows(tx, table, earlier) || await loadedBefore(tx, earlier);
       // in-batch dedupe: identical rows of a key are one (a reversal's two rows); a first load keeps the first row of a
       // key (import-host), a revision refuses two different rows of one key (it couldn't tell which one is the row)
-      const seen = new Map<string, string>();
+      // a package's members (spec 2026-12-01 §6): one key holding different rows in two members fails a first load too
+      // (keeping one would drop the other's row silently); identical rows in two members are one row. The key is read
+      // with source_member when the table has it (the dedupe key may name it: each member's own rows).
+      const across = several && spec.kind === "file";
+      const keyed = withMember ? target : table;
+      const seen = new Map<string, { whole: string; member: string }>();
       const unique: Record<string, string | null>[] = [];
       const clashes: string[] = [];
-      for (const v of mapped) {
-        const k = JSON.stringify(keyOf(table, v));
+      const acrossMembers: { key: string; members: [string, string] }[] = [];
+      mapped.forEach((v, i) => {
+        const k = JSON.stringify(keyOf(keyed, v));
+        // the row's image without source_member: the same row in two members is one row
         const whole = imageOf(table, v);
+        const member = memberOf[i]!;
         const first = seen.get(k);
-        if (first === undefined) { seen.set(k, whole); unique.push(v); continue; }
-        if (revision && first !== whole && clashes.length < KEY_CLASHES_MAX && !clashes.includes(k)) clashes.push(k);
+        if (first === undefined) { seen.set(k, { whole, member }); unique.push(v); return; }
+        if (first.whole === whole) return;
+        if (across && first.member !== member) { if (acrossMembers.length < KEY_CLASHES_MAX && !acrossMembers.some((c) => c.key === k)) acrossMembers.push({ key: k, members: [first.member, member] }); return; }
+        if (revision && clashes.length < KEY_CLASHES_MAX && !clashes.includes(k)) clashes.push(k);
+      });
+      const keyText = (k: string) => (JSON.parse(k) as (string | null)[]).map((x) => x ?? "NULL").join(" / ");
+      const countText = (n: number) => (n === KEY_CLASHES_MAX ? `${KEY_CLASHES_MAX} or more keys` : n === 1 ? "1 key" : `${n} keys`);
+      const keyColumns = keyed.dedupe.map((d) => d.column).join(", ");
+      const memberHint = across && !keyed.dedupe.some((d) => d.column === SOURCE_MEMBER)
+        ? ` If each member holds its own rows, add ${SOURCE_MEMBER} to the dedupe key under Table and mapping (Change dedupe key).` : "";
+      if (acrossMembers.length) {
+        throw new ImportFailure(`The dedupe key isn't unique across the zip's members, so loading the date would keep one row of a key and drop the other: ${countText(acrossMembers.length)} `
+          + `hold different rows in two members (${keyColumns}: ${acrossMembers.slice(0, 3).map((c) => `${keyText(c.key)} in ${c.members[0]} and ${c.members[1]}`).join("; ")}). Nothing was loaded.${memberHint || " Change the dedupe key under Table and mapping to columns that tell the rows apart."} Then run the date again.`);
       }
       if (clashes.length) {
-        throw new ImportFailure(`The dedupe key isn't unique in this date's rows, so a revision can't tell which row is which: ${clashes.length === KEY_CLASHES_MAX ? `${KEY_CLASHES_MAX} or more keys` : clashes.length === 1 ? "1 key" : `${clashes.length} keys`} `
-          + `hold different rows (${table.dedupe.map((d) => d.column).join(", ")}: ${clashes.slice(0, 3).map((k) => (JSON.parse(k) as (string | null)[]).map((x) => x ?? "NULL").join(" / ")).join("; ")}). `
-          + "Change the dedupe key under Table and mapping to columns that tell this data's rows apart, then run the date again.");
+        throw new ImportFailure(`The dedupe key isn't unique in this date's rows, so a revision can't tell which row is which: ${countText(clashes.length)} `
+          + `hold different rows (${keyColumns}: ${clashes.slice(0, 3).map(keyText).join("; ")}). `
+          + `Change the dedupe key under Table and mapping to columns that tell this data's rows apart, then run the date again.${memberHint}`);
       }
       const prepared = await revisionsReady(tx, table.name);
       if (revision && !prepared) throw new ImportFailure(PREPARE_FIRST);
@@ -407,7 +471,7 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
       // every stamp this load writes: the writer's clock now, under the writer lock (not the transaction's start)
       const stamp = o.dryRun ? null : await writeStamp(tx);
       if (revision) {
-        const r = await revise(tx, table, unique, earlier, o.dryRun ? null : historyId, stamp);
+        const r = await revise(tx, target, unique, earlier, o.dryRun ? null : historyId, stamp, QUIET);
         const counts: Loaded = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: r.updated + r.deleted, revision: r, restored: 0 };
         if (!o.dryRun && !o.mustRecord && r.inserted + r.updated + r.deleted === 0) {
           noChange = new NotWritten("No change: the source gives the same rows as the imported version. Nothing was written.", "no_change", counts);
@@ -417,12 +481,12 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
       } else if (prepared) {
         // a first load as revise does it (the date holds no row): a key marked deleted under another date is brought
         // back into this one, as a revision would, instead of skipped and left deleted
-        const r = await revise(tx, table, unique, earlier, o.dryRun ? null : historyId, stamp);
+        const r = await revise(tx, target, unique, earlier, o.dryRun ? null : historyId, stamp, QUIET);
         result = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: 0, revision: null, restored: r.restored };
       } else {
-        const existing = await existingKeys(tx, table, unique.map((v) => keyOf(table, v)), earlier);
+        const existing = await existingKeys(tx, target, unique.map((v) => keyOf(keyed, v)), earlier);
         const fresh = unique.filter((_, i) => !existing.has(i));
-        result = { totalRows: total, insertedRows: o.dryRun ? fresh.length : await insertRows(tx, table, fresh, historyId!, stamp), duplicateInFile, alreadyInDb: existing.size, replacedRows: 0, revision: null, restored: 0 };
+        result = { totalRows: total, insertedRows: o.dryRun ? fresh.length : await insertRows(tx, target, fresh, historyId!, stamp), duplicateInFile, alreadyInDb: existing.size, replacedRows: 0, revision: null, restored: 0 };
       }
       if (o.dryRun) { tx.rollback(); return; }
       await markImported(tx, historyId!, spec.historySource, got.key, result);

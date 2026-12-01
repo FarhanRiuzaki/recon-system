@@ -8,6 +8,7 @@ import {
   REPORT_WIDTH_MAX, reportRowNames,
 } from "../import-report";
 import { FILE_ENCODINGS } from "../sources";
+import { ImportZipDto, ImportZipMemberName } from "./import-zip";
 
 const name = z.string().regex(FILE_COLUMN_NAME, "A name can't hold a quote, a backslash or a control character.");
 const key = z.string().max(REPORT_WIDTH_MAX);
@@ -187,6 +188,8 @@ export const ImportReportDetectDto = z.object({
   kinds: z.array(ImportReportKindProposal),
   context: z.array(ImportReportContext),
   notes: z.array(z.string()),
+  /** A package: the zip, its members and the one read (spec 2026-12-01 §6); null for a plain file. */
+  zip: ImportZipDto.nullable().optional(),
 });
 export type ImportReportDetectDto = z.infer<typeof ImportReportDetectDto>;
 
@@ -194,5 +197,9 @@ export type ImportReportDetectDto = z.infer<typeof ImportReportDetectDto>;
 export const ImportReportSampleQuery = z.object({
   size: z.string().regex(/^\d{1,13}$/, "Send the file's size in bytes."),
   head: z.string().regex(/^\d{1,9}$/, "Send the head's length in bytes.").optional(),
+  /** A zip picked on the computer: the member to read (else the first one matching `pattern`, else the first readable one). */
+  member: ImportZipMemberName.optional(),
+  /** The feed's member pattern as resolved for the sample's File date: the members it matches are marked. */
+  pattern: z.string().min(1).max(255).optional(),
 });
 export type ImportReportSampleQuery = z.infer<typeof ImportReportSampleQuery>;

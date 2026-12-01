@@ -52,6 +52,9 @@
         "null"
       ]
     },
+    "zipPassword": {
+      "type": "boolean"
+    },
     "updatedAt": {
       "type": "string"
     }
@@ -67,6 +70,7 @@
     "auth",
     "connectTimeoutSeconds",
     "hostKey",
+    "zipPassword",
     "updatedAt"
   ],
   "additionalProperties": false

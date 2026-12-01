@@ -30,8 +30,9 @@ const INBOX_DOWNLOAD_PATH = /^\/v1\/spaces\/[0-9a-fA-F-]{36}\/inbox\/folders\/[a
  */
 export const inboxDeadlineMs = (method: string, path: string): number | null => {
   const p = path.split("?")[0]!;
-  // an Import report detect reads up to 8 MB from a file server and detects in a thread: a minute, its API deadline under it
-  if (method === "POST" && REPORT_DETECT_PATH.test(p)) return REPORT_DETECT_DEADLINE_MS;
+  // an Import report detect reads up to 8 MB from a file server and detects in a thread; a zip package's detect, members
+  // and preview download the date's zip first: a minute, their API deadlines under it
+  if (method === "POST" && (REPORT_DETECT_PATH.test(p) || FILE_READ_PATH.test(p))) return REPORT_DETECT_DEADLINE_MS;
   return (method === "POST" && (INBOX_UPLOAD_PATH.test(p) || SOURCE_DETECT_PATH.test(p) || REPORT_SAMPLE_PATH.test(p))) || (method === "GET" && INBOX_DOWNLOAD_PATH.test(p)) ? 300_000 : null;
 };
 
@@ -46,3 +47,5 @@ export const isReportSample = (path: string): boolean => REPORT_SAMPLE_PATH.test
 /** POST …/imports/file-detect/report and …/imports/feeds/{id}/detect/report: the web's wait (the API's own read and detect stay under it). */
 const REPORT_DETECT_PATH = /^\/v1\/imports\/(?:file-detect\/report|feeds\/[0-9a-fA-F-]{36}\/detect\/report)$/;
 export const REPORT_DETECT_DEADLINE_MS = 60_000;
+/** The Import file reads that may download a date's zip (spec 2026-12-01 §6): detect, members, preview; the same minute. */
+const FILE_READ_PATH = /^\/v1\/imports\/(?:file-detect|file-members|feeds\/preview|feeds\/[0-9a-fA-F-]{36}\/(?:detect|members|file-preview))$/;

@@ -92,6 +92,12 @@ export function DateDialog({ feedId, feedName, kind, date, onClose }: { feedId: 
                           <span className="text-caption text-fg-3">{triggerLabel(c)}</span>
                         </span>
                         {c.file && <span className="text-caption wrap-anywhere text-fg-3">File <span className="font-mono">{c.file.name}</span>, {formatNumber(c.file.size)} bytes, SHA-256 <span className="font-mono">{c.file.hash.slice(0, 12)}</span></span>}
+                        {c.members && c.members.length > 0 && (
+                          <span className="text-caption wrap-anywhere text-fg-3">
+                            {c.members.length === 1 ? "Member" : "Members"} read: {c.members.map((m, i) => <span key={m.name}>{i > 0 && ", "}<span className="font-mono">{m.name}</span> ({formatNumber(m.rows)} {m.rows === 1 ? "row" : "rows"})</span>)}
+                            {(c.membersTotal ?? 0) > c.members.length && `, and ${formatNumber(c.membersTotal! - c.members.length)} more`}
+                          </span>
+                        )}
                         {c.rows !== null && <span className="text-caption text-fg-3">Rows: {checkRowsText(c)}</span>}
                         {c.reportDate && <span className="text-caption text-fg-3">Report date in the file: {formatDate(appDayStart(c.reportDate))} {c.reportDate.slice(0, 4)}</span>}
                         {c.totals && !c.totals.mismatch && <span className="text-caption text-fg-3">Totals check: {c.totals.message}</span>}

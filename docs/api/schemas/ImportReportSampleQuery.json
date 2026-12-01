@@ -10,6 +10,16 @@
     "head": {
       "type": "string",
       "pattern": "^\\d{1,9}$"
+    },
+    "member": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "pattern": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
     }
   },
   "required": [

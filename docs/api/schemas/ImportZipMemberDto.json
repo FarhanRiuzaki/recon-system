@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportZipMemberDto",
+  "type": "object",
+  "properties": {
+    "name": {
+      "type": "string"
+    },
+    "size": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "packed": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
+    "modifiedAt": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "encryption": {
+      "type": "string",
+      "enum": [
+        "none",
+        "zipcrypto",
+        "aes"
+      ]
+    },
+    "matches": {
+      "type": "boolean"
+    },
+    "problem": {
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "name",
+    "size",
+    "packed",
+    "modifiedAt",
+    "encryption",
+    "matches",
+    "problem"
+  ],
+  "additionalProperties": false
+}

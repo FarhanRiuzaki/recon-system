@@ -7,6 +7,8 @@ import type {
   ImportTableDdlDto, ImportTableStatusDto,
 } from "@starterkit/shared/contracts/imports";
 import { canonicalJson, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
+import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
+import { memberKeyAllowed } from "./spec-check";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
@@ -19,7 +21,7 @@ import { blockers, feedChanges, renamesHistory } from "./rules";
 import { importFeeds } from "./schema";
 import { historyExists } from "./staging/history-read";
 import { staging } from "./staging/pool";
-import { addColumn, changeDedupe, createTable, ddlOf, prepareRevisions, revisionsReady, tableDifferences, tableExists } from "./staging/table";
+import { addColumn, changeDedupe, createTable, ddlOf, membersReady, prepareMembers, prepareRevisions, revisionsReady, tableDifferences, tableExists } from "./staging/table";
 
 const NOW = sql`now()`;
 
@@ -164,7 +166,7 @@ export async function tableDdl(id: string): Promise<ImportTableDdlDto> {
   const f = await feedById(id);
   if (!f) throw notFound("import feed");
   if (!f.spec.table) throw new ApiError("invalid_state", "Define the target table first.");
-  return { sql: ddlOf(f.spec.table).map((s) => `${s};`).join("\n\n") };
+  return { sql: ddlOf(f.spec.table, { member: isPackage(f.spec) }).map((s) => `${s};`).join("\n\n") };
 }
 
 /** POST /v1/imports/feeds/:id/table: creates the table in the staging database (409 when one of that name exists). */
@@ -173,8 +175,9 @@ export async function createFeedTable(ctx: Ctx, id: string): Promise<ImportFeedD
     const { row, table } = await tableOf(tx, id);
     const st = staging();
     if (await tableExists(st, table.name)) throw new ApiError("invalid_state", `The staging database already has a table ${table.name}. Adopt it instead.`);
-    const statements = ddlOf(table);
-    await createTable(st, table);
+    const member = isPackage(row.spec as ImportFeedSpec);
+    const statements = ddlOf(table, { member });
+    await createTable(st, table, { member });
     const [next] = await tx.update(importFeeds).set({ tableState: "created", updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
     await recordActivity(tx, ctx, { action: "import.table_create", target: target(id, row.name), after: { table: table.name, statements } });
     return dto(next, await reach(tx));
@@ -199,7 +202,7 @@ export async function addFeedColumn(ctx: Ctx, id: string, b: ImportAddColumnBody
   return db.transaction(async (tx) => {
     const { row, table } = await tableOf(tx, id);
     if (row.tableState === "missing") throw new ApiError("invalid_state", "Create or adopt the table before adding a column to it.");
-    if (table.columns.some((c) => c.name === b.column.name) || (SYSTEM_COLUMNS as readonly string[]).includes(b.column.name)) {
+    if (table.columns.some((c) => c.name === b.column.name) || (SYSTEM_COLUMNS as readonly string[]).includes(b.column.name) || b.column.name === SOURCE_MEMBER) {
       throw new ApiError("duplicate", `The table already has a column ${b.column.name}.`);
     }
     await addColumn(staging(), table.name, b.column);
@@ -221,8 +224,13 @@ export async function tableStatus(id: string): Promise<ImportTableStatusDto> {
   if (!t) return { table: null, exists: false, revisions: null };
   const st = staging();
   const exists = await tableExists(st, t.name);
-  return { table: t.name, exists, revisions: exists ? await revisionsReady(st, t.name) : null };
+  const revisions = exists ? await revisionsReady(st, t.name) : null;
+  // a zip package's table: whether it has source_member (a plain feed's answer is as before)
+  return isPackage(f.spec) ? { table: t.name, exists, revisions, members: exists ? await membersReady(st, t.name) : null } : { table: t.name, exists, revisions };
 }
+
+/** Whether a feed's file is a zip package (its table gets source_member, spec 2026-12-01 §6). */
+const isPackage = (spec: ImportFeedSpec): boolean => spec.kind === "file" && !!spec.location?.package;
 
 /**
  * A feed's created or adopted table, read and checked in a short transaction of ours (the feed's row locked, then let go):
@@ -261,7 +269,27 @@ export async function prepareFeedTable(ctx: Ctx, id: string): Promise<ImportTabl
       await recordActivity(tx, ctx, { action: "import.table_revisions", target: target(id, row.name), after: { table: table.name, column: "deleted_at" } });
     });
   }
-  return { table: table.name, exists: true, revisions: true };
+  return isPackage(row.spec as ImportFeedSpec) ? { table: table.name, exists: true, revisions: true, members: await membersReady(st, table.name) } : { table: table.name, exists: true, revisions: true };
+}
+
+/**
+ * POST /v1/imports/feeds/:id/table/members: Prepare for zip members (spec 2026-12-01 §6), for a package feed's table
+ * created or adopted without source_member, as Prepare for revisions: the column added in its own staging transaction
+ * (staging/table.ts prepareMembers), then the entry in a short one of ours. Idempotent: already there = no entry. 409
+ * for a feed whose file isn't a zip.
+ */
+export async function prepareFeedMembers(ctx: Ctx, id: string): Promise<ImportTableStatusDto> {
+  const { row, table } = await fixedTable(id, "preparing it for zip members");
+  if (!isPackage(row.spec as ImportFeedSpec)) throw new ApiError("invalid_state", "Only a feed whose file is a zip loads members: say so under File first.");
+  const st = staging();
+  if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
+  if (await prepareMembers(st, table.name)) {
+    await db.transaction(async (tx) => {
+      await lockFeed(tx, id);
+      await recordActivity(tx, ctx, { action: "import.table_members", target: target(id, row.name), after: { table: table.name, column: SOURCE_MEMBER } });
+    });
+  }
+  return { table: table.name, exists: true, revisions: await revisionsReady(st, table.name), members: true };
 }
 
 /**
@@ -275,6 +303,9 @@ export async function prepareFeedTable(ctx: Ctx, id: string): Promise<ImportTabl
 export async function changeFeedDedupe(ctx: Ctx, id: string, b: ImportDedupeBody): Promise<ImportDedupeDto> {
   const { row: before, table } = await db.transaction(async (tx) => tableOf(tx, id));
   const names = new Set(table.columns.map((c) => c.name));
+  // a zip package feed reading every matching member may key on the member too (spec 2026-12-01 §6)
+  const memberKey = memberKeyAllowed(before.spec as ImportFeedSpec);
+  if (memberKey) names.add(SOURCE_MEMBER);
   const unknown = b.dedupe.filter((d) => !names.has(d.column)).map((d) => d.column);
   if (unknown.length) throw new ApiError("bad_request", `The table has no column ${unknown.join(", ")}: a dedupe key takes the table's own columns.`);
   if (before.tableState === "missing") throw new ApiError("invalid_state", "Create or adopt the table first: until then the key is part of the definition, changed with it.");
@@ -282,7 +313,11 @@ export async function changeFeedDedupe(ctx: Ctx, id: string, b: ImportDedupeBody
   if (canonicalJson(b.dedupe) === canonicalJson(table.dedupe)) return { changed: false, clashes: [], feed: dto(before, reachable) };
   const st = staging();
   if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
-  const clashes = await changeDedupe(st, table, b.dedupe);
+  if (b.dedupe.some((d) => d.column === SOURCE_MEMBER) && !(await membersReady(st, table.name))) {
+    throw new ApiError("invalid_state", `The table has no ${SOURCE_MEMBER} yet: prepare it for zip members first.`);
+  }
+  // source_member is a column of the table the key's index reads, not of the feed's definition
+  const clashes = await changeDedupe(st, memberKey ? { ...table, columns: [...table.columns, { name: SOURCE_MEMBER, type: "varchar", required: false }] } : table, b.dedupe);
   if (clashes.length) return { changed: false, clashes, feed: dto(before, reachable) };
   return db.transaction(async (tx) => {
     const row = await sameFeed(tx, id, before);

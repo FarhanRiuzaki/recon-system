@@ -387,3 +387,125 @@ refusals"), not "database".
 **Left for later:** stage 3 (zip packages, `source_member`); several totals checks on one feed (MERCHTXNR's per-merchant
 TOTAL and its FINAL TOTALS: one is chosen); the SCM5420 code sets (its DB / CR totals leave codes out: the owner names
 which codes each figure counts; with the prototype's guessed sets 17 of 27 sections match); Excel files.
+
+## 18. Stage 3 as built (1 Dec, not deployed)
+
+Built: **zip packages** (§6) on a file feed's location: `location.package = { kind: "zip", member, take, encrypted }`
+(`packages/shared/src/contracts/import-zip.ts`). The path names the zip; `member` is a name pattern with the same date
+tokens and linear `*` as the path (`memberPatternProblem`, `resolveMember`: no leading `/`, no `..`, no backslash or
+control character); `take` is `one` (exactly one member matches: one file → one table) or `all` (every matching member:
+many files → one table); `encrypted` says the members need the zip's password. Several feeds on one package (many files
+→ many tables) are simply several feeds whose locations name the same zip, each with its own pattern, format, table and
+history. A delimited, fixed-width or report `read` is unchanged and applies to each member; a plain feed's spec, hash
+and behaviour are unchanged (the billers' parity test still passes).
+
+**The reader** (`apps/api/src/modules/imports/zip.ts`), Node's zlib and crypto only, no zip library: the end record (a
+signature inside a comment skipped; the ZIP64 locator and end record), the central directory (ZIP64 extra fields for
+sizes and offsets, the WinZip AES extra, UTF-8 or code page 437 names, a self-extractor's prefix), each member's local
+header for where its data starts. Members are read where the zip lies, by offset (the kept file of a run, a temporary
+copy for a screen, a sample's bytes in memory), streamed: decrypted, inflated (`createInflateRaw`) and handed to the
+existing streaming readers (delimited and fixed width, report) a chunk at a time. Member names are only ever names:
+nothing is extracted to disk. Passwords: **ZipCrypto** (its 12-byte header and check byte, the CRC's or, with a data
+descriptor, the time's) and **WinZip AES-128/192/256, AE-1 and AE-2** (PBKDF2-HMAC-SHA1 with 1,000 rounds, the
+two-byte password verifier, AES in counter mode with a little-endian counter, built on AES-ECB; the 10-byte HMAC-SHA1
+authentication code checked at the member's end, compared in constant time; AE-1's CRC checked too). A wrong password
+fails clearly ("The zip's password is wrong: it doesn't open the member …"); a ZipCrypto password that passes its
+one-byte check by chance fails its CRC. PKWARE strong encryption, multi-volume zips and methods other than stored and
+deflate are refused, named.
+
+**Safety.** At most `ZIP_MEMBERS_MAX` (1,000) entries and a 16 MB central directory; a directory or member offset
+outside the file, or a member name over 1,024 characters, refuses the zip; AES only with the encryption flag, method 99
+and a valid AES field (a plain member's stray field changes nothing); a kept copy that can't be read is said as such,
+never as a wrong password; directory entries skipped; a name
+with a control character, a leading `/` or `\`, a drive letter or a `..` segment refuses the zip, as do two members of
+one name (letter case ignored, as the pattern ignores it) and members whose bytes overlap (a zip bomb's shared stream).
+While a member streams: past its declared size (a lying header), past `IMPORT_FILE_MAX_MB` for one member or four times
+that for all the members a date reads, or growing more than `ZIP_RATIO_MAX` (500) times its compressed bytes after its
+first megabyte, it stops as a zip bomb; one whose first bytes are a zip (whatever its name), or a matching member named
+`*.zip`, is a nested zip, refused. Each refusal fails the date with its sentence; nothing is loaded.
+
+**One download per date, shared** (`packages.ts`). Each feed has its own connection (owner rule), so "the same zip" is the
+same engine, host, port, user and (SFTP) pinned host key, the same resolved path and the same File date: their SHA-256 is the package's key
+(no server or user name on disk). A run always connects with its own secret, lists the location and waits for the size
+to hold, as for a plain file; then, under the package's lock, it takes the copy another feed's run downloaded **in the
+last 60 minutes** (one run window: a corrected zip sent later with the same size and second is downloaded again) when
+that copy's server size and time are the ones it sees now and its bytes still hash to the SHA-256 recorded with it,
+else downloads it with its own connection and records it. No credential, zip password or connection of one feed is used
+for another: the cache holds only the bytes the server served, and each feed decrypts with its own password. Layout:
+`IMPORT_FILES_DIR/.packages/<File date>/<key>/<sha256>/<zip name>` with a `.package.json` beside it (name, server size
+and time, download time, bytes, hash); the feed's own kept copy (`<feed>/<date>/<sha256>/<zip name>`, what preview and
+detect read later) is a hard link to it. The lock is a PostgreSQL session advisory lock (`tryImportPackageLock`, kind 7
+of the two-key locks) taken without waiting, every 500 ms, on a connection reserved from the worker's pool for it, so
+worker processes wait for one download and no transaction stays open meanwhile (a queue in the process comes first);
+a run past its longest time stops waiting, and one that waited 30 minutes fails its date with "Another feed's run is
+still downloading this zip …" (a run failure, not a connection failure); a connection whose unlock failed is closed,
+never handed back to the pool. A zip without a server time (an FTP server without MDTM) isn't shared. A dry
+run takes a valid shared copy as it is, else downloads into its own folder and keeps nothing. The janitor's purge
+(worker, hourly) removes `.packages` files past `IMPORT_FILE_RETENTION_DAYS` like the feeds' own, leaving any date,
+package or version folder touched in the last day (an old date's download under way).
+
+**Reading a date's members.** The pattern resolved for the File date picks members by name; none, or several for `take:
+one`, fails the date naming the zip's members. Each member is read on its own with a fresh reader (one card per member:
+no state carried over), against its own totals (a report's) and the every-day check; any member that can't be read,
+doesn't read like the format or fails its totals fails **the whole date for that feed**, after the claim and before
+anything is written (history FAILED, "The member NPG_B.TXT: Total doesn't match …"). The other feeds on the package go
+on. The rows cap (`IMPORT_FILE_MAX_ROWS`) counts every member together.
+
+**`source_member`.** A package feed's rows carry the member they came from in the system column `source_member varchar`
+(not mapped, written by the engine beside the mapped columns). A revision leaves it out of its compare: a row otherwise
+the same keeps its old `source_member` (a member renamed, or the first revision after Prepare, doesn't mark every row
+updated); a row updated for another column takes the new one. One dedupe key holding **different rows in two members**
+fails the date on a first load too (keeping one would drop the other silently), naming the key and both members;
+identical rows in two members are one row. A feed taking every member may put `source_member` in its dedupe key (Change
+dedupe key; refused for any other feed) when each member holds its own rows; the failure says so. Create adds it to a package feed's table; Adopt accepts it (a nullable
+varchar) on any table; a table without it is prepared as for revisions: **Prepare for zip members** (`POST
+…/table/members`, `import.manage`, `import.table_members` in the activity log; idempotent, under the table's writer lock,
+nullable without a default so no rewrite). A feed taking every member fails a date with "Prepare it under Table and
+mapping" until then; one taking one member loads without it. `source_member` is reserved as a column name.
+
+**History** (as import-biller's rows look): one row per feed per date; `file_name` = the zip and its members read, "PKG.zip:
+A.TXT, B.TXT" (cut with "(+N more)" past 1,000 characters), `file_size` and `file_hash` = the zip's bytes and SHA-256,
+`remote_path` and the server's size and time = the zip's. The same zip again is skipped as the same file; a changed zip
+whose members give the same rows closes as "No change". The date's check keeps every member read
+(`import_checks.members`, migration `0100_import_zip_packages`: `{ list, total }`, the first 200 members with name,
+bytes, rows and own totals, and how many in all) and the totals of
+several members as one result; the date's details and the run log show them.
+
+**The password** (§10): stored in the feed's connection secret (`zipPassword`, encrypted with `DATA_ENCRYPTION_KEY` with
+the server's password or key), never answered (`ImportFileConnectionDto.zipPassword` says only whether one is stored),
+never logged, masked in the activity entry; null removes it; it stays only while the engine, host, port and user stay
+(a change drops it unless typed again), and it is used only on files of the feed's own saved server: a test or detect
+typed with fresh credentials gets only a password typed with them. A detect or preview may carry a password typed for
+that read only.
+
+**Detect, members, preview.** `POST /v1/imports/file-members` (typed server) and `…/feeds/:id/members` (saved feed: the
+kept copy of an imported date, else its server), `import.manage`: the date's zip and its members from the central
+directory (name, size, packed size, time, encryption, matches, why one can't be read), no member read, no password. The
+detect routes (text and report, server or kept copy) take `location.package`, an optional `member` and `zipPassword`:
+the member asked for, else the first the pattern picks, is the sample (its head, and its tail for a report), and `zip`
+lists the members. A saved feed's kept zip is used only while the location as edited names the same file (same path, still a zip).
+The API's mount is read-only, so a zip not kept yet is downloaded into a temporary folder of the API (bounded by
+`IMPORT_FILE_MAX_MB` and the route's deadline) and removed with the answer; these routes (detect, members, preview) wait
+a minute in the web (`REPORT_DETECT_DEADLINE_MS`), the API's own deadlines under it (30 s read, 45 s preview). A member's
+sample is the whole member up to 8 MB, else its first 8 MB only (the inflater stops there; the detect says a total at
+its end isn't in it). A sample picked on the computer
+may be a zip (read whole, at most 10 MB; `member`, `pattern` in the query); a password-protected member is read from the
+server instead (the password isn't sent from the computer). Preview a date reads the first 5 members, each up to 16 MB, as a run
+does (rows with their member when the feed takes several, mapped as a run maps them, without `source_member`), says what
+each gave and how many members there are in all.
+
+**Screens.** Location: "The file is a zip", Members to read (with its example for a File date), How many members (One
+member | Every matching member), "The zip has a password" with the Zip password (`PasswordInput`; stored = "leave empty
+to keep it"), and List the zip's members for a File date (matching ones marked). Read the file names the member a sample
+came from and reads another on request. Preview and the date's details list the members read; Table and mapping shows
+"Zip members" and Prepare for zip members. The package editor loads with `next/dynamic` (ssr: false): `/imports/feeds/new`
+stays at 292.8 kB of first-load JS.
+
+**Tests.** `zip.test.ts` (stored, deflate, descriptors, ZIP64, prefix, ZipCrypto and AES 128/192/256 AE-1/AE-2 right and
+wrong, tampering, every refusal) on synthetic zips from `test/helpers/zip-writer.ts` (an independent writer, checked
+against Python's zipfile, unzip and 7-Zip); `packages.test.ts` (guards, the password's storage, the three shapes through
+the FTP and SFTP test servers, the shared download, a member failing its totals, passwords, bombs, nested, duplicates,
+traversal names, members, detect, a computer sample, preview, Prepare for zip members).
+
+**Left for later:** a password for a zip picked on the computer; a zip inside a zip; methods other than stored and deflate
+(deflate64, bzip2, LZMA, zstd); sharing a download between feeds signed in as different users (each downloads its own).

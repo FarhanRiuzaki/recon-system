@@ -1,19 +1,19 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportDedupeBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportFileConnectionBody, ImportFileDetectBody, ImportFilePreviewBody, ImportFileTestBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportDedupeBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportFileConnectionBody, ImportFileDetectBody, ImportFileMembersBody, ImportFilePreviewBody, ImportFileTestBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
 import { ImportReportSampleQuery } from "@starterkit/shared/contracts/import-report";
 import { ApiError, notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { release, rerunDate, retryDate, runNow, runPlan, setScheduler } from "./actions";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
-import { detectFile, detectReportFile, feedConnection, saveFeedConnection, testFileServer } from "./file-connections";
+import { detectFile, detectReportFile, feedConnection, listMembers, saveFeedConnection, testFileServer } from "./file-connections";
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
 import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
 import { preview } from "./preview";
 import { detectReportUpload } from "./report-sample";
 import {
-  addFeedColumn, adoptFeedTable, changeFeedDedupe, createFeed, createFeedTable, deleteFeed, feedById, feedPage, prepareFeedTable, tableDdl, tableStatus, updateFeed,
+  addFeedColumn, adoptFeedTable, changeFeedDedupe, createFeed, createFeedTable, deleteFeed, feedById, feedPage, prepareFeedMembers, prepareFeedTable, tableDdl, tableStatus, updateFeed,
 } from "./service";
 import { checkSpec } from "./spec-check";
 
@@ -56,6 +56,8 @@ export const importsController = () =>
     .post("/v1/imports/file-detect", async (c) => detectFile(c.ctx, null, await body(c, ImportFileDetectBody)), { guard: "import.manage" })
     /** The date's file read as a print report's sample, and how detect proposes to read it (spec 2026-12-01 §7.2; card numbers in full). */
     .post("/v1/imports/file-detect/report", async (c) => detectReportFile(c.ctx, null, await body(c, ImportFileDetectBody)), { guard: "import.manage" })
+    /** A zip package's members on the date (spec 2026-12-01 §6): names, sizes, times, which the member pattern picks. */
+    .post("/v1/imports/file-members", async (c) => listMembers(c.ctx, null, await body(c, ImportFileMembersBody)), { guard: "import.manage" })
     /** A report sample picked on the computer: the raw bytes (≤ REPORT_UPLOAD_MAX, a big file's head and tail), detected, nothing kept. */
     .post("/v1/imports/report-sample", (c) => {
       const h = c.request.headers;
@@ -97,7 +99,7 @@ export const importsController = () =>
       if (!f) throw notFound("import feed");
       if (f.spec.kind !== "file") throw new ApiError("invalid_state", "Only a file feed reads a file: preview a host feed's query instead.");
       if (b.spec) checkSpec(b.spec);
-      return preview(c.ctx, b.spec ?? f.spec, b.date, undefined, { feedId: f.id });
+      return preview(c.ctx, b.spec ?? f.spec, b.date, undefined, { feedId: f.id, zipPassword: b.zipPassword, saved: f.spec.kind === "file" ? f.spec.location : undefined });
     }, { guard: "import.manage" })
     /** A file feed's own server (never its secret): read, save (its host key pinned), test, and its date's file read as a sample. */
     .get("/v1/imports/feeds/:id/connection", ({ params }) => feedConnection(idParam(params.id, "import feed")), { guard: "import.view" })
@@ -117,6 +119,10 @@ export const importsController = () =>
       const b = await body(c, ImportFileDetectBody);
       return detectReportFile(c.ctx, idParam(c.params.id, "import feed"), b);
     }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/members", async (c) => {
+      const b = await body(c, ImportFileMembersBody);
+      return listMembers(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
     /** The target table: the DDL Create would run, Create, Adopt an existing one, add one nullable column. */
     .get("/v1/imports/feeds/:id/table/ddl", ({ params }) => tableDdl(idParam(params.id, "import feed")), { guard: "import.view" })
     .post("/v1/imports/feeds/:id/table", async ({ ctx, params, set }) => {
@@ -132,6 +138,8 @@ export const importsController = () =>
     /** Revisions (spec 2026-11-30 §8): whether the table is prepared, Prepare for revisions, Change dedupe key. */
     .get("/v1/imports/feeds/:id/table/status", ({ params }) => tableStatus(idParam(params.id, "import feed")), { guard: "import.view" })
     .post("/v1/imports/feeds/:id/table/revisions", ({ ctx, params }) => prepareFeedTable(ctx, idParam(params.id, "import feed")), { guard: "import.manage" })
+    /** A zip package's table (spec 2026-12-01 §6): Prepare for zip members adds source_member. */
+    .post("/v1/imports/feeds/:id/table/members", ({ ctx, params }) => prepareFeedMembers(ctx, idParam(params.id, "import feed")), { guard: "import.manage" })
     .put("/v1/imports/feeds/:id/table/dedupe", async (c) => {
       const b = await body(c, ImportDedupeBody);
       return changeFeedDedupe(c.ctx, idParam(c.params.id, "import feed"), b);

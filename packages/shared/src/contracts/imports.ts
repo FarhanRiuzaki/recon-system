@@ -13,6 +13,7 @@ import { filterSelection } from "./filter-selection";
 import { categorySelection, ReconCategoryRef } from "./recon-categories";
 import { reportRowNames } from "../import-report";
 import { ImportReportCheckDto, ImportReportFormat, ImportReportTotalsResult } from "./import-report";
+import { ImportFilePackage, ImportZipDto, ImportZipMemberName, ImportZipPassword, ImportZipReadMemberDto } from "./import-zip";
 import { DetectDto, FileFormat } from "./sources";
 
 export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS };
@@ -134,6 +135,8 @@ export const ImportFileLocation = z.strictObject({
     if (why) c.addIssue({ code: "custom", message: why });
   }),
   readySeconds: z.number().int().min(0).max(FILE_READY_SECONDS_MAX),
+  /** The file is a zip (stage 3, spec §6): which members the feed reads, whether it needs the zip's password. */
+  package: ImportFilePackage.optional(),
 });
 export type ImportFileLocation = z.infer<typeof ImportFileLocation>;
 
@@ -267,6 +270,10 @@ export const ImportCheckDto = z.object({
   totals: ImportReportTotalsResult.nullable(),
   /** A report's own date as its header prints it (YYYY-MM-DD): information only; null otherwise. */
   reportDate: z.string().nullable(),
+  /** A package's members this check read (spec 2026-12-01 §6), each with its bytes, rows and own totals, the first ZIP_MEMBERS_KEPT; null for a plain file. */
+  members: z.array(ImportZipReadMemberDto).nullable(),
+  /** How many members it read in all (more than `members` lists past ZIP_MEMBERS_KEPT); null for a plain file. */
+  membersTotal: z.number().int().nullable(),
 });
 export type ImportCheckDto = z.infer<typeof ImportCheckDto>;
 
@@ -602,7 +609,7 @@ export const ImportPreviewBody = z.strictObject({ date: isoDate, queryId: z.stri
  * POST /api/imports/feeds/{feedId}/file-preview (import.manage: a file's rows hold card numbers in full, spec 2026-12-01
  * §10): a file feed's date read through its saved server; `spec` = its spec as edited, not saved yet.
  */
-export const ImportFilePreviewBody = z.strictObject({ date: isoDate, spec: z.lazy(() => ImportFileFeedSpec).optional() });
+export const ImportFilePreviewBody = z.strictObject({ date: isoDate, spec: z.lazy(() => ImportFileFeedSpec).optional(), zipPassword: ImportZipPassword.optional() });
 export type ImportPreviewBody = z.infer<typeof ImportPreviewBody>;
 export type ImportFilePreviewBody = z.infer<typeof ImportFilePreviewBody>;
 /** POST /api/imports/feeds/preview: a feed's spec as edited (not saved) on `date`. */
@@ -636,6 +643,10 @@ export const ImportPreviewDto = z.object({
   note: z.string().nullable().optional(),
   /** A report (spec 2026-12-01 §7.3, §8): its totals check and why it doesn't read like its format, over what was read; null otherwise. */
   report: ImportReportCheckDto.nullable().optional(),
+  /** A package (spec 2026-12-01 §6): the members read, each with its bytes, rows and own totals; null for a plain file. */
+  members: z.array(ImportZipReadMemberDto).nullable().optional(),
+  /** A package: the members the pattern picks in all (a preview reads only the first few). */
+  membersTotal: z.number().int().nullable().optional(),
 });
 export type ImportPreviewDto = z.infer<typeof ImportPreviewDto>;
 
@@ -651,7 +662,11 @@ export type ImportAdoptDto = z.infer<typeof ImportAdoptDto>;
  * GET …/table/status: whether the table exists in staging and is prepared for revisions (it has `deleted_at`, so a date
  * read again can mark the rows the source no longer has as deleted); `revisions` null while it doesn't exist.
  */
-export const ImportTableStatusDto = z.object({ table: z.string().nullable(), exists: z.boolean(), revisions: z.boolean().nullable() });
+export const ImportTableStatusDto = z.object({
+  table: z.string().nullable(), exists: z.boolean(), revisions: z.boolean().nullable(),
+  /** A package feed's table: whether it has the system column source_member (Prepare for zip members adds it), null while the table doesn't exist; left out for any other feed. */
+  members: z.boolean().nullable().optional(),
+});
 export type ImportTableStatusDto = z.infer<typeof ImportTableStatusDto>;
 /** PUT …/table/dedupe: the new dedupe key of a created or adopted table (its columns, each once). */
 export const ImportDedupeBody = z.strictObject({ dedupe: ImportDedupeKey });
@@ -752,7 +767,14 @@ const fileConnectionRules = (c: { engine: string; auth: string; tls: boolean; pr
  * server needs `hostKey`: the fingerprint Test connection showed, confirmed by the user (pinned: a server answering
  * with another key is refused until a new one is confirmed).
  */
-export const ImportFileConnectionBody = z.strictObject({ ...fileConnectionFields, ...fileSecrets, hostKey: z.string().regex(HOST_KEY_FINGERPRINT).nullable() })
+export const ImportFileConnectionBody = z.strictObject({
+  ...fileConnectionFields, ...fileSecrets, hostKey: z.string().regex(HOST_KEY_FINGERPRINT).nullable(),
+  /**
+   * The zip's password (a package's, spec 2026-12-01 §6), stored encrypted with the server's secret: a string replaces it,
+   * null removes it, left out it stays (but not past a change of engine, host, port or user: it goes only with them).
+   */
+  zipPassword: ImportZipPassword.nullable().optional(),
+})
   .superRefine((c, ctx) => {
     fileConnectionRules(c, ctx);
     if (c.engine === "sftp" && !c.hostKey) ctx.addIssue({ code: "custom", message: "Test the connection and confirm the server's host key.", path: ["hostKey"] });
@@ -760,12 +782,12 @@ export const ImportFileConnectionBody = z.strictObject({ ...fileConnectionFields
 export type ImportFileConnectionBody = z.infer<typeof ImportFileConnectionBody>;
 
 /** A server as typed on a form (a test or an unsaved feed's preview): a missing secret = the feed's stored one; `hostKey` = the one expected, if any. */
-export const ImportFileConnectionTyped = z.strictObject({ ...fileConnectionFields, ...fileSecrets, hostKey: z.string().regex(HOST_KEY_FINGERPRINT).nullable().optional() })
+export const ImportFileConnectionTyped = z.strictObject({ ...fileConnectionFields, ...fileSecrets, hostKey: z.string().regex(HOST_KEY_FINGERPRINT).nullable().optional(), zipPassword: ImportZipPassword.optional() })
   .superRefine(fileConnectionRules);
 export type ImportFileConnectionTyped = z.infer<typeof ImportFileConnectionTyped>;
 
 /** The location a test or a detect looks at: a path template, for one File date. */
-const lookAt = { location: z.strictObject({ path: ImportFileLocation.shape.path }).optional(), date: isoDate.optional() };
+const lookAt = { location: z.strictObject({ path: ImportFileLocation.shape.path, package: ImportFilePackage.optional() }).optional(), date: isoDate.optional() };
 
 /**
  * POST /api/imports/feeds/{feedId}/connection/test (the feed's server, `connection` overriding what is typed) and
@@ -781,6 +803,8 @@ export const ImportFileConnectionDto = z.object({
   ...fileConnectionFields,
   /** The pinned host key (SFTP), null for FTP. */
   hostKey: z.string().nullable(),
+  /** Whether a zip password is stored with the server (never the password). */
+  zipPassword: z.boolean(),
   updatedAt: z.string(),
 });
 export type ImportFileConnectionDto = z.infer<typeof ImportFileConnectionDto>;
@@ -812,11 +836,25 @@ export type ImportFileTestDto = z.infer<typeof ImportFileTestDto>;
  * POST /api/imports/file-detect (a new feed: `connection` with its secret) and POST /api/imports/feeds/{feedId}/detect
  * (the feed's server): the date's file read as a sample (its first lines) and how the Sources file reader would read it.
  */
-export const ImportFileDetectBody = z.strictObject({ connection: ImportFileConnectionTyped.optional(), location: lookAt.location.unwrap(), date: isoDate });
+export const ImportFileDetectBody = z.strictObject({
+  connection: ImportFileConnectionTyped.optional(), location: lookAt.location.unwrap(), date: isoDate,
+  /** A package: the member to read (else the first one matching the pattern) and a zip password typed for this read. */
+  member: ImportZipMemberName.optional(), zipPassword: ImportZipPassword.optional(),
+});
 export type ImportFileDetectBody = z.infer<typeof ImportFileDetectBody>;
 /** The sample read: the file, and the reader's proposal (as the Sources wizard's detect, without a kept sample). */
 export const ImportFileDetectDto = z.object({
   file: z.object({ path: z.string(), size: z.number().int() }),
   detect: z.discriminatedUnion("supported", [DetectDto.options[0].omit({ sampleId: true }), DetectDto.options[1]]),
+  /** A package: the zip, its members and the one read (spec 2026-12-01 §6); null for a plain file. */
+  zip: ImportZipDto.nullable().optional(),
 });
 export type ImportFileDetectDto = z.infer<typeof ImportFileDetectDto>;
+
+/**
+ * POST /api/imports/file-members (a new feed: `connection` with its secret) and POST /api/imports/feeds/{feedId}/members
+ * (the feed's server, or the kept copy of a date already imported): a package's zip of `date` and its members (names,
+ * sizes, times; which match the member pattern). Its central directory only: no member is read, no password needed.
+ */
+export const ImportFileMembersBody = z.strictObject({ connection: ImportFileConnectionTyped.optional(), location: lookAt.location.unwrap(), date: isoDate });
+export type ImportFileMembersBody = z.infer<typeof ImportFileMembersBody>;

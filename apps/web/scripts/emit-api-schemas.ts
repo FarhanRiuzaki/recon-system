@@ -18,6 +18,7 @@ import * as common from "@starterkit/shared/contracts/common";
 import * as dashboard from "@starterkit/shared/contracts/dashboard";
 import * as me from "@starterkit/shared/contracts/me";
 import * as importReport from "@starterkit/shared/contracts/import-report";
+import * as importZip from "@starterkit/shared/contracts/import-zip";
 import * as imports from "@starterkit/shared/contracts/imports";
 import * as inbox from "@starterkit/shared/contracts/inbox";
 import * as reports from "@starterkit/shared/contracts/reports";
@@ -100,7 +101,7 @@ const COMPOSED = {
 
 /** File name → file text, for every zod schema the contract modules export plus the composed ones. */
 export function apiSchemas(): Record<string, string> {
-  const named = [approvals, audit, auth, breaks, workflows, integrations, common, dashboard, imports, importReport, inbox, me, reports, projects, rbac, recon, reconCategories, results, sources, spaces, users, COMPOSED].flatMap((m) => Object.entries(m));
+  const named = [approvals, audit, auth, breaks, workflows, integrations, common, dashboard, imports, importReport, importZip, inbox, me, reports, projects, rbac, recon, reconCategories, results, sources, spaces, users, COMPOSED].flatMap((m) => Object.entries(m));
   const out: Record<string, string> = {};
   for (const [name, schema] of named) {
     if (!(schema instanceof z.ZodType)) continue;
@@ -229,6 +230,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "import.table_adopt": ["import_feed", "–", "`{ table }` (an existing staging table that matches the feed)"],
   "import.table_column": ["import_feed", "–", "`{ table, column }` (the nullable column added to the table and the feed)"],
   "import.table_revisions": ["import_feed", "–", "`{ table, column }` (deleted_at added to the staging table: Prepare for revisions)"],
+  "import.table_members": ["import_feed", "–", "`{ table, column }` (source_member added to a zip package's staging table: Prepare for zip members)"],
   "import.table_dedupe": ["import_feed", "`{ table, dedupe }`", "`{ table, dedupe }` (the new key; its unique index replaced the old one)"],
   "import.feed_schedule": ["import_feed", "`{ on }`", "`{ on }`"],
   "import.run": ["import_feed", "–", "`{ jobId, dates, dryRun, load, retry, revise, held }` (the dates asked, oldest first, by what the run plans to do with each; what it did is its run row and its checks)"],
@@ -236,7 +238,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "import.retry": ["import_feed", "–", "`{ date, historyIds }` (the FAILED batches released)"],
   "import.release": ["import_feed", "–", "`{ runId }` (a stuck run closed as crashed) or `{ date, historyIds }` (a stale PROCESSING batch released)"],
   "import.connection_save": ["import_connection", "`{ host, port, database, user, tls, … }` (null for the first; never the password)", "the same fields, new values; `password` (masked) when it was replaced"],
-  "import.file_connection_save": ["import_feed", "`{ engine, host, port, user, tls, auth, connectTimeoutSeconds, hostKey }`, changed fields only (null for the first; never the password or key)", "the same fields, new values (`hostKey`: the SFTP host key's fingerprint pinned); `password` or `privateKey` (masked) when replaced"],
+  "import.file_connection_save": ["import_feed", "`{ engine, host, port, user, tls, auth, connectTimeoutSeconds, hostKey }`, changed fields only (null for the first; never the password or key)", "the same fields, new values (`hostKey`: the SFTP host key's fingerprint pinned); `password` or `privateKey` (masked) when replaced; `zipPassword` (masked) when a zip password is set or removed"],
 };
 
 export const README = path.join(path.dirname(SCHEMA_DIR), "README.md");

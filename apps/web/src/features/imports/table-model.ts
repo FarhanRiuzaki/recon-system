@@ -9,7 +9,7 @@
 //
 // A file feed (spec 2026-12-01) has one mapping: the draft has one card, FILE_CARD, and the file's columns as sources.
 import type { ImportCodeRules, ImportColumn, ImportDbFeedSpec, ImportFileFeedSpec, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
-import { BILLER_DEDUPE, BILLER_FILE_PRESETS, type BillerKey, type FeedKind, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
+import { BILLER_DEDUPE, BILLER_FILE_PRESETS, type BillerKey, type FeedKind, SOURCE_MEMBER, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import { COLUMN_NAME, type ColumnType, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, STG_TABLE_NAME, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 
 export type CodeRule = ImportCodeRules["rules"][number];
@@ -302,6 +302,7 @@ export function columnNameProblem(name: string, others: readonly string[]): stri
   if (!n) return "Give the column a name.";
   if (!COLUMN_NAME.test(n)) return "Use lower case letters, digits and _, starting with a letter (at most 63 characters).";
   if ((SYSTEM_COLUMNS as readonly string[]).includes(n)) return `Every table gets ${n} on its own: use another name.`;
+  if (n === SOURCE_MEMBER) return `A zip package's table gets ${n} on its own: use another name.`;
   return others.includes(n) ? "Another column has this name." : null;
 }
 

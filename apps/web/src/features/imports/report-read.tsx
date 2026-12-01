@@ -8,6 +8,7 @@
 // rows as read; the totals check with its result on the sample; the every-day threshold. Every change reads the sample
 // again in the browser with the run's own engine. Card numbers show in full (owner, 1 Dec: import.manage only).
 // Loaded with next/dynamic (ssr: false) so the engine and this editor stay out of the wizard's first load.
+import dynamic from "next/dynamic";
 import { useDeferredValue, useMemo, useRef, useState } from "react";
 import { BlockedButton, CategoryChip, Field, Notice, Panel, RadioGroup, Segmented, Switch } from "@starterkit/ui/ds";
 import { formatNumber } from "@starterkit/ui/lib/format";
@@ -20,6 +21,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { ImportReportColumn, ImportReportDetectDto, ImportReportFormat, ImportReportTotals } from "@starterkit/shared/contracts/import-report";
 import type { ImportFileConnectionTyped, ImportFileLocation, ImportFileRead } from "@starterkit/shared/contracts/imports";
 import { REPORT_DATE_FORMS, REPORT_UNCLASSIFIED_MAX, REPORT_UPLOAD_HEAD, REPORT_UPLOAD_MAX, REPORT_UPLOAD_TAIL, REPORT_VALUE_TYPE_LABEL, REPORT_VALUE_TYPES, type ReportDateForm, type ReportValueType, reportRowNames } from "@starterkit/shared/import-report";
+import { isZipName, resolveMember } from "@starterkit/shared/import-files";
 import { api, errorText } from "@/lib/client/api";
 import { feedUrl } from "./feed-api";
 import { invalidNames, lookAt, unclassifiedNote } from "./file-model";
@@ -28,20 +30,27 @@ import {
   readSample, removeColumn, removeFigure, renameRowName, reportProblems, ROLE_SLOT, roleLabel, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind,
 } from "./report-model";
 
+// the member a zip's sample came from, and a pick of another (stage 3)
+const SampleMember = dynamic(() => import("./package-fields").then((m) => m.SampleMember), { ssr: false });
+
 type Props = {
-  read: ImportFileRead | null; onRead: (r: ImportFileRead) => void; location: Pick<ImportFileLocation, "path"> | null;
+  read: ImportFileRead | null; onRead: (r: ImportFileRead) => void; location: Pick<ImportFileLocation, "path" | "package"> | null;
   feedId?: string; connection?: ImportFileConnectionTyped | null; idPrefix: string; canChange: boolean; date: string; onDate: (d: string) => void;
+  /** A zip password typed on the form and not saved yet: used for this read only. */
+  zipPassword?: string;
 };
 
 const PAGE = 100;
 const RULER_MAX = 240;
 
-export function ReportRead({ read, onRead, location, feedId, connection, idPrefix, canChange, date, onDate }: Props) {
+export function ReportRead({ read, onRead, location, feedId, connection, idPrefix, canChange, date, onDate, zipPassword }: Props) {
   const [busy, setBusy] = useState<"server" | "upload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ImportReportDetectDto | null>(null);
   const [selected, setSelected] = useState(0);
   const picker = useRef<HTMLInputElement>(null);
+  // a zip picked on the computer, kept on this page only so another member can be read from it
+  const picked = useRef<File | null>(null);
   const format = isReport(read) ? read.format : null;
   const deferred = useDeferredValue(format);
   const result = useMemo(() => (found && deferred ? readSample(found.sample, deferred) : null), [found, deferred]);
@@ -54,13 +63,13 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
     setSelected(0);
     if (r.format) onRead(readOf(r.format));
   }
-  async function fromServer() {
+  async function fromServer(member?: string) {
     if (!location) return;
     setBusy("server");
     setError(null);
     try {
       apply(await api<ImportReportDetectDto>(feedId ? feedUrl(feedId, "detect/report") : "/api/imports/file-detect/report", {
-        method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location: lookAt(location), date }),
+        method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location: lookAt(location), date, ...(member ? { member } : {}), ...(zipPassword ? { zipPassword } : {}) }),
       }));
     } catch (e) {
       setError(errorText(e));
@@ -68,14 +77,18 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
       setBusy(null);
     }
   }
-  async function fromFile(file: File) {
+  async function fromFile(file: File, member?: string) {
     setBusy("upload");
     setError(null);
     try {
-      // a big file goes as its first and last part: detect reads the head and the tail only
+      // a zip is read whole (its directory is at its end); a big file goes as its first and last part: detect reads the head and the tail only
+      const zip = isZipName(file.name);
+      if (zip && file.size > REPORT_UPLOAD_MAX) throw new Error(`A zip sample is read whole: this one is over ${REPORT_UPLOAD_MAX / 1024 / 1024} MB. Read the sample from the server instead.`);
       const cut = file.size > REPORT_UPLOAD_MAX;
       const body = cut ? new Blob([file.slice(0, REPORT_UPLOAD_HEAD), file.slice(file.size - REPORT_UPLOAD_TAIL)]) : file;
-      const q = new URLSearchParams({ size: String(file.size), ...(cut ? { head: String(REPORT_UPLOAD_HEAD) } : {}) });
+      const pattern = zip && location?.package ? resolveMember(location.package.member, date) : null;
+      const q = new URLSearchParams({ size: String(file.size), ...(cut ? { head: String(REPORT_UPLOAD_HEAD) } : {}), ...(member ? { member } : {}), ...(pattern ? { pattern } : {}) });
+      picked.current = file;
       apply(await api<ImportReportDetectDto>(`/api/imports/report-sample?${q}`, { method: "POST", body, headers: { "content-type": "application/octet-stream", "x-file-name": encodeURIComponent(file.name) } }));
     } catch (e) {
       setError(errorText(e));
@@ -111,6 +124,8 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
             {found.sample.complete ? "." : `: its first ${formatNumber(found.sample.tailFrom ?? found.sample.lines.length)} lines${found.sample.tailFrom !== null ? ` and last ${formatNumber(found.sample.lines.length - found.sample.tailFrom)}` : ""}.`}
           </p>
         )}
+        {found?.zip && <SampleMember key={found.zip.member} zip={found.zip} busy={!!busy} idPrefix={idPrefix}
+          onPick={(m) => { if (found.zip?.file.from === "upload") { if (picked.current) void fromFile(picked.current, m); } else void fromServer(m); }} />}
         {found?.notes.map((n) => <Notice key={n}>{n}</Notice>)}
         {found && !found.format && <Notice tone="warn" live>The file doesn&apos;t read as a print report. Read it as delimited or fixed-width text instead.</Notice>}
         {format && <p className="text-body text-fg">{summaryOf(format, result ? result.outcome.rows : null)}</p>}

@@ -68,6 +68,11 @@
               "type": "null"
             }
           ]
+        },
+        "zipPassword": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256
         }
       },
       "required": [
@@ -88,6 +93,37 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 1024
+        },
+        "package": {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "zip"
+            },
+            "member": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "take": {
+              "type": "string",
+              "enum": [
+                "one",
+                "all"
+              ]
+            },
+            "encrypted": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "member",
+            "take",
+            "encrypted"
+          ],
+          "additionalProperties": false
         }
       },
       "required": [

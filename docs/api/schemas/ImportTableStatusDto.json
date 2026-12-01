@@ -17,6 +17,12 @@
         "boolean",
         "null"
       ]
+    },
+    "members": {
+      "type": [
+        "boolean",
+        "null"
+      ]
     }
   },
   "required": [

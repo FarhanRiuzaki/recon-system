@@ -8,7 +8,8 @@ import type {
 } from "@starterkit/shared/contracts/imports";
 import type { FileFormat } from "@starterkit/shared/contracts/sources";
 import {
-  FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, locationProblem, resolveLocation,
+  FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, locationProblem, memberPatternProblem, resolveLocation, resolveMember,
+  ZIP_PASSWORD_MAX, type ZipTake,
 } from "@starterkit/shared/import-files";
 import { appDayStart, formatDate, formatNumber } from "@starterkit/ui/lib/format";
 
@@ -19,13 +20,15 @@ export type ConnectionDraft = {
   password: string; privateKey: string; passphrase: string; timeout: string;
   /** The SFTP host key the user confirmed (pinned on save); null = none yet. */
   hostKey: string | null;
+  /** A zip package's password as typed (spec 2026-12-01 §6): stored encrypted with the secret; empty = keep the saved one. */
+  zipPassword: string;
 };
 
 /** A saved server as a form (its secret never comes back: empty = keep the stored one), or a new one. */
 export function connectionDraftOf(c?: ImportFileConnectionDto | null): ConnectionDraft {
   return {
     engine: c?.engine ?? "sftp", host: c?.host ?? "", port: String(c?.port ?? FILE_DEFAULT_PORT[c?.engine ?? "sftp"]), user: c?.user ?? "", tls: c?.tls ?? false,
-    auth: c?.auth ?? "password", password: "", privateKey: "", passphrase: "", timeout: String(c?.connectTimeoutSeconds ?? 15), hostKey: c?.hostKey ?? null,
+    auth: c?.auth ?? "password", password: "", privateKey: "", passphrase: "", timeout: String(c?.connectTimeoutSeconds ?? 15), hostKey: c?.hostKey ?? null, zipPassword: "",
   };
 }
 
@@ -66,26 +69,27 @@ const fieldsOf = (d: ConnectionDraft) => ({
   connectTimeoutSeconds: Number(d.timeout),
 });
 
-/** PUT …/connection's body: the secret only when typed (else the stored one stays). */
-export const connectionBody = (d: ConnectionDraft): ImportFileConnectionBody => ({ ...fieldsOf(d), ...secretOf(d), hostKey: d.engine === "sftp" ? d.hostKey : null });
+const zipOf = (d: ConnectionDraft) => (d.zipPassword ? { zipPassword: d.zipPassword } : {});
+/** PUT …/connection's body: the secret and the zip password only when typed (else the stored ones stay). */
+export const connectionBody = (d: ConnectionDraft): ImportFileConnectionBody => ({ ...fieldsOf(d), ...secretOf(d), hostKey: d.engine === "sftp" ? d.hostKey : null, ...zipOf(d) });
 
 /** A test's or a preview's `connection`: the key expected is the confirmed one, else none (any key is shown). */
-export const typedConnection = (d: ConnectionDraft): ImportFileConnectionTyped => ({ ...fieldsOf(d), ...secretOf(d), hostKey: d.engine === "sftp" ? d.hostKey : null });
+export const typedConnection = (d: ConnectionDraft): ImportFileConnectionTyped => ({ ...fieldsOf(d), ...secretOf(d), hostKey: d.engine === "sftp" ? d.hostKey : null, ...zipOf(d) });
 
 /**
  * The body of a connection test: the server as typed and, when a location is known, only the parts a test looks at
  * (its path only; the API refuses any other key, such as a saved location's `readySeconds`).
  */
-export const testBody = (d: ConnectionDraft, location: Pick<ImportFileLocation, "path"> | null | undefined, date: string) =>
+export const testBody = (d: ConnectionDraft, location: Pick<ImportFileLocation, "path" | "package"> | null | undefined, date: string) =>
   ({ connection: typedConnection(d), ...(location ? { location: lookAt(location), date } : {}) });
 
-/** The part of a location a test or a detect looks at: its path (their routes refuse any other key, such as `readySeconds`). */
-export const lookAt = (l: Pick<ImportFileLocation, "path">) => ({ path: l.path });
+/** The part of a location a test or a detect looks at: its path and package (their routes refuse any other key, such as `readySeconds`). */
+export const lookAt = (l: Pick<ImportFileLocation, "path" | "package">) => ({ path: l.path, ...(l.package ? { package: l.package } : {}) });
 
 /** What changed from the saved server, besides the secret (whose emptiness means "keep"). */
 export const connectionDirty = (d: ConnectionDraft, saved: ImportFileConnectionDto | null): boolean => {
   const base = connectionDraftOf(saved);
-  return !saved || (["engine", "host", "port", "user", "tls", "auth", "timeout", "hostKey"] as const).some((k) => d[k] !== base[k]) || !!d.password || !!d.privateKey.trim();
+  return !saved || (["engine", "host", "port", "user", "tls", "auth", "timeout", "hostKey"] as const).some((k) => d[k] !== base[k]) || !!d.password || !!d.privateKey.trim() || !!d.zipPassword;
 };
 
 /** A host key fingerprint as OpenSSH prints it (SHA256:…). */
@@ -93,22 +97,45 @@ export const isFingerprint = (s: string) => HOST_KEY_FINGERPRINT.test(s);
 
 // ---- Where the file is
 
-export type LocationDraft = { path: string; ready: string };
-export const LOCATION_DEFAULT: LocationDraft = { path: "", ready: String(FILE_READY_SECONDS) };
+/** Where a date's file is; `zip`: it is a zip package, whose members `member` picks (one, or every matching one), maybe password-protected. */
+export type LocationDraft = { path: string; ready: string; zip: boolean; member: string; take: ZipTake; encrypted: boolean };
+export const LOCATION_DEFAULT: LocationDraft = { path: "", ready: String(FILE_READY_SECONDS), zip: false, member: "", take: "one", encrypted: false };
 export const locationDraftOf = (l?: ImportFileLocation): LocationDraft =>
-  (l ? { path: l.path, ready: String(l.readySeconds) } : LOCATION_DEFAULT);
+  (l ? { path: l.path, ready: String(l.readySeconds), zip: !!l.package, member: l.package?.member ?? "", take: l.package?.take ?? "one", encrypted: l.package?.encrypted ?? false } : LOCATION_DEFAULT);
 const int = (s: string) => (/^-?\d{1,4}$/.test(s.trim()) ? Number(s) : NaN);
 
-export type LocationErrors = Partial<Record<"path" | "ready", string>>;
+export type LocationErrors = Partial<Record<"path" | "ready" | "member" | "zipPassword", string>>;
 export function locationProblems(d: LocationDraft): LocationErrors {
   const e: LocationErrors = {};
   const p = locationProblem(d.path);
   if (p) e.path = p;
+  if (d.zip) {
+    const m = memberPatternProblem(d.member);
+    if (m) e.member = m;
+  }
   const r = int(d.ready);
   if (Number.isNaN(r) || r < 0 || r > FILE_READY_SECONDS_MAX) e.ready = `Use whole seconds, 0 to ${FILE_READY_SECONDS_MAX}.`;
   return e;
 }
-export const locationOf = (d: LocationDraft): ImportFileLocation => ({ path: d.path.trim(), readySeconds: int(d.ready) });
+export const locationOf = (d: LocationDraft): ImportFileLocation => ({
+  path: d.path.trim(), readySeconds: int(d.ready), ...(d.zip ? { package: { kind: "zip" as const, member: d.member.trim(), take: d.take, encrypted: d.encrypted } } : {}),
+});
+
+/**
+ * Why a password-protected zip can't be read as set: none typed and none stored (`stored`: the feed's server has one), or
+ * one too long; else null.
+ */
+export function zipPasswordProblem(d: Pick<LocationDraft, "zip" | "encrypted">, typed: string, stored: boolean): string | null {
+  if (!d.zip || !d.encrypted) return null;
+  if (typed.length > ZIP_PASSWORD_MAX) return `Keep the zip's password under ${ZIP_PASSWORD_MAX} characters.`;
+  return !typed && !stored ? "Enter the zip's password, or say it has none." : null;
+}
+
+/** The member names a File date resolves to, as the form's example says it; null while the pattern is wrong. */
+export function memberExample(d: Pick<LocationDraft, "member">, fileDate: string): string | null {
+  if (memberPatternProblem(d.member)) return null;
+  return `File date ${formatDate(appDayStart(fileDate))} ${fileDate.slice(0, 4)} → ${resolveMember(d.member, fileDate)}`;
+}
 
 /** The path a File date resolves to, as the form's example says it ("File date 29 Nov 2026 → /20261129/X_20261129.TXT"); null while the path is wrong. */
 export function locationExample(d: Pick<LocationDraft, "path">, fileDate: string): string | null {

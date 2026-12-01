@@ -13,6 +13,7 @@ import { LOCKS } from "../../kernel/locks";
 import { log } from "../../kernel/log";
 import { runJob, type RunJob } from "./engine";
 import { purgeKeptFiles } from "./files";
+import { packageLocks } from "./packages";
 import { importHeartbeat } from "./schema";
 
 export const BEAT_KEY = "worker";
@@ -52,6 +53,8 @@ export async function purgeImportFiles(client: Pick<SQL, "reserve">, now = Date.
 
 /** imports.run: one feed's run (scheduled: its pending dates; manual: the dates asked), engine.ts runJob. */
 export function importsHandlers(on: Tx, client: Pick<SQL, "reserve">): Partial<Record<QueueName, JobHandler>> {
+  // a zip package's download is shared by the feeds naming it, one at a time across worker processes (packages.ts)
+  packageLocks.client = client;
   return {
     "imports.beat": async () => {
       await beat(on);

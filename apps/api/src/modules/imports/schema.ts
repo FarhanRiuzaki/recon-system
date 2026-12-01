@@ -127,6 +127,8 @@ export const importChecks = pgTable("import_checks", {
   totals: jsonb("totals"),
   /** A report's own date as its header prints it (`REP DATE`, `Tanggal Laporan`): information only, null otherwise. */
   reportDate: date("report_date"),
+  /** A zip package's members this check read (spec 2026-12-01 §6): `{ list: ImportZipReadMemberDto[] (the first ZIP_MEMBERS_KEPT), total }`; null otherwise. */
+  members: jsonb("members"),
   message: text("message"),
   userId: uuid("user_id"),
 }, (t) => [

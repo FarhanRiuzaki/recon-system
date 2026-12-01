@@ -30,6 +30,7 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/imports/tests/integration/table.test.ts": "import-host's own stg_kai_host DDL, to check Adopt against the real thing",
   "src/modules/imports/tests/integration/file-feeds.test.ts": "import-biller's own stg_kai_biller DDL (adopted as it is), reads of the staging table and history a file feed wrote, and a history row as import-biller writes it",
   "src/modules/imports/tests/integration/report-feeds.test.ts": "reads of the staging table and history a report feed wrote (staging is not the app's database)",
+  "src/modules/imports/tests/integration/packages.test.ts": "reads of the staging tables and history zip package feeds wrote (staging is not the app's database)",
   "src/modules/imports/tests/integration/preview.test.ts": "a host feed's queries sent to the HISTORY_TLHIST stand-in (a source database, not ours) and the refused ones the SELECT check must stop",
   "src/modules/imports/tests/unit/monitor.test.ts": "source specs' SELECTs (text a source database runs, stored in a spec, never sent to ours) that Import Monitoring's readsTable matches against a feed's table",
   "src/modules/imports/tests/integration/monitoring.test.ts": "a snapshot source's SELECT in its spec (text a source database runs, never sent to ours), matched by Import Monitoring",

@@ -208,19 +208,20 @@ export type Revision = {
  * - a new key → inserted, unless another date's row holds it: a live one keeps it (already in the table, as a first
  *   load does), a deleted one is brought back into this date (the unique index has room for one row per key).
  * Every row of the date then belongs to the new batch; nothing is physically deleted. The table must have deleted_at.
- * Every stamp written is `stamp` (writeStamp: the writer's clock under writerLock, not the transaction's start). A
+ * `quiet`: columns written with a row but left out of the compare (a zip package's source_member: a row otherwise the
+ * same keeps its old value; one updated for another column takes the new one). Every stamp written is `stamp` (writeStamp: the writer's clock under writerLock, not the transaction's start). A
  * first load of a date on a prepared table goes through here too (`earlier` holds no row), so a key deleted under
  * another date is brought back rather than skipped. Linear in the date's rows: the date's rows are read once and hash
  * joined with every row read again in one statement; the other lookups go through the unique and primary key indexes.
  */
-export async function revise(on: Tx, t: ImportTable, rows: Record<string, string | null>[], earlier: string[], historyId: string | null, stamp: string | null): Promise<Revision> {
+export async function revise(on: Tx, t: ImportTable, rows: Record<string, string | null>[], earlier: string[], historyId: string | null, stamp: string | null, quiet: readonly string[] = []): Promise<Revision> {
   const cols = t.columns;
   const keyCols = t.dedupe.map((d) => ({ c: colOf(t, d.column), normalize: d.normalize }));
   const shape = `${cols.map((c) => `${q(c.name)} text`).join(", ")}`;
   const typed = (c: ImportColumn) => `(k.${q(c.name)})::${columnType(c)}`;
   // 1. the date's own rows by key: a hash join on the canonical key texts (the date's rows through their batch index)
   const mineSql = `WITH m AS MATERIALIZED (SELECT * FROM ${tableRef(t)} t WHERE t.file_history_id IN (SELECT jsonb_array_elements_text($E$::text::jsonb)::uuid)) `
-    + `SELECT k.i, m.uuid::text AS uuid, m.deleted_at IS NOT NULL AS gone, (${cols.map((c) => `m.${q(c.name)} IS DISTINCT FROM ${typed(c)}`).join(" OR ")}) AS changed `
+    + `SELECT k.i, m.uuid::text AS uuid, m.deleted_at IS NOT NULL AS gone, (${cols.filter((c) => !quiet.includes(c.name)).map((c) => `m.${q(c.name)} IS DISTINCT FROM ${typed(c)}`).join(" OR ")}) AS changed `
     + `FROM jsonb_to_recordset($K$::text::jsonb) AS k(i int, ${shape}) JOIN m ON ${keyCols.map(({ c, normalize }) => `${keyText(c, normalize, `m.${q(c.name)}`)} = ${keyText(c, normalize, typed(c))}`).join(" AND ")}`;
   const [beforeE, afterE] = mineSql.split("$E$") as [string, string];
   const [midK, endK] = afterE.split("$K$") as [string, string];

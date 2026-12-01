@@ -30,7 +30,7 @@ export async function xactLock(tx: Tx, name: LockName): Promise<void> {
  * Two-key advisory locks (`pg_advisory_xact_lock(int, int)`): first key = the kind of object, second = a hash of its
  * id. PostgreSQL keeps the two-key space apart from the one-bigint space of LOCKS, so neither can collide with the other.
  */
-const LOCK_KINDS = { config: 1, source: 2, sourceFields: 3, connectorToken: 4, postingGroups: 5, importFeed: 6 } as const;
+const LOCK_KINDS = { config: 1, source: 2, sourceFields: 3, connectorToken: 4, postingGroups: 5, importFeed: 6, importPackage: 7 } as const;
 
 /**
  * Takes the lock of recon config `configId` until `tx` ends (spec §9 run tick, step 1): one config never runs twice at
@@ -95,4 +95,17 @@ export async function postingGroupsLock(tx: Tx, configId: string, mode: "shared"
   await tx.execute(mode === "shared"
     ? sql`select pg_advisory_xact_lock_shared(${LOCK_KINDS.postingGroups}::int, hashtext(${configId}))`
     : sql`select pg_advisory_xact_lock(${LOCK_KINDS.postingGroups}::int, hashtext(${configId}))`);
+}
+
+/**
+ * The session lock of one import zip package's download (modules/imports/packages.ts: one server, user, path and File
+ * date): taken without waiting on a connection reserved for it, so no transaction stays open while the zip downloads.
+ * True when taken; held until importPackageUnlock on the same connection (or the connection's end).
+ */
+export async function tryImportPackageLock(conn: Tx, key: string): Promise<boolean> {
+  const [r] = await conn.execute<{ ok: boolean }>(sql`select pg_try_advisory_lock(${LOCK_KINDS.importPackage}::int, hashtext(${key})) as ok`);
+  return !!r?.ok;
+}
+export async function importPackageUnlock(conn: Tx, key: string): Promise<void> {
+  await conn.execute(sql`select pg_advisory_unlock(${LOCK_KINDS.importPackage}::int, hashtext(${key}))`);
 }

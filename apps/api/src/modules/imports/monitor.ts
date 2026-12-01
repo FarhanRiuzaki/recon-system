@@ -3,6 +3,7 @@
 // import_runs, the history's PROCESSING rows and the latest checks). `snapshot` reads it all once for every feed (feeds
 // are few, every read is bounded by them and by the window of MIS dates); the Monitoring endpoints (monitoring.ts) build
 // on it, so a state reads the same everywhere.
+import type { ImportZipReadMemberDto } from "@starterkit/shared/contracts/import-zip";
 import { and, desc, eq, gte, inArray, lte, ne, or, sql } from "drizzle-orm";
 import type { Page } from "@starterkit/shared/contracts/common";
 import type { ImportReportTotalsResult } from "@starterkit/shared/contracts/import-report";
@@ -42,6 +43,8 @@ const checkDto = (r: CheckRow): ImportCheckDto => ({
   file: r.fileName !== null && r.fileHash !== null ? { name: r.fileName, size: r.fileSize ?? 0, hash: r.fileHash } : null,
   totals: (r.totals as ImportReportTotalsResult | null) ?? null,
   reportDate: r.reportDate ?? null,
+  members: (r.members as { list: ImportZipReadMemberDto[] } | null)?.list ?? null,
+  membersTotal: (r.members as { total: number } | null)?.total ?? null,
 });
 type HistoryRow = ReturnType<typeof history>["$inferSelect"];
 const historyDto = (r: HistoryRow): ImportHistoryDto => ({

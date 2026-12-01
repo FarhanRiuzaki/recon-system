@@ -33,6 +33,7 @@ import { DateFields, HistoryFields, NameField, SETTINGS_SCHEMA, settingsLabels, 
 import { CONNECTION_LABELS, ServerFields, ServerTest } from "./file-connection";
 import {
   connectionBody, type ConnectionDraft, connectionDraftOf, dueDayText, connectionProblems, type LocationDraft, LOCATION_DEFAULT, locationOf, locationProblems, readProblems, readSummary, typedConnection,
+  zipPasswordProblem,
 } from "./file-model";
 import { FilePreview } from "./file-preview";
 import { LOCATION_LABELS, LocationFields, ReadTheFile } from "./file-source";
@@ -83,7 +84,9 @@ export function CreateFileFeed() {
 
   const values = f.values;
   const connErrors = tried[0] ? connectionProblems(conn, { stored: false }) : {};
-  const locErrors = tried[1] ? locationProblems(loc) : {};
+  const zipWhy = zipPasswordProblem(loc, conn.zipPassword, false);
+  const locAll = { ...locationProblems(loc), ...(zipWhy ? { zipPassword: zipWhy } : {}) };
+  const locErrors = tried[1] ? locAll : {};
   const readErrors = tried[2] ? readProblems(read) : {};
   const tableErrors = tried[3] ? validateDraft(draft, [FILE_CARD], "file") : {};
   const location = Object.keys(locationProblems(loc)).length ? null : locationOf(loc);
@@ -120,7 +123,7 @@ export function CreateFileFeed() {
     f.set("graceMinutes", String(p.due.graceMinutes));
     f.set("dueDays", String(p.due.days));
     if (!values.name.trim()) f.set("name", `${BILLER_FILE_PRESETS[key].label} biller`);
-    setLoc({ path: p.location.path, ready: String(p.location.readySeconds) });
+    setLoc({ ...LOCATION_DEFAULT, path: p.location.path, ready: String(p.location.readySeconds) });
     setRead(p.read);
     setCrons([...p.schedule.crons]);
     setDraft((d) => billerLayout({ ...d, name: "" }, key));
@@ -152,7 +155,8 @@ export function CreateFileFeed() {
     // the feed exists from here on: a step that fails leaves it to its tab, which says why
     setDone(true);
     try {
-      await api(feedUrl(feed.id, "connection"), { method: "PUT", body: JSON.stringify(connectionBody(conn)) });
+      // the zip's password goes with the server only when the file is a password-protected zip
+      await api(feedUrl(feed.id, "connection"), { method: "PUT", body: JSON.stringify(connectionBody(loc.zip && loc.encrypted ? conn : { ...conn, zipPassword: "" })) });
     } catch (e) {
       toast.error(`Created ${feed.name}, but its server isn't saved: ${errorText(e)}`);
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
@@ -198,7 +202,7 @@ export function CreateFileFeed() {
       const ok = f.check([...STEP1]);
       if (f.errors.historySource) setAdvancedOpen(true);
       if (!ok) return;
-      if (Object.keys(locationProblems(loc)).length) { focusFirst(); return; }
+      if (Object.keys(locAll).length) { focusFirst(); return; }
       go(2);
       return;
     }
@@ -262,7 +266,8 @@ export function CreateFileFeed() {
                 </Field>
               </FormSection>
               <FormSection title="Location" description="Where one File date's file is on the server. One file per date: several matching files fail the date, naming them.">
-                <LocationFields d={loc} onChange={setLoc} errors={locErrors} idPrefix="nff" />
+                <LocationFields d={loc} onChange={setLoc} errors={locErrors} idPrefix="nff"
+                  zip={{ password: conn.zipPassword, onPassword: (p) => setConn((c) => ({ ...c, zipPassword: p })), stored: false, connection: typed }} />
                 {location && <ServerTest d={conn} onChange={setConn} location={location} idPrefix="nff-loc" />}
               </FormSection>
               <FormSection title="Dates" description="Which File dates the feed keeps complete, and when a date counts as late or missing.">
@@ -301,7 +306,7 @@ export function CreateFileFeed() {
               <WizardReview title="New feed" rows={[
                 { id: "name", label: "Name", value: values.name.trim(), action: edit(0, "the name") },
                 { id: "server", label: "Server", value: <>{FILE_ENGINE_LABEL[conn.engine]} <span className="font-mono">{conn.user.trim()}@{conn.host.trim()}:{conn.port}</span>{conn.engine === "sftp" ? `, signs in with ${conn.auth === "key" ? "a private key" : "a password"}` : conn.tls ? ", explicit TLS" : ", plain FTP"}</>, action: edit(0, "the server") },
-                { id: "location", label: "Location", value: <span className="font-mono">{loc.path.trim()}</span>, action: edit(1, "the location") },
+                { id: "location", label: "Location", value: <><span className="font-mono">{loc.path.trim()}</span>{loc.zip && <>, a zip: {loc.take === "one" ? "its member" : "every member matching"} <span className="font-mono">{loc.member.trim()}</span>{loc.encrypted ? ", with a password" : ""}</>}</>, action: edit(1, "the location") },
                 { id: "dates", label: "Dates", value: `File dates from ${values.startDate}; due ${dueDayText(Number(values.dueDays))} at ${values.dueTime} (${APP_TIME_ZONE_LABEL}), plus ${values.graceMinutes} minutes`, action: edit(1, "the dates") },
                 { id: "history", label: "History", value: <span className="font-mono">{values.historySource}</span>, action: edit(1, "the history source") },
                 { id: "read", label: "Reading", value: readSummary(read), action: edit(2, "how the file is read") },

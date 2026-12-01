@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
-  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, dueDayText, fileSpecWith, invalidNames, locationExample, locationOf, locationProblems, lookAt, readProblems, testBody, typedConnection, withEngine,
+  columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, dueDayText, fileSpecWith, invalidNames, LOCATION_DEFAULT, locationDraftOf, locationExample, locationOf, locationProblems, lookAt,
+  memberExample, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -30,20 +31,41 @@ describe("the server form", () => {
   });
 
   it("is dirty when a field or a secret is typed, not for the secret field left empty", () => {
-    const saved = { id: "c", feedId: "f", engine: "ftp" as const, host: "h", port: 21, user: "u", tls: true, auth: "password" as const, connectTimeoutSeconds: 15, hostKey: null, updatedAt: "" };
+    const saved = { id: "c", feedId: "f", engine: "ftp" as const, host: "h", port: 21, user: "u", tls: true, auth: "password" as const, connectTimeoutSeconds: 15, hostKey: null, zipPassword: false, updatedAt: "" };
     expect(connectionDirty(connectionDraftOf(saved), saved)).toBe(false);
     expect(connectionDirty({ ...connectionDraftOf(saved), password: "x" }, saved)).toBe(true);
     expect(connectionDirty({ ...connectionDraftOf(saved), tls: false }, saved)).toBe(true);
+    expect(connectionDirty({ ...connectionDraftOf(saved), zipPassword: "z" }, saved)).toBe(true);
+  });
+
+  it("a zip password goes only when typed", () => {
+    expect("zipPassword" in connectionBody(typed)).toBe(false);
+    expect(connectionBody({ ...typed, zipPassword: "z" }).zipPassword).toBe("z");
+    expect(typedConnection({ ...typed, zipPassword: "z" }).zipPassword).toBe("z");
   });
 });
 
 describe("the location and the reading", () => {
   it("a path's problems and the example of a File date (the date in the file's name, no offset)", () => {
-    expect(locationProblems({ path: "/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt", ready: "60" })).toEqual({});
-    expect(locationProblems({ path: "/out*/x", ready: "-1" })).toMatchObject({ path: expect.any(String), ready: expect.any(String) });
+    expect(locationProblems({ ...LOCATION_DEFAULT, path: "/{yyyyMMdd}/MEGA_KAI_{yyyyMMdd}.txt", ready: "60" })).toEqual({});
+    expect(locationProblems({ ...LOCATION_DEFAULT, path: "/out*/x", ready: "-1" })).toMatchObject({ path: expect.any(String), ready: expect.any(String) });
     expect(locationExample({ path: "CXRM010_MD{ddMMyyyy}*.TXT" }, "2026-10-04")).toBe("File date 4 Oct 2026 → CXRM010_MD04102026*.TXT");
-    expect(locationOf({ path: " /a/{yyMMdd}.txt ", ready: "0" })).toEqual({ path: "/a/{yyMMdd}.txt", readySeconds: 0 });
+    expect(locationOf({ ...LOCATION_DEFAULT, path: " /a/{yyMMdd}.txt ", ready: "0" })).toEqual({ path: "/a/{yyMMdd}.txt", readySeconds: 0 });
     expect(dueDayText(1)).toBe("the next day");
+  });
+
+  it("a zip package (spec 2026-12-01 §6): its member pattern checked, resolved for a File date, its password asked for once", () => {
+    const zip = { ...LOCATION_DEFAULT, path: "/out/{yyyyMMdd}/PKG_{ddMMyyyy}.zip", ready: "0", zip: true, member: "BPJS_{ddMMyyyy}.RTG", take: "all" as const, encrypted: true };
+    expect(locationProblems(zip)).toEqual({});
+    expect(locationOf(zip)).toEqual({ path: "/out/{yyyyMMdd}/PKG_{ddMMyyyy}.zip", readySeconds: 0, package: { kind: "zip", member: "BPJS_{ddMMyyyy}.RTG", take: "all", encrypted: true } });
+    expect(locationDraftOf(locationOf(zip))).toEqual(zip);
+    expect(locationProblems({ ...zip, member: "../x.txt" }).member).toContain("never a path out of it");
+    expect(locationProblems({ ...zip, member: "" }).member).toBe("Enter the name of the member the feed reads.");
+    expect(memberExample(zip, "2026-11-30")).toBe("File date 30 Nov 2026 → BPJS_30112026.RTG");
+    expect(zipPasswordProblem(zip, "", false)).toBe("Enter the zip's password, or say it has none.");
+    expect(zipPasswordProblem(zip, "", true)).toBeNull();
+    expect(zipPasswordProblem({ ...zip, encrypted: false }, "", false)).toBeNull();
+    expect(lookAt(locationOf(zip))).toEqual({ path: zip.path, package: { kind: "zip", member: "BPJS_{ddMMyyyy}.RTG", take: "all", encrypted: true } });
     expect(dueDayText(3)).toBe("3 days later");
   });
 

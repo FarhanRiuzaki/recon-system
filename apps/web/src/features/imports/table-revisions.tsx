@@ -19,7 +19,7 @@ import { importTableStatus } from "@/lib/shared/queries-imports";
 import { feedUrl } from "./feed-api";
 import { correctableKeyColumns, dedupeText, DEDUPE_MAX } from "./table-model";
 import { IMPORTS_KEY, useTableStatus } from "./use-imports";
-import { batchDateTerm } from "@starterkit/shared/import-files";
+import { batchDateTerm, SOURCE_MEMBER } from "@starterkit/shared/import-files";
 
 /** What the dedupe key is for, said where it is changed (spec 2026-11-30 §8). */
 const KEY_PURPOSE = "The dedupe key is how a transaction is recognised when its date is read again: a row with the same key is the same transaction, "
@@ -37,6 +37,7 @@ export function TableRevisions({ feed, manage, dirty }: { feed: ImportFeedDto; m
   const status = useTableStatus(feed.id);
   const loading = useDelayedFlag(status.isPending);
   const [preparing, setPreparing] = useState(false);
+  const [preparingMembers, setPreparingMembers] = useState(false);
   const [changing, setChanging] = useState(false);
   const opener = useRef<HTMLElement | null>(null);
   const s = status.data;
@@ -45,6 +46,9 @@ export function TableRevisions({ feed, manage, dirty }: { feed: ImportFeedDto; m
   const prepareReason = !manage ? "Only someone who manages imports prepares a table." : saveFirst ?? (!s ? "Reading the table's state." : !s.exists ? `The staging database has no table ${t.name}.` : ready ? "The table is prepared." : null);
   const changeReason = !manage ? "Only someone who manages imports changes the dedupe key." : saveFirst ?? (s && !s.exists ? `The staging database has no table ${t.name}.` : null);
   const open = (set: (v: boolean) => void) => { opener.current = activeElement(); set(true); };
+  // a zip package's table (spec 2026-12-01 §6): source_member says which member each row came from
+  const members = s?.members;
+  const membersReason = !manage ? "Only someone who manages imports prepares a table." : saveFirst ?? (!s ? "Reading the table's state." : !s.exists ? `The staging database has no table ${t.name}.` : null);
 
   const revisionsText = status.error ? <span className="text-down-ink">Couldn&apos;t read the table: {errorText(status.error)}</span>
     : !s ? (loading ? <Skeleton className="h-4 w-48" /> : null)
@@ -61,11 +65,17 @@ export function TableRevisions({ feed, manage, dirty }: { feed: ImportFeedDto; m
       <Facts items={[
         ["Revisions", revisionsText],
         ["Dedupe key", <span key="k" className="font-mono text-mono">{dedupeText(t.dedupe)}</span>],
+        ...(members === undefined || members === null ? [] : [["Zip members", members
+          ? <>Prepared: each row says its member in <span className="font-mono">source_member</span>.</>
+          : <span className="text-degraded-ink">Not prepared: a feed reading every matching member can&apos;t load until it is.</span>] as const]),
       ]} />
       {status.error && <div><Button type="button" variant="secondary" size="sm" onClick={() => void status.refetch()}>Read again</Button></div>}
       <div className="flex flex-wrap gap-2">
         {!ready && (
           <BlockedButton type="button" variant="secondary" reason={prepareReason} onClick={() => open(setPreparing)}>Prepare for revisions…</BlockedButton>
+        )}
+        {members === false && (
+          <BlockedButton type="button" variant="secondary" reason={membersReason} onClick={() => open(setPreparingMembers)}>Prepare for zip members…</BlockedButton>
         )}
         <BlockedButton type="button" variant="secondary" reason={changeReason} onClick={() => open(setChanging)}>Change dedupe key…</BlockedButton>
       </div>
@@ -90,6 +100,25 @@ export function TableRevisions({ feed, manage, dirty }: { feed: ImportFeedDto; m
             toast(`Prepared ${t.name} for revisions.`);
           }} />
       )}
+      {preparingMembers && (
+        <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setPreparingMembers(false); }} auditFields={false} reasons={[]}
+          title={`Prepare ${t.name} for zip members`}
+          description="Adds the source_member column to the table in the staging database, so each row a zip's members load says which member it came from."
+          impact={["A nullable column without a default: the table isn't rewritten and its rows stay as they are, without a member.",
+            "Recons and sources reading the table keep working."]}
+          actionLabel="Prepare table"
+          onCloseAutoFocus={(e) => { e.preventDefault(); focusBack(opener.current); }}
+          onConfirm={async () => {
+            let next: ImportTableStatusDto;
+            try {
+              next = await api<ImportTableStatusDto>(feedUrl(feed.id, "table/members"), { method: "POST" });
+            } catch (x) {
+              throw new Error(errorText(x)); // shown in the dialog
+            }
+            qc.setQueryData(importTableStatus(feed.id).key, next);
+            toast(`Prepared ${t.name} for zip members.`);
+          }} />
+      )}
       {changing && <DedupeDialog feed={feed} table={t} onClose={() => setChanging(false)} opener={opener}
         onChanged={async () => { await qc.invalidateQueries({ queryKey: IMPORTS_KEY }); }} />}
     </section>
@@ -105,16 +134,19 @@ function DedupeDialog({ feed, table, opener, onClose, onChanged }: {
   feed: ImportFeedDto; table: ImportTable; opener: { readonly current: HTMLElement | null }; onClose: () => void; onChanged: () => Promise<void>;
 }) {
   const [key, setKey] = useState<ImportTable["dedupe"]>(table.dedupe);
+  // a zip package feed reading every matching member may key on the member too (spec 2026-12-01 §6)
+  const memberKey = feed.spec.kind === "file" && feed.spec.location?.package?.take === "all";
+  const keyTable: ImportTable = memberKey ? { ...table, columns: [...table.columns, { name: SOURCE_MEMBER, type: "varchar", required: false }] } : table;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [clashes, setClashes] = useState<ImportDedupeDto["clashes"] | null>(null);
   const inKey = (c: string) => key.find((d) => d.column === c);
   // the key in the table's column order, so the index reads like the table
   const toggle = (c: string) => setKey((k) => (k.some((d) => d.column === c) ? k.filter((d) => d.column !== c)
-    : table.columns.flatMap((x) => (x.name === c ? [{ column: c, normalize: false }] : k.filter((d) => d.column === x.name)))));
+    : keyTable.columns.flatMap((x) => (x.name === c ? [{ column: c, normalize: false }] : k.filter((d) => d.column === x.name)))));
   const normalize = (c: string) => setKey((k) => k.map((d) => (d.column === c ? { ...d, normalize: !d.normalize } : d)));
   const same = canonicalJson(key) === canonicalJson(table.dedupe);
-  const correctable = correctableKeyColumns(table, key);
+  const correctable = correctableKeyColumns(keyTable, key);
   const reason = !key.length ? "Choose at least one column." : key.length > DEDUPE_MAX ? `A key takes at most ${DEDUPE_MAX} columns.` : same ? "This is the key the table has." : null;
 
   async function submit(e: FormEvent) {
@@ -146,7 +178,7 @@ function DedupeDialog({ feed, table, opener, onClose, onChanged }: {
           </DialogHeader>
           <DialogBody className="grid gap-4">
             <ul aria-label="Columns of the key" className="scroll-quiet grid max-h-80 divide-y divide-line overflow-y-auto">
-              {table.columns.map((c) => {
+              {keyTable.columns.map((c) => {
                 const part = inKey(c.name);
                 const text = c.type === "varchar" || c.type === "char";
                 return (
@@ -165,6 +197,7 @@ function DedupeDialog({ feed, table, opener, onClose, onChanged }: {
                 );
               })}
             </ul>
+            {memberKey && <p className="text-caption text-fg-3"><span className="font-mono">{SOURCE_MEMBER}</span> is the zip member a row came from: in the key, each member keeps its own rows of one key.</p>}
             <p className="text-body-sm text-fg-2">New key: <span className="font-mono text-mono">{key.length ? dedupeText(key) : "none"}</span></p>
             {correctable.length > 0 ? <Notice tone="warn">{correctable.join(", ")} {correctable.length === 1 ? "is" : "are"} in the key. {CORRECTABLE}</Notice>
               : <p className="text-caption text-fg-3">{CORRECTABLE}</p>}

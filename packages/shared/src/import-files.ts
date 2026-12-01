@@ -127,6 +127,62 @@ export function nameMatches(pattern: string, name: string): boolean {
   return i === p.length;
 }
 
+// ---- Packages (spec §6, stage 3): one zip per File date at the location; each feed takes its members by a name pattern.
+
+/** How many of the matching members a feed takes: exactly one (one file → one table) or every one (many files → one table). */
+export const ZIP_TAKE = ["one", "all"] as const;
+export type ZipTake = (typeof ZIP_TAKE)[number];
+/** A zip's password at most (stored encrypted with the feed's server secret, never answered). */
+export const ZIP_PASSWORD_MAX = 256;
+/** Members a zip may list at most (more: refused before anything is read). */
+export const ZIP_MEMBERS_MAX = 1000;
+/** A member's uncompressed bytes over its compressed ones at most, past its first megabyte: more is a zip bomb. */
+export const ZIP_RATIO_MAX = 500;
+/** A member name a screen or a sample names at most (a longer one is refused by the reader). */
+export const ZIP_MEMBER_NAME_MAX = 1024;
+/** A check keeps the first this many members it read (their count beside them). */
+export const ZIP_MEMBERS_KEPT = 200;
+/** The system column a package feed's rows carry: the name of the member each row was read from. */
+export const SOURCE_MEMBER = "source_member";
+/** The history row's file name for a package's members at most (import_file_history.file_name); the check row lists them all. */
+const PACKAGE_NAME_MAX = 1000;
+
+/** Why a member name pattern can't be used, or null: date tokens as in a path, `*` for an unknown part, no control character or backslash, never a path out of the zip. */
+export function memberPatternProblem(pattern: string): string | null {
+  const p = pattern.trim();
+  if (!p) return "Enter the name of the member the feed reads.";
+  if (p.length > FILE_NAME_PATTERN_MAX) return `Keep the member's name under ${FILE_NAME_PATTERN_MAX} characters.`;
+  if (/[\u0000-\u001f\\]/.test(p)) return "The member's name has a character a zip name can't hold (a control character or a backslash).";
+  if (p.startsWith("/") || p.split("/").some((s) => s === "." || s === "..")) return "A member's name is a name inside the zip, never a path out of it (no leading /, no .. or .).";
+  for (const m of p.matchAll(TOKEN)) if (!TOKEN_BODY.test(m[1]!) || !DATE_PART.test(m[1]!)) return `{${m[1]}} isn't a date token. Use parts like {yyyyMMdd}, {ddMMyyyy}, {ddMMyy} or {yyMMdd}.`;
+  if (/[{}]/.test(p.replace(TOKEN, ""))) return "A { or } isn't closed.";
+  if ((p.match(/\*/g)?.length ?? 0) > FILE_NAME_STARS_MAX) return `Use at most ${FILE_NAME_STARS_MAX} * in the member's name.`;
+  return null;
+}
+
+/** A member name pattern's date tokens filled with the File date. */
+export const resolveMember = (pattern: string, fileDate: string): string => pattern.trim().replace(TOKEN, (_, body: string) => tokenText(body, fileDate));
+
+/** Whether a file name is a zip's (a nested zip is refused, and a sample picked on the computer is read as a package). */
+export const isZipName = (name: string): boolean => /\.zip$/i.test(name.trim());
+
+/**
+ * The file name a package's version records in history (import_file_history.file_name, as the history rows of a plain
+ * file name its file): the zip's name and the members read, "PKG.zip: A.TXT, B.TXT", cut with "(+N more)" past 1,000
+ * characters (the date's check lists every member).
+ */
+export function packageFileName(zip: string, members: readonly string[]): string {
+  const full = `${zip}: ${members.join(", ")}`;
+  if (full.length <= PACKAGE_NAME_MAX) return full;
+  const kept: string[] = [];
+  for (const m of members) {
+    const next = `${zip}: ${[...kept, m].join(", ")} (+${members.length - kept.length - 1} more)`;
+    if (next.length > PACKAGE_NAME_MAX) break;
+    kept.push(m);
+  }
+  return `${zip}: ${kept.join(", ")}${kept.length ? " " : ""}(+${members.length - kept.length} more)`;
+}
+
 /** The default history source of a file feed named `name`: its first word in upper case + _FILE ("BPJS files" → BPJS_FILE). */
 export function defaultFileHistorySource(name: string): string {
   const w = (name.trim().split(/\s+/)[0] ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");

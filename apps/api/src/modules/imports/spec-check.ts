@@ -2,6 +2,7 @@
 // incomplete while its scheduler is off. A problem is a 400 that names its part.
 import type { ImportDbFeedSpec, ImportFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
 import { codeRulesFromQuery, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
+import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
 import { ApiError } from "../../kernel/errors";
 import { checkSelect, ConnectorError } from "../ingest";
 import { compileAll } from "./mapping";
@@ -56,18 +57,21 @@ function cards(qs: NonNullable<ImportDbFeedSpec["queries"]>): void {
 }
 
 /** A table definition: each column once, no system column, sizes that make sense, a dedupe key of its columns. */
-function tableChecks(t: ImportFeedSpec["table"]): void {
+/** `memberKey`: the dedupe key may name source_member (a zip package feed taking every matching member, spec 2026-12-01 §6). */
+function tableChecks(t: ImportFeedSpec["table"], memberKey = false): void {
   if (t) {
     const names = t.columns.map((c) => c.name);
     const dup = names.find((n, i) => names.indexOf(n) !== i);
     if (dup) throw bad(`Table: the column ${dup} is listed twice.`);
     const sys = names.find((n) => (SYSTEM_COLUMNS as readonly string[]).includes(n));
     if (sys) throw bad(`Table: ${sys} is added to every table on its own; leave it out.`);
+    if (names.includes(SOURCE_MEMBER)) throw bad(`Table: ${SOURCE_MEMBER} is added on its own to a table a zip package's members load; use another name.`);
     for (const c of t.columns) {
       if (c.type === "numeric" && c.scale !== undefined && c.precision !== undefined && c.scale > c.precision) throw bad(`Table: ${c.name} has more decimals than digits.`);
       if (c.type === "char" && c.length === undefined) throw bad(`Table: ${c.name} is char: give its length.`);
     }
-    const missing = t.dedupe.find((d) => !names.includes(d.column));
+    if (!memberKey && t.dedupe.some((d) => d.column === SOURCE_MEMBER)) throw bad(`Table: only a feed reading every matching member of a zip may have ${SOURCE_MEMBER} in its dedupe key.`);
+    const missing = t.dedupe.find((d) => !names.includes(d.column) && !(memberKey && d.column === SOURCE_MEMBER));
     if (missing) throw bad(`Table: the dedupe key's column ${missing.column} isn't a column of the table.`);
   }
 }
@@ -75,7 +79,7 @@ function tableChecks(t: ImportFeedSpec["table"]): void {
 export function checkSpec(spec: ImportFeedSpec): void {
   if (spec.kind === "file") {
     // a file feed (spec 2026-12-01): one mapping over the file's columns into its table
-    tableChecks(spec.table);
+    tableChecks(spec.table, memberKeyAllowed(spec));
     if (spec.mapping) mapping("Mapping", spec.mapping, spec.table);
     if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
     return;
@@ -98,3 +102,6 @@ export function checkSpec(spec: ImportFeedSpec): void {
   }
   if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
 }
+
+/** Whether a feed's dedupe key may name source_member: a zip package feed taking every matching member (spec 2026-12-01 §6). */
+export const memberKeyAllowed = (spec: ImportFeedSpec): boolean => spec.kind === "file" && spec.location?.package?.take === "all";

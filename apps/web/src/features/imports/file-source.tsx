@@ -21,7 +21,10 @@ import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { feedUrl, misDate } from "./feed-api";
-import { connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, dueDayText, invalidNames, lookAt, READ_DEFAULT, type ReadErrors, readProblems, totalsState } from "./file-model";
+import {
+  connectionBody, connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, dueDayText, invalidNames, lookAt,
+  READ_DEFAULT, type ReadErrors, readProblems, totalsState, zipPasswordProblem,
+} from "./file-model";
 import { ServerTest } from "./file-connection";
 import { useFeedConnection } from "./file-connection-query";
 import type { FileFeed } from "./import-model";
@@ -30,12 +33,18 @@ import { IMPORTS_KEY } from "./use-imports";
 
 // the report editor carries the report engine: loaded when a print report is read, outside the wizard's first load
 const ReportRead = dynamic(() => import("./report-read").then((m) => m.ReportRead), { ssr: false, loading: () => <div className="h-64" /> });
+// a zip package's settings and members (stage 3): loaded once a location is shown
+const PackageFields = dynamic(() => import("./package-fields").then((m) => m.PackageFields), { ssr: false, loading: () => <div className="h-8" /> });
+const SampleMember = dynamic(() => import("./package-fields").then((m) => m.SampleMember), { ssr: false });
 
-export const LOCATION_LABELS: Record<keyof LocationErrors, string> = { path: "Path", ready: "Ready after" };
+export const LOCATION_LABELS: Record<keyof LocationErrors, string> = { path: "Path", ready: "Ready after", member: "Members to read", zipPassword: "Zip password" };
+
+/** A zip package's password field and where its members are listed from (LocationFields' `zip`). */
+export type ZipProps = { password: string; onPassword: (p: string) => void; stored: boolean; feedId?: string; connection?: ImportFileConnectionTyped | null };
 export const READ_LABELS: Record<keyof ReadErrors, string> = { format: "How the file is read", columns: "Column names" };
 
 /** The location's fields and the path yesterday's File date resolves to. */
-export function LocationFields({ d, onChange, errors, idPrefix }: { d: LocationDraft; onChange: (d: LocationDraft) => void; errors: LocationErrors; idPrefix: string }) {
+export function LocationFields({ d, onChange, errors, idPrefix, zip }: { d: LocationDraft; onChange: (d: LocationDraft) => void; errors: LocationErrors; idPrefix: string; zip: ZipProps }) {
   const id = (k: string) => `${idPrefix}-${k}`;
   const example = locationExample(d, misDate());
   return (
@@ -48,6 +57,7 @@ export function LocationFields({ d, onChange, errors, idPrefix }: { d: LocationD
       <Field id={id("ready")} label="Ready after" required error={errors.ready} note="A file is read once its size held this long, so a file still being uploaded is never read half. 0: read at once.">
         <InputAffix id={id("ready")} value={d.ready} inputMode="numeric" suffix="seconds" onChange={(e) => onChange({ ...d, ready: e.target.value })} className="md:w-36" />
       </Field>
+      <PackageFields d={d} onChange={onChange} errors={errors} idPrefix={idPrefix} {...zip} location={Object.keys(locationProblems(d)).length ? null : locationOf(d)} />
     </div>
   );
 }
@@ -61,9 +71,11 @@ const READ_MODES = [{ value: "table", label: "Delimited or fixed width" }, { val
  * server, or a new feed's as typed), what detect proposes and the columns' names, which the user may change. `onRead`
  * gets the reading to keep (null: none yet, after switching what the file is).
  */
-export function ReadTheFile({ read, onRead, location, feedId, connection, idPrefix, errors = {}, canChange = true }: {
-  read: ImportFileRead | null; onRead: (r: ImportFileRead | null) => void; location: Pick<ImportFileLocation, "path"> | null;
+export function ReadTheFile({ read, onRead, location, feedId, connection, idPrefix, errors = {}, canChange = true, zipPassword }: {
+  read: ImportFileRead | null; onRead: (r: ImportFileRead | null) => void; location: Pick<ImportFileLocation, "path" | "package"> | null;
   feedId?: string; connection?: ImportFileConnectionTyped | null; idPrefix: string; errors?: ReadErrors; canChange?: boolean;
+  /** A saved feed's zip password typed on the form and not saved yet: used for this read only. */
+  zipPassword?: string;
 }) {
   const [mode, setMode] = useState<ReadMode>(read?.format.kind === "report" ? "report" : "table");
   const [date, setDate] = useState(misDate());
@@ -75,8 +87,8 @@ export function ReadTheFile({ read, onRead, location, feedId, connection, idPref
     <div className="grid gap-4">
       {canChange && <Segmented label="What the file is" value={mode} onChange={pick} options={READ_MODES} />}
       {mode === "report"
-        ? <ReportRead read={read} onRead={onRead} location={location} feedId={feedId} connection={connection} idPrefix={idPrefix} canChange={canChange} date={date} onDate={setDate} />
-        : <TableRead read={read} onRead={onRead} location={location} feedId={feedId} connection={connection} idPrefix={idPrefix} canChange={canChange} date={date} onDate={setDate} />}
+        ? <ReportRead read={read} onRead={onRead} location={location} feedId={feedId} connection={connection} idPrefix={idPrefix} canChange={canChange} date={date} onDate={setDate} zipPassword={zipPassword} />
+        : <TableRead read={read} onRead={onRead} location={location} feedId={feedId} connection={connection} idPrefix={idPrefix} canChange={canChange} date={date} onDate={setDate} zipPassword={zipPassword} />}
       {(errors.format || errors.columns) && <div id={`${idPrefix}-columns`} tabIndex={-1} className="grid gap-1 outline-none">
         {errors.format && <p className="text-body-sm text-down-ink">{errors.format}</p>}
         {errors.columns && <p className="text-body-sm text-down-ink">{errors.columns}</p>}
@@ -86,21 +98,23 @@ export function ReadTheFile({ read, onRead, location, feedId, connection, idPref
 }
 
 /** A delimited or fixed-width file: the Sources file reader's proposal for a sample, and its settings. */
-function TableRead({ read, onRead, location, feedId, connection, idPrefix, canChange, date, onDate }: {
-  read: ImportFileRead | null; onRead: (r: ImportFileRead | null) => void; location: Pick<ImportFileLocation, "path"> | null;
-  feedId?: string; connection?: ImportFileConnectionTyped | null; idPrefix: string; canChange: boolean; date: string; onDate: (d: string) => void;
+function TableRead({ read, onRead, location, feedId, connection, idPrefix, canChange, date, onDate, zipPassword }: {
+  read: ImportFileRead | null; onRead: (r: ImportFileRead | null) => void; location: Pick<ImportFileLocation, "path" | "package"> | null;
+  feedId?: string; connection?: ImportFileConnectionTyped | null; idPrefix: string; canChange: boolean; date: string; onDate: (d: string) => void; zipPassword?: string;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ImportFileDetectDto | null>(null);
   const blocked = !location ? "Set where the file is first." : !feedId && !connection ? "Set the server first." : null;
 
-  async function detect() {
+  async function detect(member?: string) {
     if (!location) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await api<ImportFileDetectDto>(feedId ? feedUrl(feedId, "detect") : "/api/imports/file-detect", { method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location: lookAt(location), date }) });
+      const r = await api<ImportFileDetectDto>(feedId ? feedUrl(feedId, "detect") : "/api/imports/file-detect", {
+        method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location: lookAt(location), date, ...(member ? { member } : {}), ...(zipPassword ? { zipPassword } : {}) }),
+      });
       setFound(r);
       if (r.detect.supported && r.detect.format.kind !== "excel") onRead({ format: r.detect.format, columns: columnsFromDetect(r.detect.columns) });
     } catch (e) {
@@ -128,7 +142,8 @@ function TableRead({ read, onRead, location, feedId, connection, idPrefix, canCh
     <>
       <FileRead title="Read the file" result={result} busy={busy} error={error} format={format} canChange={canChange} kinds={["delimited", "fixed_width"]} actions={actions} names={names}
         onChange={(f) => { if (f.kind !== "excel") onRead({ format: f, columns }); }} />
-      {found && <p className="text-caption text-fg-3">Sample: <span className="font-mono">{found.file.path}</span>, {found.file.size.toLocaleString("en-US")} bytes.</p>}
+      {found && <p className="text-caption text-fg-3">Sample: <span className="font-mono">{found.file.path}</span>, {found.file.size.toLocaleString("en-US")} bytes{found.zip ? ` once uncompressed` : ""}.</p>}
+      {found?.zip && <SampleMember key={found.zip.member} zip={found.zip} busy={busy} onPick={(m) => void detect(m)} idPrefix={idPrefix} />}
     </>
   );
 }
@@ -141,25 +156,38 @@ export function FileSourceTab({ feed }: { feed: FileFeed }) {
   const conn = useFeedConnection(feed.id);
   const [loc, setLoc] = useState<LocationDraft>(() => locationDraftOf(feed.spec.location));
   const [read, setRead] = useState<ImportFileRead | null>(feed.spec.read ?? null);
+  const [zipPassword, setZipPassword] = useState("");
   const [tried, setTried] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const locErrors = locationProblems(loc);
+  const storedZip = !!conn.data?.zipPassword;
+  const zipWhy = zipPasswordProblem(loc, zipPassword, storedZip);
+  const locErrors = { ...locationProblems(loc), ...(zipWhy ? { zipPassword: zipWhy } : {}) };
   const readErrors = readProblems(read);
   const problems = { ...locErrors, ...readErrors };
   const shown = tried ? problems : {};
-  const location = Object.keys(locErrors).length ? null : locationOf(loc);
-  const dirty = canonicalJson({ location: location ?? loc, read }) !== canonicalJson({ location: feed.spec.location ?? locationDraftOf(), read: feed.spec.read ?? null });
+  const location = Object.keys(locationProblems(loc)).length ? null : locationOf(loc);
+  // a stored zip password goes when the file is no longer a password-protected zip
+  const dropZip = storedZip && !(loc.zip && loc.encrypted);
+  const dirty = canonicalJson({ location: location ?? loc, read }) !== canonicalJson({ location: feed.spec.location ?? locationDraftOf(), read: feed.spec.read ?? null }) || !!zipPassword || dropZip;
+  // the zip's password is kept with the server's secret: without a saved server there is nowhere to keep it
+  const zipBlocked = !!zipPassword && !conn.data ? "Save the feed's server on the Connection tab first: the zip's password is kept with it." : null;
   const hasServer = !!conn.data;
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    if (busy || !dirty) return;
+    if (busy || !dirty || zipBlocked) return;
     setTried(true);
     if (Object.keys(problems).length) return;
     setBusy(true);
     setError(null);
     try {
+      // the zip's password first (kept with the server's secret: the saved server sent back unchanged, with it), so a
+      // spec saved as password-protected never runs without the password it was saved with
+      if (conn.data && (zipPassword || dropZip)) {
+        await api(feedUrl(feed.id, "connection"), { method: "PUT", body: JSON.stringify({ ...connectionBody(connectionDraftOf(conn.data)), zipPassword: zipPassword && !dropZip ? zipPassword : null }) });
+        setZipPassword("");
+      }
       await api(feedUrl(feed.id), { method: "PATCH", body: JSON.stringify({ spec: fileSpecWith(feed.spec, { location, read }) }) });
       toast(`Saved where ${feed.name}'s file is and how it is read.`);
       await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
@@ -178,19 +206,19 @@ export function FileSourceTab({ feed }: { feed: FileFeed }) {
           {manage && <RequiredNote className="mb-6" />}
           <fieldset disabled={busy || !manage} className="contents">
             <FormSection title="Location" description="Where one File date's file is on the feed's server. One file per date: several matching files fail the date, naming them.">
-              <LocationFields d={loc} onChange={setLoc} errors={shown} idPrefix="fs" />
+              <LocationFields d={loc} onChange={setLoc} errors={shown} idPrefix="fs" zip={{ password: zipPassword, onPassword: setZipPassword, stored: storedZip, feedId: hasServer ? feed.id : undefined }} />
               <p className="text-body-sm text-fg-2">Due {dueDayText(feed.spec.due.days)} at {feed.spec.due.time} ({APP_TIME_ZONE_LABEL}), plus {feed.spec.due.graceMinutes} minutes. Change it under Settings.</p>
               {!hasServer && !conn.isPending && <Notice>Save the feed&apos;s server on the Connection tab to list its files.</Notice>}
               {hasServer && location && <ServerTest d={connectionDraftOf(conn.data)} feedId={feed.id} location={location} idPrefix="fs" />}
             </FormSection>
           </fieldset>
         </Panel>
-        <ReadTheFile read={read} onRead={setRead} location={location} feedId={hasServer ? feed.id : undefined} idPrefix="fs" errors={shown} canChange={manage} />
+        <ReadTheFile read={read} onRead={setRead} location={location} feedId={hasServer ? feed.id : undefined} idPrefix="fs" errors={shown} canChange={manage} zipPassword={zipPassword || undefined} />
         {manage && <>
           {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
           <FormFooter sticky={false}
-            primary={<BlockedButton type="submit" reason={dirty ? null : "Nothing changed yet."} disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save location and reading</BlockedButton>}
-            cancel={dirty ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setLoc(locationDraftOf(feed.spec.location)); setRead(feed.spec.read ?? null); setTried(false); }}>Discard changes</Button> : undefined} />
+            primary={<BlockedButton type="submit" reason={!dirty ? "Nothing changed yet." : zipBlocked} disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save location and reading</BlockedButton>}
+            cancel={dirty ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setLoc(locationDraftOf(feed.spec.location)); setRead(feed.spec.read ?? null); setZipPassword(""); setTried(false); }}>Discard changes</Button> : undefined} />
         </>}
       </form>
       <p className="text-body-sm text-fg-2"><span className="text-label text-fg">Totals check.</span> {totalsState(feed.spec.read)} Preview a date&apos;s rows under Table and mapping.</p>

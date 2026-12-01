@@ -297,6 +297,8 @@ const NO_ACTIVITY: Record<string, string> = {
   "POST /v1/imports/feeds/:id/detect": "a read sent as POST for its body: the feed's date's file read as a sample and its reading proposed, nothing stored",
   "POST /v1/imports/file-detect/report": "a read sent as POST for its body (a server, a location, a date): the date's file read as a report sample and its reading proposed, nothing stored",
   "POST /v1/imports/feeds/:id/detect/report": "a read sent as POST for its body: the feed's date's file (or its kept copy) read as a report sample and its reading proposed, nothing stored",
+  "POST /v1/imports/file-members": "a read sent as POST for its body (a server, a location, a date): the date's zip listed by its central directory, nothing stored",
+  "POST /v1/imports/feeds/:id/members": "a read sent as POST for its body: the feed's date's zip (or its kept copy) listed by its central directory, nothing stored",
   "POST /v1/imports/report-sample": "a picked sample's bytes read in memory and its report reading proposed; nothing is kept or stored",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview": "a read sent as POST for its body (a date): the stored design on one date's first rows, nothing changes",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview-draft": "a read sent as POST for its body (an unsaved design): the design on one date's first rows, nothing changes",

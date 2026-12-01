@@ -5,7 +5,7 @@
 import { sql } from "drizzle-orm";
 import type { ImportColumn, ImportDedupeKey, ImportTable } from "@starterkit/shared/contracts/imports";
 import { COLUMN_NAME, KEY_CLASHES_MAX } from "@starterkit/shared/imports";
-import { STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
+import { SOURCE_MEMBER, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import type { Tx } from "../../../kernel/db";
 import { stagingNames } from "./pool";
 
@@ -33,8 +33,11 @@ export const dedupeExprs = (t: Pick<ImportTable, "dedupe">, alias = ""): string[
 /** The unique index Create makes on the dedupe key (a table adopted may name its own otherwise). */
 const dedupeIndexName = (table: string) => `ux_${table}_dedupe`.slice(0, 63);
 
-/** The statements that create `t` in STAGING_SCHEMA, in order (one transaction). */
-export function ddlOf(t: ImportTable): string[] {
+/**
+ * The statements that create `t` in STAGING_SCHEMA, in order (one transaction); `member`: a zip package's table, which
+ * also gets source_member (the member each row was read from, spec 2026-12-01 §6).
+ */
+export function ddlOf(t: ImportTable, o: { member?: boolean } = {}): string[] {
   // any stg_<name> (a host feed's stg_<biller>_host is one of them)
   if (!STG_FILE_TABLE_NAME.test(t.name) || t.columns.some((c) => !COLUMN_NAME.test(c.name))) throw new Error("table or column name outside its pattern");
   const { schema, history, readonlyRole } = stagingNames();
@@ -46,6 +49,7 @@ export function ddlOf(t: ImportTable): string[] {
     `    "created_at" timestamptz NOT NULL DEFAULT now()`,
     `    "updated_at" timestamptz NOT NULL DEFAULT now()`,
     `    "deleted_at" timestamptz`,
+    ...(o.member ? [`    ${q(SOURCE_MEMBER)} varchar`] : []),
   ];
   return [
     `CREATE TABLE ${table} (\n${[...cols, ...system].join(",\n")}\n)`,
@@ -62,9 +66,9 @@ export async function tableExists(on: Tx, name: string): Promise<boolean> {
 }
 
 /** Runs the create statements in one transaction. */
-export async function createTable(on: Tx, t: ImportTable): Promise<void> {
+export async function createTable(on: Tx, t: ImportTable, o: { member?: boolean } = {}): Promise<void> {
   await on.transaction(async (tx) => {
-    for (const s of ddlOf(t)) await tx.execute(sql.raw(s));
+    for (const s of ddlOf(t, o)) await tx.execute(sql.raw(s));
   });
 }
 
@@ -114,7 +118,9 @@ export async function tableDifferences(on: Tx, t: ImportTable): Promise<string[]
   for (const s of REQUIRED_SYSTEM) if (!byName.has(s)) out.push(`The table has no ${s} column (every staging table needs it).`);
   const deleted = byName.get(DELETED_AT);
   if (deleted && (deleted.type !== "timestamp with time zone" || deleted.nullable !== "YES")) out.push(`${DELETED_AT} is ${deleted.type}${deleted.nullable === "NO" ? " NOT NULL" : ""} in the table: it must be a nullable timestamptz.`);
-  const known = new Set([...t.columns.map((c) => c.name), ...REQUIRED_SYSTEM, DELETED_AT]);
+  const member = byName.get(SOURCE_MEMBER);
+  if (member && (member.type !== "character varying" || member.nullable !== "YES")) out.push(`${SOURCE_MEMBER} is ${member.type}${member.nullable === "NO" ? " NOT NULL" : ""} in the table: it must be a nullable varchar.`);
+  const known = new Set([...t.columns.map((c) => c.name), ...REQUIRED_SYSTEM, DELETED_AT, SOURCE_MEMBER]);
   for (const c of cols) if (!known.has(c.name)) out.push(`The table has a column ${c.name} the feed doesn't define.`);
   // a trigger (an updated_at one, say) would change rows a revision leaves untouched, and their stamps with them
   const triggers = (await on.execute(sql`select t.tgname as name from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
@@ -134,6 +140,27 @@ export async function addColumn(on: Tx, table: string, c: ImportColumn): Promise
 export async function revisionsReady(on: Tx, table: string): Promise<boolean> {
   const [r] = (await on.execute(sql`select exists (select 1 from information_schema.columns where table_schema = ${stagingNames().schema} and table_name = ${table} and column_name = ${DELETED_AT}) as ok`)) as unknown as { ok: boolean }[];
   return r?.ok === true;
+}
+
+/** Whether `table` has source_member, so a zip package's rows can say which member each came from (spec 2026-12-01 §6). */
+export async function membersReady(on: Tx, table: string): Promise<boolean> {
+  const [r] = (await on.execute(sql`select exists (select 1 from information_schema.columns where table_schema = ${stagingNames().schema} and table_name = ${table} and column_name = ${SOURCE_MEMBER}) as ok`)) as unknown as { ok: boolean }[];
+  return r?.ok === true;
+}
+
+/**
+ * Prepare for zip members (spec 2026-12-01 §6), as Prepare for revisions: adds `source_member varchar` (nullable, no
+ * default: no rewrite) when missing, in one staging transaction under the writer lock (at most 10 s behind a load);
+ * whether this call added it. Rows loaded before keep it empty.
+ */
+export async function prepareMembers(on: Tx, table: string): Promise<boolean> {
+  return on.transaction(async (tx) => {
+    await tx.execute(sql.raw("SET LOCAL lock_timeout = '10s'"));
+    await writerLock(tx, table);
+    if (await membersReady(tx, table)) return false;
+    await tx.execute(sql.raw(`ALTER TABLE ${q(stagingNames().schema)}.${q(table)} ADD COLUMN IF NOT EXISTS ${q(SOURCE_MEMBER)} varchar`));
+    return true;
+  });
 }
 
 /**

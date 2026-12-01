@@ -30,6 +30,8 @@ export function tooLargeMessage(size: number | null): string {
 
 /** A dry run's downloads, removed when its date is done. */
 const DRY = ".dry";
+/** The zip packages' shared downloads (packages.ts): .packages/<File date>/<package key>/<sha256>/<name>. */
+export const PACKAGES = ".packages";
 
 /** `name` as a local file name, or null when it could name another folder. */
 export function safeName(name: string): string | null {
@@ -52,9 +54,20 @@ export type Kept = { local: string; size: number; hash: string; drop: () => Prom
  * moved to its version's folder. `dry`: into a folder of its own, removed by `drop`.
  */
 export async function download(srv: FileServer, remotePath: string, name: string, feedId: string, date: string, dry: boolean): Promise<Kept> {
+  const base = dry ? path.join(filesDir(), DRY, Bun.randomUUIDv7()) : path.join(filesDir(), feedId, date);
+  try {
+    const got = await downloadInto(srv, remotePath, name, base);
+    return { ...got, drop: dry ? () => rm(base, { recursive: true, force: true }) : async () => {} };
+  } catch (e) {
+    if (dry) await rm(base, { recursive: true, force: true }).catch(() => {});
+    throw e;
+  }
+}
+
+/** Downloads `remotePath` into `base`: a part file, hashed, then moved to `base/<sha256>/<name>`. */
+export async function downloadInto(srv: FileServer, remotePath: string, name: string, base: string): Promise<{ local: string; size: number; hash: string }> {
   const local = safeName(name);
   if (!local) throw new Error("unsafe file name");
-  const base = dry ? path.join(filesDir(), DRY, Bun.randomUUIDv7()) : path.join(filesDir(), feedId, date);
   await mkdir(base, { recursive: true });
   const part = path.join(base, `.${Bun.randomUUIDv7()}.part`);
   try {
@@ -64,10 +77,9 @@ export async function download(srv: FileServer, remotePath: string, name: string
     await mkdir(folder, { recursive: true });
     const file = path.join(folder, local);
     await rename(part, file);
-    return { local: file, size, hash, drop: dry ? () => rm(base, { recursive: true, force: true }) : async () => {} };
+    return { local: file, size, hash };
   } catch (e) {
     await rm(part, { force: true }).catch(() => {});
-    if (dry) await rm(base, { recursive: true, force: true }).catch(() => {});
     throw e;
   }
 }
@@ -93,6 +105,10 @@ export async function purgeKeptFiles(days: number, now = Date.now()): Promise<nu
   for (const feed of await entries(root)) {
     if (!feed.isDirectory()) continue;
     const feedDir = path.join(root, feed.name);
+    if (feed.name === PACKAGES) {
+      removed += await purgePackages(feedDir, before, now);
+      continue;
+    }
     if (feed.name === DRY) {
       for (const d of await entries(feedDir)) {
         const p = path.join(feedDir, d.name);
@@ -123,6 +139,43 @@ export async function purgeKeptFiles(days: number, now = Date.now()): Promise<nu
       await rmdir(dateDir).catch(() => {});
     }
     await rmdir(feedDir).catch(() => {});
+  }
+  return removed;
+}
+
+/**
+ * The shared package downloads past the retention: their files by time on disk (the version's meta file with them), the
+ * folders left empty. A date, package or version folder touched in the last day is left alone: a run may be downloading
+ * into it (an old date run again), and the purge takes no package lock.
+ */
+async function purgePackages(root: string, before: number, now: number): Promise<number> {
+  let removed = 0;
+  for (const date of await entries(root)) {
+    if (!date.isDirectory()) continue;
+    const dateDir = path.join(root, date.name);
+    if (((await stat(dateDir).catch(() => null))?.mtimeMs ?? now) > now - 86_400_000) continue;
+    for (const key of await entries(dateDir)) {
+      if (!key.isDirectory()) continue;
+      const keyDir = path.join(dateDir, key.name);
+      const fresh = async (p: string) => ((await stat(p).catch(() => null))?.mtimeMs ?? now) > now - 86_400_000;
+      if (await fresh(keyDir)) continue;
+      for (const version of await entries(keyDir)) {
+        const vDir = path.join(keyDir, version.name);
+        if (version.isDirectory() && await fresh(vDir)) continue;
+        if (!version.isDirectory()) {
+          if (((await stat(vDir).catch(() => null))?.mtimeMs ?? now) < now - 86_400_000) await rm(vDir, { force: true });
+          continue;
+        }
+        for (const f of await entries(vDir)) {
+          const p = path.join(vDir, f.name);
+          const st = await stat(p).catch(() => null);
+          if (st?.isFile() && st.mtimeMs < before) { await rm(p, { force: true }); if (!f.name.startsWith(".")) removed += 1; }
+        }
+        await rmdir(vDir).catch(() => {});
+      }
+      await rmdir(keyDir).catch(() => {});
+    }
+    await rmdir(dateDir).catch(() => {});
   }
   return removed;
 }
