@@ -12,7 +12,7 @@ import { PasswordInput } from "@starterkit/ui/ui/password-input";
 import { Select } from "@starterkit/ui/ui/select";
 import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import type { DetectDto, SourceSpec } from "@starterkit/shared/contracts/sources";
-import { FileRead } from "./file-read";
+import { FileRead } from "@/components/file-read/file-read";
 import {
   CONNECT_TIMEOUT_MAX, DATE_LOOKBACK_MIN_SECONDS, type DbEngine, DB_ENGINES, isLocalHost, LOOKBACK_IDS_DEFAULT, LOOKBACK_IDS_MAX, READ_EVERY, type ReadWhen, readWhenText, type SourceKind,
 } from "@starterkit/shared/sources";

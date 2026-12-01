@@ -11,6 +11,7 @@
     "connection_failing",
     "last_run_failed",
     "missed",
+    "file_changed",
     "late",
     "refusals"
   ]

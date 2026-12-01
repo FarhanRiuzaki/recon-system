@@ -8,10 +8,11 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, FailedIcon, RemoveIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
+import { BILLER_FILE_PRESETS, type BillerKey, type FeedKind } from "@starterkit/shared/import-files";
 import { COLUMN_TYPES, type ColumnType } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import {
-  addRow, type CardRef, cardToFix, cleared, type ColumnRow, type DraftErrors, editRow, exprIn, FIRST_CARD, fromQuery, hostLayout, queryColumnOf, readColumn, removeRow,
+  addRow, billerLayout, type CardRef, cardToFix, cleared, type ColumnRow, type DraftErrors, editRow, exprIn, FIRST_CARD, fromQuery, hostLayout, queryColumnOf, readColumn, removeRow,
   rowIdOf, sameSources, setSource, SIZE_LABEL, SIZE_NOTE, sizeKind, SYSTEM_COLUMNS_TEXT, type TableDraft, toggleDedupe, toggleNormalize, typeText,
 } from "./table-model";
 
@@ -49,6 +50,15 @@ const EXPRESSION_HELP = (
     <span className="font-mono">row.X</span> is a column of the query, as text; <span className="font-mono">code.source_type</span> and{" "}
     <span className="font-mono">code.transaction_type</span> come from the code rules; <span className="font-mono">out.x</span> is a column above this one. Such as{" "}
     <span className="font-mono">scale(row.AMOUNT, -2)</span> or <span className="font-mono">pad_left(row.CARD, &quot;0&quot;, 12)</span>. Empty: no value.
+  </>
+);
+
+/** The same help for a file feed: its columns and the converters its billers need (spec 2026-12-01 §9). */
+const FILE_EXPRESSION_HELP = (
+  <>
+    <span className="font-mono">row.col_01</span> is a column of the file, as text (<span className="font-mono">row[&quot;Ref ID&quot;]</span> for a name with spaces); <span className="font-mono">out.x</span> is a column above this one. Such as{" "}
+    <span className="font-mono">parse_date(word_at(row.col_01, 1), &quot;yyyyMMdd&quot;)</span>, <span className="font-mono">parse_time(last_word(row.col_01), &quot;HH:mm:ss|HHmmss&quot;)</span>,{" "}
+    <span className="font-mono">digits_amount(row.col_05, 2)</span> or <span className="font-mono">upper(trimmed(row.col_04))</span>. Empty: no value.
   </>
 );
 
@@ -99,7 +109,8 @@ function DedupeLine({ d, idPrefix, error }: { d: TableDraft; idPrefix: string; e
   );
 }
 
-type Start = "query" | "host" | "empty";
+type Start = "query" | "host" | "empty" | `biller:${BillerKey}`;
+const billerOf = (k: Start): BillerKey | null => (k.startsWith("biller:") ? (k.slice(7) as BillerKey) : null);
 
 /**
  * Which query card a part of the screen shows (2+ cards): a Segmented of the cards' names that scrolls inside its box
@@ -144,6 +155,8 @@ export type TableMappingEditorProps = {
   readOnly?: boolean;
   /** Prefix of every control id; ErrorSummary links to `#<idPrefix>-<error key>`. */
   idPrefix?: string;
+  /** What the feed reads: a file feed's sources are its file's columns, and it starts from them or a biller's layout. */
+  kind?: FeedKind;
 };
 
 /**
@@ -156,7 +169,8 @@ export type TableMappingEditorProps = {
  * the card whose sources show and change (its own tested columns feed the picker), a card after the first says where
  * it differs from the first, and a card with every source the first card's says so. One card looks as it always did.
  */
-export function TableMappingEditor({ value: d, onChange, queryColumns, cards: given, card: shownCard, onCard, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm" }: TableMappingEditorProps) {
+export function TableMappingEditor({ value: d, onChange, queryColumns, cards: given, card: shownCard, onCard, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm", kind = "db_host" }: TableMappingEditorProps) {
+  const file = kind === "file";
   const cards = given?.length ? given : [FIRST_CARD];
   const first = cards[0]!;
   const [ownCard, setOwnCard] = useState(first.id);
@@ -227,7 +241,8 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
 
   const apply = (k: Start) => {
     const ids = cards.map((c) => c.id);
-    onChange(k === "query" ? fromQuery(d, columnsOf, ids) : k === "host" ? hostLayout(d, ids) : cleared(d));
+    const biller = billerOf(k);
+    onChange(k === "query" ? fromQuery(d, columnsOf, ids) : k === "host" ? hostLayout(d, ids) : biller ? billerLayout(d, biller) : cleared(d));
     setOpen(new Set());
     focus({ row: 0, on: '[data-focus="edit"]' });
   };
@@ -248,7 +263,7 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
     <div ref={rootRef} className="grid gap-4">
       {!fixed && <RequiredNote />}
       <Field id={`${idPrefix}-name`} label="Table name" required={!fixed} error={errors.name}
-        note={fixed ? "Fixed once the table is created or adopted." : "stg_, the biller and _host, in lower case, such as stg_kai_host."}>
+        note={fixed ? "Fixed once the table is created or adopted." : file ? "stg_ and a name, in lower case, such as stg_kai_biller." : "stg_, the biller and _host, in lower case, such as stg_kai_host."}>
         <Input id={`${idPrefix}-name`} value={d.name} readOnly={fixed} onChange={(e) => onChange({ ...d, name: e.target.value })}
           autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono md:max-w-96" />
       </Field>
@@ -257,9 +272,14 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
         <div data-start role="group" aria-labelledby={`${idPrefix}-start`} className="flex flex-wrap items-center gap-2">
           <span id={`${idPrefix}-start`} className="text-body-sm text-fg-2">{d.rows.length ? "Start again from" : "Start from"}</span>
           <BlockedButton type="button" variant="secondary"
-            reason={columnsOf.length ? null : multi ? `Test ${card.name} above first: its columns are the starting point.` : "Test the query above first: its columns are the starting point."}
-            onClick={() => start("query")}>{multi ? `${card.name}'s columns` : <>The query&apos;s columns</>}</BlockedButton>
-          <Button type="button" variant="secondary" onClick={() => start("host")}>The host-biller layout</Button>
+            reason={columnsOf.length ? null : file ? "Read a sample of the file first: its columns are the starting point." : multi ? `Test ${card.name} above first: its columns are the starting point.` : "Test the query above first: its columns are the starting point."}
+            onClick={() => start("query")}>{file ? <>The file&apos;s columns</> : multi ? `${card.name}'s columns` : <>The query&apos;s columns</>}</BlockedButton>
+          {file ? (
+            <Select aria-label="A biller's layout" value="" className="h-8 w-auto" onChange={(e) => { if (e.target.value) start(`biller:${e.target.value as BillerKey}`); }}>
+              <option value="">A biller&apos;s layout…</option>
+              {(Object.keys(BILLER_FILE_PRESETS) as BillerKey[]).map((k) => <option key={k} value={k}>{BILLER_FILE_PRESETS[k].label} (import-biller)</option>)}
+            </Select>
+          ) : <Button type="button" variant="secondary" onClick={() => start("host")}>The host-biller layout</Button>}
           {d.rows.length > 0 && <Button type="button" variant="caution" onClick={() => start("empty")}>Clear all columns</Button>}
         </div>
       )}
@@ -325,7 +345,7 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
                       )}
                     </>}
                     <EditorField id={`${id}-source`} label={multi ? `Source in ${card.name}` : "Source"} required={r.required} error={err("source")}
-                      note={columnsOf.length ? undefined : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns."}>
+                      note={columnsOf.length ? undefined : file ? "Read a sample of the file to pick from its columns." : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns."}>
                       <Select id={`${id}-source`} value={pick} className="md:max-w-80"
                         onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value === EXPR ? (expr || readColumn(columnsOf[0] ?? "X")) : e.target.value ? readColumn(e.target.value) : ""))}>
                         <option value="">Empty</option>
@@ -334,7 +354,7 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
                       </Select>
                     </EditorField>
                     {pick === EXPR && (
-                      <EditorField id={`${id}-expr`} label="Expression" help={EXPRESSION_HELP}>
+                      <EditorField id={`${id}-expr`} label="Expression" help={file ? FILE_EXPRESSION_HELP : EXPRESSION_HELP}>
                         <Input id={`${id}-expr`} value={expr} onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value))} maxLength={1000}
                           autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono" />
                       </EditorField>
@@ -377,9 +397,10 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
 
       {replacing && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setReplacing(null); }} auditFields={false} reasons={[]} destructive
-          title={replacing === "empty" ? "Clear all columns" : replacing === "host" ? "Start again from the host-biller layout" : `Start again from ${multi ? `${card.name}'s` : "the query's"} columns`}
+          title={replacing === "empty" ? "Clear all columns" : replacing === "host" ? "Start again from the host-biller layout"
+            : billerOf(replacing) ? `Start again from the ${BILLER_FILE_PRESETS[billerOf(replacing)!].label} layout` : `Start again from ${file ? "the file's" : multi ? `${card.name}'s` : "the query's"} columns`}
           description={`The ${plural(d.rows.length, "column", "columns")}, their sources${multi ? " in every query card" : ""} and the dedupe key are replaced${replacing === "empty" ? " by none" : ""}. Nothing is saved until you save the table and mapping.`}
-          impact={["Edits to the columns are lost.", "The table name and the code rules stay as they are."]}
+          impact={["Edits to the columns are lost.", file ? "The table name stays as it is." : "The table name and the code rules stay as they are."]}
           actionLabel={replacing === "empty" ? "Clear columns" : "Replace columns"}
           onCloseAutoFocus={(e) => {
             // replaced: the first new column (or Add column when none); kept: the start buttons

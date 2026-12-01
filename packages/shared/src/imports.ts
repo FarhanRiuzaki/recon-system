@@ -39,6 +39,11 @@ export const START_GRACE_MINUTES = 10;
 export const HEARTBEAT_STALE_SECONDS = 120;
 /** A PROCESSING history row older than this is a lock left behind (import-host's PROCESSING_TIMEOUT_MINUTES). */
 export const LOCK_STALE_MINUTES = 60;
+/**
+ * How a skipped check's message starts when a file feed's file changed on the server after its date was loaded on an
+ * earlier day (import-biller's rule leaves it as loaded): Monitoring's "file_changed" item, until the date is run.
+ */
+export const FILE_CHANGED = "The file changed on the server after it was loaded:";
 /** How a failed check's message starts when the source database couldn't be reached (Monitoring: Connection failing). */
 export const CONNECTION_FAILED = "Connection failed:";
 
@@ -61,10 +66,11 @@ export const ARRIVED_STATES: readonly DateState[] = ["imported", "late"];
 export const PUNCTUALITY_DAYS = 30;
 /**
  * What a Needs attention item is about, worst first (the list's order): the worker down, dates past due and not loaded,
- * failed dates, a stuck run, a lock left, a scheduler failing to connect, a failed last run, a missed run time, the
- * newest date arriving late, a database refusing connections often.
+ * failed dates, a stuck run, a lock left, a scheduler failing to connect, a failed last run, a missed run time, a file
+ * feed's file changed on the server after its date was loaded, the newest date arriving late, a database refusing
+ * connections often.
  */
-export const ATTENTION_KINDS = ["worker_down", "missing", "failed", "stuck", "lock_left", "connection_failing", "last_run_failed", "missed", "late", "refusals"] as const;
+export const ATTENTION_KINDS = ["worker_down", "missing", "failed", "stuck", "lock_left", "connection_failing", "last_run_failed", "missed", "file_changed", "late", "refusals"] as const;
 export type AttentionKind = (typeof ATTENTION_KINDS)[number];
 /**
  * What an item offers: `run` (Run now for its dates: POST …/run from the oldest to the newest), `retry` (each failed date:
@@ -90,8 +96,11 @@ export type RunPlan = (typeof RUN_PLANS)[number];
 export const SIGNED_OFF_REASON = "Signed off in a recon: final.";
 /** Dedupe key collisions a refused key change or a failed date names at most. */
 export const KEY_CLASHES_MAX = 10;
-/** The databases an import touches: the staging database (stg_* tables, history) and the DWH (the host connection). */
-export const DB_TARGETS = ["staging", "dwh"] as const;
+/**
+ * What an import connects to: the staging database (stg_* tables, history), the DWH (the host connection) and the file
+ * feeds' FTP / SFTP servers (together: each feed has its own).
+ */
+export const DB_TARGETS = ["staging", "dwh", "file"] as const;
 export type DbTarget = (typeof DB_TARGETS)[number];
 /**
  * A database refuses connections often when, over the last hour, at least this share of its connection attempts were

@@ -1,11 +1,12 @@
 // /v1/imports*. Query 400 → guard 401/403 → body 400 → 404 → rules → change → activity (the last ones in service.ts).
 import { Elysia } from "elysia";
-import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportDedupeBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
-import { notFound } from "../../kernel/errors";
+import { ImportCheckListQuery, ImportConnectionBody, ImportConnectionTestBody, ImportAddColumnBody, ImportDateBody, ImportDedupeBody, ImportFeedBody, ImportPreviewBody, ImportPreviewSpecBody, ImportReleaseBody, ImportRunBody, ImportRunPlanQuery, ImportSchedulerBody, ImportFeedListQuery, ImportFeedPatchBody, ImportFileConnectionBody, ImportFileDetectBody, ImportFilePreviewBody, ImportFileTestBody, ImportHistoryListQuery, ImportFeedMonitorQuery, ImportMonitorFeedQuery, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportRunListQuery } from "@starterkit/shared/contracts/imports";
+import { ApiError, notFound } from "../../kernel/errors";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { release, rerunDate, retryDate, runNow, runPlan, setScheduler } from "./actions";
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
+import { detectFile, feedConnection, saveFeedConnection, testFileServer } from "./file-connections";
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
 import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
 import { preview } from "./preview";
@@ -48,6 +49,9 @@ export const importsController = () =>
     .put("/v1/imports/connections/host", async (c) => saveHostConnection(c.ctx, await body(c, ImportConnectionBody)), { guard: "import.manage" })
     .post("/v1/imports/connections/host/test", ({ ctx }) => testConnection(ctx, null), { guard: "import.manage" })
     .post("/v1/imports/connections/test", async (c) => testConnection(c.ctx, await body(c, ImportConnectionTestBody)), { guard: "import.manage" })
+    /** A new file feed's server as typed (spec 2026-12-01 §4): connect and list the location's folder; read the date's file as a sample. */
+    .post("/v1/imports/file-connections/test", async (c) => testFileServer(c.ctx, null, await body(c, ImportFileTestBody)), { guard: "import.manage" })
+    .post("/v1/imports/file-detect", async (c) => detectFile(c.ctx, null, await body(c, ImportFileDetectBody)), { guard: "import.manage" })
     /** One page of feeds, name A–Z unless `sort` says otherwise; `q` matches the name. */
     .get("/v1/imports/feeds", ({ query }) => feedPage(query), { query: ImportFeedListQuery, guard: "import.view" })
     .post("/v1/imports/feeds", async (c) => {
@@ -66,15 +70,40 @@ export const importsController = () =>
     .post("/v1/imports/feeds/preview", async (c) => {
       const b = await body(c, ImportPreviewSpecBody);
       checkSpec(b.spec);
-      return preview(c.ctx, b.spec, b.date, b.queryId);
-    }, { guard: "import.view" })
+      return preview(c.ctx, b.spec, b.date, b.queryId, { typed: b.connection });
+    }, { guard: "import.manage" })
     /** The saved feed: one of its query cards read on one MIS date, nothing written. */
     .post("/v1/imports/feeds/:id/preview", async (c) => {
       const b = await body(c, ImportPreviewBody);
       const f = await feedById(idParam(c.params.id, "import feed"));
       if (!f) throw notFound("import feed");
-      return preview(c.ctx, f.spec, b.date, b.queryId);
+      // a file's rows hold card numbers in full (spec 2026-12-01 §10): they are read through …/file-preview, import.manage
+      if (f.spec.kind === "file") throw new ApiError("invalid_state", "A file's rows hold card numbers in full, so only someone who manages imports reads them (the feed's File tab).");
+      return preview(c.ctx, f.spec, b.date, b.queryId, { feedId: f.id });
     }, { guard: "import.view" })
+    /** A file feed's date read through its saved server (its spec as edited, or saved), nothing written: import.manage. */
+    .post("/v1/imports/feeds/:id/file-preview", async (c) => {
+      const b = await body(c, ImportFilePreviewBody);
+      const f = await feedById(idParam(c.params.id, "import feed"));
+      if (!f) throw notFound("import feed");
+      if (f.spec.kind !== "file") throw new ApiError("invalid_state", "Only a file feed reads a file: preview a host feed's query instead.");
+      if (b.spec) checkSpec(b.spec);
+      return preview(c.ctx, b.spec ?? f.spec, b.date, undefined, { feedId: f.id });
+    }, { guard: "import.manage" })
+    /** A file feed's own server (never its secret): read, save (its host key pinned), test, and its date's file read as a sample. */
+    .get("/v1/imports/feeds/:id/connection", ({ params }) => feedConnection(idParam(params.id, "import feed")), { guard: "import.view" })
+    .put("/v1/imports/feeds/:id/connection", async (c) => {
+      const b = await body(c, ImportFileConnectionBody);
+      return saveFeedConnection(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/connection/test", async (c) => {
+      const b = await body(c, ImportFileTestBody);
+      return testFileServer(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
+    .post("/v1/imports/feeds/:id/detect", async (c) => {
+      const b = await body(c, ImportFileDetectBody);
+      return detectFile(c.ctx, idParam(c.params.id, "import feed"), b);
+    }, { guard: "import.manage" })
     /** The target table: the DDL Create would run, Create, Adopt an existing one, add one nullable column. */
     .get("/v1/imports/feeds/:id/table/ddl", ({ params }) => tableDdl(idParam(params.id, "import feed")), { guard: "import.view" })
     .post("/v1/imports/feeds/:id/table", async ({ ctx, params, set }) => {

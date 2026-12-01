@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportFileLocation",
+  "type": "object",
+  "properties": {
+    "path": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1024
+    },
+    "offsetDays": {
+      "type": "integer",
+      "minimum": -7,
+      "maximum": 7
+    },
+    "readySeconds": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 900
+    }
+  },
+  "required": [
+    "path",
+    "offsetDays",
+    "readySeconds"
+  ],
+  "additionalProperties": false
+}

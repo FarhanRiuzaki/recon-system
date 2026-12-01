@@ -95,6 +95,16 @@ describe("connection tests", () => {
     expect(await acts()).toEqual([{ action: "import.connection_save", before: null, after: expect.anything() }]); // a test writes no entry
   });
 
+  it("the stored password goes only to the database and login it was saved for: a typed test with another host, port, database or login needs it typed (400)", async () => {
+    expect((await put(body({ password: PASSWORD }))).status).toBe(200);
+    const same = await call("POST", "/v1/imports/connections/test", { token: sa, body: body() });
+    expect(same.status).toBe(200); // the saved settings: the stored password is used
+    for (const other of [{ host: "evil.example" }, { port: 2 }, { database: "other" }, { user: "someone" }]) {
+      const r = await call("POST", "/v1/imports/connections/test", { token: sa, body: body(other) });
+      expect([r.status, await code(r)], JSON.stringify(other)).toEqual([400, "bad_request"]);
+    }
+  });
+
   it("a typed test without a password needs a stored one (409); the 21st test in a minute is 429", async () => {
     const r = await call("POST", "/v1/imports/connections/test", { token: sa, body: body() });
     expect([r.status, await code(r)]).toEqual([409, "invalid_state"]);

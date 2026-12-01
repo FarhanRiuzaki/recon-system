@@ -2,8 +2,10 @@
 
 // "How the file is read" (the file reader, DEC-058): what detection proposed for the sample, as a one-line summary and
 // the sample's rows with the role each gets; Change opens the settings of the format's kind. A close call opens them
-// with a notice; no rule at all says the file can't be read automatically yet; a type it can't read says which.
-import { useRef, useState } from "react";
+// with a notice; no rule at all says the file can't be read automatically yet; a type it can't read says which. One
+// component for a file source (features/sources) and an Import file feed (features/imports), which reads its sample
+// from its server (no upload) and text files only.
+import { type ReactNode, useRef, useState } from "react";
 import { Field, Notice, Panel, Segmented, Switch } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -14,12 +16,22 @@ import type { DetectDto, FileFormat } from "@starterkit/shared/contracts/sources
 import { FILE_ENCODINGS } from "@starterkit/shared/sources";
 import { ROLE_LABEL, summaryOf, toggleBoundary } from "./file-read-model";
 
+type Supported = Omit<Extract<DetectDto, { supported: true }>, "sampleId">;
+/** What detection answered (a kept sample's id isn't needed here). */
+export type Detected = Supported | Extract<DetectDto, { supported: false }>;
 type Props = {
-  result: DetectDto | null; busy: boolean; error: string | null; format: FileFormat;
+  result: Detected | null; busy: boolean; error: string | null; format: FileFormat;
   /** A source admin: may change how the file is read (`sameReading`); everyone else sees the summary. */
   canChange: boolean;
   onChange: (f: FileFormat) => void;
-  onPickFile: (f: File) => void;
+  /** Another sample picked from the computer; left out, no such button (an Import file feed reads its sample from its server). */
+  onPickFile?: (f: File) => void;
+  /** The kinds the reader may be set to (default every kind). */
+  kinds?: readonly FileFormat["kind"][];
+  /** The panel's title (default "How the file is read"). */
+  title?: string;
+  /** A control beside the title (an Import file feed's date and Read the sample). */
+  actions?: ReactNode;
 };
 
 const KINDS = [{ value: "delimited", label: "Delimited" }, { value: "fixed_width", label: "Fixed length" }, { value: "excel", label: "Excel" }] as const;
@@ -50,12 +62,12 @@ export function FileRead(p: Props) {
   const picker = useRef<HTMLInputElement>(null);
   const firstLine = supported?.rows.find((x) => x.role === "detail")?.cells.join("") ?? "";
   return (
-    <Panel title="How the file is read" bodyClassName="grid gap-4"
-      actions={p.canChange ? <>
+    <Panel title={p.title ?? "How the file is read"} bodyClassName="grid gap-4"
+      actions={p.actions ?? (p.canChange && p.onPickFile ? <>
         <input ref={picker} type="file" className="sr-only" tabIndex={-1} aria-hidden="true" accept=".csv,.txt,.dat,.tsv,.xlsx,.xls"
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) p.onPickFile(f); e.target.value = ""; }} />
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) p.onPickFile?.(f); e.target.value = ""; }} />
         <Button type="button" variant="secondary" size="sm" disabled={p.busy} onClick={() => picker.current?.click()}><Icon icon={UploadIcon} />Use another sample</Button>
-      </> : undefined}>
+      </> : undefined)}>
       {p.busy && <p role="status" className="flex items-center gap-2 text-body text-fg-2"><Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />Reading the file…</p>}
       {p.error && <Notice tone="warn" live>{p.error}</Notice>}
       {r && !r.supported && <Notice tone="warn" live>{r.reason}</Notice>}
@@ -68,7 +80,7 @@ export function FileRead(p: Props) {
           )}
         </div>
       )}
-      {shown && <Settings format={p.format} onChange={p.onChange} firstLine={firstLine} />}
+      {shown && <Settings format={p.format} onChange={p.onChange} firstLine={firstLine} kinds={p.kinds} />}
       {supported && supported.rows.length > 0 && (
         <div className="scroll-quiet max-h-96 overflow-auto rounded-md border border-line">
           <table className="w-full border-separate border-spacing-0 font-mono text-body-sm">
@@ -89,10 +101,11 @@ export function FileRead(p: Props) {
 }
 
 /** The settings of the format's kind. */
-function Settings({ format: f, onChange, firstLine }: { format: FileFormat; onChange: (f: FileFormat) => void; firstLine: string }) {
+function Settings({ format: f, onChange, firstLine, kinds }: { format: FileFormat; onChange: (f: FileFormat) => void; firstLine: string; kinds?: readonly FileFormat["kind"][] }) {
+  const options = kinds ? KINDS.filter((k) => kinds.includes(k.value)) : KINDS;
   return (
     <div className="grid gap-4 rounded-md border border-line p-3">
-      <Segmented label="File kind" value={f.kind} options={KINDS} onChange={(k) => onChange(asKind(f, k, firstLine))} />
+      <Segmented label="File kind" value={f.kind} options={options} onChange={(k) => onChange(asKind(f, k, firstLine))} />
       <div className="grid gap-4 md:grid-cols-3">
         {f.kind === "delimited" && (
           <Field id="fr-delimiter" label="Delimiter">

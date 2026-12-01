@@ -3,7 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { type ChangeEvent, type FormEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { BlockedButton, ErrorSummary, FormFooter, FormSection, Panel, RadioGroup, RequiredNote, StatusChip, useForm, Wizard, WizardReview } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
@@ -11,7 +11,7 @@ import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { EditIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
-import type { ImportAdoptDto, ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type { ImportAdoptDto, ImportDbFeedSpec, ImportFeedDto } from "@starterkit/shared/contracts/imports";
 import { describeCrons } from "@starterkit/shared/cron";
 import { BATCH_PREFIX, codeRulesFromQueries, defaultHistorySource, HISTORY_SOURCE, labelOf, RUN_TIME } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
@@ -21,6 +21,7 @@ import { useLeaveGuard } from "@/lib/client/use-leave-guard";
 import { feedUrl } from "./feed-api";
 import { DateFields, HistoryFields, HOST_BATCH_PREFIX, NameField, SETTINGS_LABELS, SETTINGS_SCHEMA, type SettingsValues, settingsOf, withSettings } from "./feed-settings";
 import { useHostConnection } from "./host-connection";
+import { FeedKindPick } from "./feed-kind";
 import { feedHref, rulesChip } from "./import-model";
 import { CodesLine, QueryCards } from "./query-cards";
 import { type CardDraft, cardLabels, OVERLAP_REASON, overlapProblem, validateCards, withOneCard } from "./query-cards-model";
@@ -38,6 +39,8 @@ const CardPick = dynamic(() => loadEditor().then((m) => m.CardPick), { ssr: fals
 const CodeRulesEditor = dynamic(() => import("./table-code-rules").then((m) => m.CodeRulesEditor), { ssr: false, loading: () => <div className="h-24" /> });
 // opened on a click only: the dialog loads then, not with the page (bundle budget, DEC-040)
 const HostConnectionDialog = dynamic(() => import("./host-connection-dialog").then((m) => m.HostConnectionDialog), { ssr: false });
+// a file feed's wizard (spec 2026-12-01 §11) loads when its kind is chosen, outside the page's first load
+const CreateFileFeed = dynamic(() => import("./create-file-feed").then((m) => m.CreateFileFeed), { ssr: false, loading: () => <div className="h-96" /> });
 
 const STEPS = ["Query", "Table and mapping", "Schedule", "Review and create"] as const;
 const NEXT = ["Next: table and mapping", "Next: schedule", "Next: review", "Create feed"] as const;
@@ -69,6 +72,12 @@ export function suggestedTable(name: string): string {
  * the feed is made, its table created or adopted, and the feed opens. The scheduler stays off.
  */
 export function CreateFeed() {
+  const params = useSearchParams();
+  return params.get("kind") === "file" ? <CreateFileFeed /> : <CreateHostFeed />;
+}
+
+/** The host feed's wizard (reads the DWH). */
+function CreateHostFeed() {
   const router = useRouter();
   const qc = useQueryClient();
   const conn = useHostConnection();
@@ -98,7 +107,7 @@ export function CreateFeed() {
 
   const values = f.values;
   const label = labelOf(values.historySource);
-  const base = (v: SettingsValues): ImportFeedSpec => specWith(withSettings({
+  const base = (v: SettingsValues): ImportDbFeedSpec => specWith(withSettings({
     kind: "db_host", historySource: "", batchPrefix: "", startDate: "", due: { time: "", graceMinutes: 0 },
     queries: cards.map((c, i) => ({ id: c.id, name: cardLabel(c, i), query: c.query.trim() })), readinessQuery: ready.trim() || READY, schedule: { crons: crons.map((c) => c.trim()), maxMinutes: Number(max) || 30 }, revision: "none",
   }, v), draft);
@@ -235,6 +244,7 @@ export function CreateFeed() {
             <Panel bodyClassName="md:p-6">
               {Object.keys(queryErrors).length > 0 && <div className="mb-6"><ErrorSummary errors={queryErrors} idPrefix="nf" labels={{ ...STEP0_LABELS, ...cardLabels(cards) }} /></div>}
               <RequiredNote className="mb-6" />
+              <FeedKindPick kind="db_host" />
               <FormSection title="Feed" description="How the feed is named in Monitoring, the feed list and the activity log.">
                 <NameField f={settingsForm} />
               </FormSection>
@@ -348,7 +358,7 @@ function ReviewCards({ cards }: { cards: readonly CardDraft[] }) {
 
 /** Settings rarely changed, closed, with what they are now beside the title; opened when one holds an error (as a source's). */
 // open only ever turns on from an error: fixing it doesn't snap it shut under the user's focus
-function Advanced({ summary, open, onToggle, children }: { summary: string; open: boolean; onToggle: (open: boolean) => void; children: ReactNode }) {
+export function Advanced({ summary, open, onToggle, children }: { summary: string; open: boolean; onToggle: (open: boolean) => void; children: ReactNode }) {
   return (
     <details className="group border-t border-line pt-6" open={open} onToggle={(e) => onToggle(e.currentTarget.open)}>
       <summary className="flex min-h-8 cursor-pointer list-none flex-wrap items-center gap-x-2 rounded-sm text-body text-fg outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-offset-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">

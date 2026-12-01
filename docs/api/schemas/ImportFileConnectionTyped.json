@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportFileConnectionTyped",
+  "type": "object",
+  "properties": {
+    "engine": {
+      "type": "string",
+      "enum": [
+        "ftp",
+        "sftp"
+      ]
+    },
+    "host": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 255
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535
+    },
+    "user": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "tls": {
+      "type": "boolean"
+    },
+    "auth": {
+      "type": "string",
+      "enum": [
+        "password",
+        "key"
+      ]
+    },
+    "connectTimeoutSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 120
+    },
+    "password": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "privateKey": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
+    "passphrase": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512
+    },
+    "hostKey": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^SHA256:[A-Za-z0-9+/]{43}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "engine",
+    "host",
+    "port",
+    "user",
+    "tls",
+    "auth",
+    "connectTimeoutSeconds"
+  ],
+  "additionalProperties": false
+}

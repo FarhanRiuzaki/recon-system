@@ -1,7 +1,7 @@
 // Feed config checks on save, and Preview over a HISTORY_TLHIST stand-in (test/helpers/dwh.ts): NOT READY, a real day,
 // the hash, the mapped rows with their problems, the code gate, the 50-row cut.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import type { ImportFeedDto, ImportFeedSpec, ImportPreviewDto, ImportQueryCard } from "@starterkit/shared/contracts/imports";
+import type { ImportFeedDto, ImportDbFeedSpec, ImportFeedSpec, ImportPreviewDto, ImportQueryCard } from "@starterkit/shared/contracts/imports";
 import { HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY, TLHIST_COLUMNS } from "../../../../../test/helpers/dwh";
@@ -38,7 +38,7 @@ beforeEach(async () => {
 });
 
 /** The spec's one card with `more`. */
-const card = (more: Partial<ImportQueryCard> = {}): ImportFeedSpec => spec({ queries: [{ ...spec().queries![0]!, ...more }] });
+const card = (more: Partial<ImportQueryCard> = {}): ImportFeedSpec => spec({ queries: [{ ...(spec() as ImportDbFeedSpec).queries![0]!, ...more }] });
 
 const create = (s: object, name = "KAI host") => call("POST", "/v1/imports/feeds", { token: sa, body: { name, spec: s } });
 const message = async (r: Response) => ((await r.json()) as { error: { message: string } }).error.message;

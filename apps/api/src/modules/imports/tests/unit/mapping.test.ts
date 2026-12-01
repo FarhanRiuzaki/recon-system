@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import type { ImportCodeRules } from "@starterkit/shared/contracts/imports";
 import { HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
-import { addDays, compileAll, compileMapping, mapRow, parseDate, parseTime, type Raw, scale, stripPrefix } from "../../mapping";
+import { BILLER_FILE_PRESETS, type BillerKey } from "@starterkit/shared/import-files";
+import { addDays, compileAll, compileMapping, digitsAmount, mapRow, parseDate, parseTime, type Raw, scale, stripPrefix } from "../../mapping";
 import { compileDerive } from "../../../ingest";
 
 describe("the helpers (total: bad input gives \"\")", () => {
@@ -81,5 +82,37 @@ describe("the host-biller mapping (import-host's map_row) in CEL", () => {
     expect(mapRow({ A: "41" }, null, c)).toEqual({ values: { n: "42" } });
     expect(mapRow({ A: "x" }, null, c)).toMatchObject({ error: expect.stringMatching(/^n: /) });
     expect(compileAll([{ column: "n", expr: "row.A +" }])).toMatchObject({ column: "n", error: expect.stringContaining("parse") });
+  });
+});
+
+// import-biller's converters (billers/*/biller.py, src/parser.py) as a file feed's mapping (spec 2026-12-01 §9).
+describe("the billers' converters", () => {
+  it("digits_amount: digits only with implied decimals; \"\" stays NULL; anything else answered as it is, so the numeric check fails the row", () => {
+    expect([digitsAmount("500000", 0), digitsAmount("100000000", 2), digitsAmount("0", 0), digitsAmount("", 0)]).toEqual(["500000", "1000000.00", "0", ""]);
+    expect([digitsAmount("1,000", 0), digitsAmount("-5", 0), digitsAmount("5.0", 0), digitsAmount(" 5", 0)]).toEqual(["1,000", "-5", "5.0", " 5"]);
+  });
+
+  it("parse_time and parse_date try formats separated by | in order (time_value(\"%H:%M:%S\", \"%H%M%S\"))", () => {
+    expect([parseTime("13:30:10", "HH:mm:ss|HHmmss"), parseTime("235959", "HH:mm:ss|HHmmss"), parseTime("24:00:00", "HH:mm:ss|HHmmss"), parseTime("1330", "HH:mm:ss|HHmmss")])
+      .toEqual(["13:30:10", "23:59:59", "", ""]);
+    expect([parseDate("20261102", "ddMMyyyy|yyyyMMdd"), parseDate("02112026", "yyyyMMdd|ddMMyyyy")]).toEqual(["2026-11-02", "2026-11-02"]);
+  });
+
+  it("every biller's mapping compiles and reads its own example line as import-biller does", () => {
+    for (const key of Object.keys(BILLER_FILE_PRESETS) as BillerKey[]) {
+      const p = BILLER_FILE_PRESETS[key];
+      const c = compileAll(p.mapping);
+      if ("error" in c) throw new Error(`${key}: ${c.column}: ${c.error}`);
+      const cells = p.example.split(";");
+      const raw = Object.fromEntries(p.columns.map((col, i) => [col, cells[i] ?? ""]));
+      expect(mapRow(raw, null, c), key).toEqual({ values: key === "garuda"
+        ? { date: "2026-11-23", time: "19:28:56", ref_id: "1266058143528", channel_id: "6017", amount: "50000", approval_code: "611056" }
+        : { date: "2026-08-10", time: "13:30:10", remark: key === "kai" ? "KAI RTS 4.0" : "MNCVISION", issuer: "MEGA", ref_id: "1213675062778", amount: "500000" } });
+    }
+    // upper_text: trimmed and upper case; an empty field is NULL
+    const kai = compileAll(BILLER_FILE_PRESETS.kai.mapping) as Exclude<ReturnType<typeof compileAll>, { error: string }>;
+    expect(mapRow({ col_01: "20260810 133010", col_02: " ", col_03: "MEGA", col_04: " abc12 ", col_05: "7" }, null, kai)).toEqual({
+      values: { date: "2026-08-10", time: "13:30:10", remark: null, issuer: "MEGA", ref_id: "ABC12", amount: "7" },
+    });
   });
 });

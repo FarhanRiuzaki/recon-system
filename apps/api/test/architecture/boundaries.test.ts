@@ -28,6 +28,7 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/imports/tests/integration/engine.test.ts": "reads the staging table the engine wrote, and drops it to show a run without its table fails",
   "src/modules/imports/tests/integration/revisions.test.ts": "reads and arranges the staging table a revision wrote (deleted_at, the dedupe index) and corrects rows in the HISTORY_TLHIST stand-in, as a source correction would",
   "src/modules/imports/tests/integration/table.test.ts": "import-host's own stg_kai_host DDL, to check Adopt against the real thing",
+  "src/modules/imports/tests/integration/file-feeds.test.ts": "import-biller's own stg_kai_biller DDL (adopted as it is), reads of the staging table and history a file feed wrote, and a history row as import-biller writes it",
   "src/modules/imports/tests/integration/preview.test.ts": "a host feed's queries sent to the HISTORY_TLHIST stand-in (a source database, not ours) and the refused ones the SELECT check must stop",
   "src/modules/imports/tests/unit/monitor.test.ts": "source specs' SELECTs (text a source database runs, stored in a spec, never sent to ours) that Import Monitoring's readsTable matches against a feed's table",
   "src/modules/imports/tests/integration/monitoring.test.ts": "a snapshot source's SELECT in its spec (text a source database runs, never sent to ours), matched by Import Monitoring",
@@ -51,11 +52,14 @@ const RAW_SQL_OK: Record<string, string> = {
 };
 const rawSqlOk = (file: string) => Object.keys(RAW_SQL_OK).some((k) => (k.endsWith("/") ? file.startsWith(k) : file === k));
 
-/** Each source database driver and the one connector file that may import it (its tests may too). */
+/** Each source database driver, FTP and SFTP client and the one file that may import it (its tests may too). */
 const DRIVER_FILES: Record<string, string> = {
   mysql2: "src/modules/ingest/connectors/mysql.ts",
   mssql: "src/modules/ingest/connectors/mssql.ts",
   oracledb: "src/modules/ingest/connectors/oracle.ts",
+  // the Import file feeds' FTP and SFTP clients (spec 2026-12-01 §4); the tests' servers import ssh2 too (test/helpers)
+  "basic-ftp": "src/modules/imports/file-server.ts",
+  ssh2: "src/modules/imports/file-server.ts",
 };
 
 const moduleOf = (f: string) => /^src\/modules\/([\w-]+)\//.exec(f)?.[1] ?? null;

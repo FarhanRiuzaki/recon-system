@@ -105,5 +105,7 @@ export function legacyFeedLogHref(search: Pick<URLSearchParams, "get"> | string)
 }
 export const importLogOf = (value: string | null): ImportLog => IMPORT_LOGS.find((l) => l.value === value)?.value ?? "runs";
 export const hostConnection = { key: [...IMPORTS_KEY, "host-connection"] as const, url: "/api/imports/connections/host" };
+/** A file feed's own FTP / SFTP server (never its secret); 404 before one is saved. */
+export const importFeedConnection = (id: string) => ({ key: [...IMPORTS_KEY, "feed-connection", id] as const, url: `/api/imports/feeds/${encodeURIComponent(id)}/connection` });
 export const importDate = (id: string, date: string) => ({ key: [...IMPORTS_KEY, "date", id, date] as const, url: `/api/imports/feeds/${encodeURIComponent(id)}/dates/${encodeURIComponent(date)}` });
 

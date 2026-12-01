@@ -137,6 +137,7 @@ API cases live in `apps/api/src/modules/<m>/tests/integration/` and `apps/api/te
 - Do not add a dependency for what a few lines can do; any new dependency is pinned exact too.
 - `xlsx` (SheetJS 0.20.3, from its CDN tarball) is imported only in `apps/api/src/modules/ingest` (`excel.ts`, `detect.ts`) and `apps/api/src/modules/reports` (`write-xlsx.ts`), by name. (`apps/api/package.json`, DEC-058, DEC-060)
 - `playwright-core` (1.63.0, the web's Playwright version) is imported only in `apps/api/src/modules/reports/write-pdf.ts`; it drives the Debian `chromium` of the API image (`REPORT_CHROMIUM_PATH`) to print report PDFs in the worker. (`apps/api/Dockerfile`, DEC-060)
+- `basic-ftp` (6.2.6) and `ssh2` (1.17.0, its pure JavaScript path: no native build) are imported only in `apps/api/src/modules/imports/file-server.ts`, the Import file feeds' FTP and SFTP clients (and `ssh2`'s Server by the tests' in-process SFTP server, `apps/api/test/helpers/file-servers.ts`). (`apps/api/test/architecture/boundaries.test.ts` `DRIVER_FILES`)
 
 ## 6. Tokens and color
 

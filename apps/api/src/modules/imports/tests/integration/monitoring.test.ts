@@ -344,7 +344,7 @@ describe("Connections (spec §6.9): refused attempts persisted by runs and pulls
       message: "The staging database refuses connections often: 3 of 6 attempts in the last hour.", action: "open", runId: null, target: "staging",
     }]);
     // the runs log shows them
-    const runs = await json<Page<{ refused: { staging: number; dwh: number } }>>(call("GET", `/v1/imports/feeds/${feed.kai}/runs`, { token: sa }));
-    expect(runs.items.map((r) => r.refused)).toEqual([{ staging: 2, dwh: 1 }, { staging: 0, dwh: 0 }, { staging: 1, dwh: 0 }, { staging: 0, dwh: 0 }]);
+    const runs = await json<Page<{ refused: { staging: number; dwh: number; file: number } }>>(call("GET", `/v1/imports/feeds/${feed.kai}/runs`, { token: sa }));
+    expect(runs.items.map((r) => r.refused)).toEqual([{ staging: 2, dwh: 1, file: 0 }, { staging: 0, dwh: 0, file: 0 }, { staging: 1, dwh: 0, file: 0 }, { staging: 0, dwh: 0, file: 0 }]);
   });
 });

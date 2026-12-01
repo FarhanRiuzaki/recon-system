@@ -2,7 +2,7 @@
 // own SELECT and its own mapping into the feed's one table): the draft, its edits, the codes each card reads, the
 // codes two cards both read (a save is refused: their rows would load twice), the checks, and the cards as the spec
 // saves them. Pure: no React.
-import type { ImportFeedSpec, ImportMapping, ImportQueryCard } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportMapping, ImportQueryCard } from "@starterkit/shared/contracts/imports";
 import { codeRulesFromQueries, codeRulesFromQuery, nextQueryCardId, QUERY_CARD_NAME_MAX, QUERY_CARDS_MAX } from "@starterkit/shared/imports";
 import { cardLabel, namesText } from "./table-model";
 
@@ -10,7 +10,7 @@ import { cardLabel, namesText } from "./table-model";
 export type CardDraft = { id: string; name: string; query: string };
 
 /** The cards of a spec to edit; one empty "Query 1" when it has none yet. */
-export function cardsOf(spec: Pick<ImportFeedSpec, "queries">): CardDraft[] {
+export function cardsOf(spec: Pick<ImportDbFeedSpec, "queries">): CardDraft[] {
   return spec.queries?.length ? spec.queries.map((q) => ({ id: q.id, name: q.name, query: q.query })) : [{ id: "q1", name: "Query 1", query: "" }];
 }
 
@@ -94,6 +94,6 @@ export function copiedCards(cards: readonly CardDraft[], saved: readonly ImportQ
 }
 
 /** One card alone in a spec, for its own test: the other cards may be half written, or read a code it reads too. */
-export function withOneCard(spec: ImportFeedSpec, card: CardDraft, index: number): ImportFeedSpec {
+export function withOneCard(spec: ImportDbFeedSpec, card: CardDraft, index: number): ImportDbFeedSpec {
   return { ...spec, queries: [{ id: card.id, name: cardLabel(card, index), query: card.query }] };
 }

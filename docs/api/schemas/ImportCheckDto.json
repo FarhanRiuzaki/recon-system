@@ -135,6 +135,35 @@
           "type": "null"
         }
       ]
+    },
+    "file": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "hash": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "name",
+            "size",
+            "hash"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -151,7 +180,8 @@
     "unchanged",
     "historyId",
     "message",
-    "by"
+    "by",
+    "file"
   ],
   "additionalProperties": false
 }

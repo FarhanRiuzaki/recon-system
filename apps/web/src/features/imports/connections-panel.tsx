@@ -12,7 +12,7 @@ const WINDOWS = [["lastHour", "Last hour"], ["day", "Last 24 hours"], ["week", "
 const share = (w: ImportConnectionWindow) => (w.attempts ? formatPercent(w.refused / w.attempts) : "–");
 
 /**
- * Connections (spec §6.9): per database (staging, then the DWH) the attempts refused over the last hour, 24 hours and 7
+ * Connections (spec §6.9): per database (staging, then the DWH, then the file feeds' servers together) the attempts refused over the last hour, 24 hours and 7
  * days, the share refused and when the last refusal was, so a refusal a retry got past stays measured. A database that
  * refuses often is also a Needs attention item, whose Show connections lands here (`#connections`).
  */
@@ -41,7 +41,7 @@ function Database({ c }: { c: ImportConnectionHealthDto }) {
         </div>
         {/* host and database names are data (never the login): mono, cut anywhere */}
         <p className="text-caption wrap-anywhere text-fg-3">
-          {c.host ? <span className="font-mono">{c.host}{c.database ? ` / ${c.database}` : ""}</span> : "Not set up yet"}
+          {c.target === "file" ? "Every file feed's own server, together" : c.host ? <span className="font-mono">{c.host}{c.database ? ` / ${c.database}` : ""}</span> : "Not set up yet"}
         </p>
       </div>
       <div className="scroll-quiet overflow-x-auto rounded-md border border-line">

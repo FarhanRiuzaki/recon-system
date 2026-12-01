@@ -10,8 +10,15 @@ const realYmd = (y: number, m: number, d: number) => {
 };
 const ymd = (y: number, m: number, d: number) => (realYmd(y, m, d) ? `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}` : "");
 
-/** `s` read with `fmt` (ddMMyy = 20yy, ddMMyyyy, yyyyMMdd, yyyy-MM-dd) as YYYY-MM-DD; "" when it isn't a real date. */
+/**
+ * `s` read with `fmt` (ddMMyy = 20yy, ddMMyyyy, yyyyMMdd, yyyy-MM-dd) as YYYY-MM-DD; "" when it isn't a real date.
+ * Several formats separated by `|` are tried in order (import-biller's date_value("%Y%m%d", …)).
+ */
 export function parseDate(s: string, fmt: string): string {
+  if (fmt.includes("|")) {
+    for (const f of fmt.split("|")) { const v = parseDate(s, f); if (v) return v; }
+    return "";
+  }
   const v = s.trim();
   const m = {
     ddMMyy: /^(\d{2})(\d{2})(\d{2})$/, ddMMyyyy: /^(\d{2})(\d{2})(\d{4})$/, yyyyMMdd: /^(\d{4})(\d{2})(\d{2})$/, "yyyy-MM-dd": /^(\d{4})-(\d{2})-(\d{2})$/,
@@ -45,11 +52,29 @@ export function scale(s: string, n: number): string {
   return m[1] === "-" && /[1-9]/.test(out) ? `-${out}` : out;
 }
 
-/** `s` read with `fmt` (HHmmss) as HH:MM:SS; "" when it isn't a time of day. */
+/**
+ * `s` read with `fmt` (HHmmss, HH:mm:ss) as HH:MM:SS; "" when it isn't a time of day. Several formats separated by `|`
+ * are tried in order (import-biller's time_value("%H:%M:%S", "%H%M%S")).
+ */
 export function parseTime(s: string, fmt: string): string {
-  const m = fmt === "HHmmss" ? /^(\d{2})(\d{2})(\d{2})$/.exec(s.trim()) : null;
+  if (fmt.includes("|")) {
+    for (const f of fmt.split("|")) { const v = parseTime(s, f); if (v) return v; }
+    return "";
+  }
+  const m = fmt === "HHmmss" ? /^(\d{2})(\d{2})(\d{2})$/.exec(s.trim()) : fmt === "HH:mm:ss" ? /^(\d{2}):(\d{2}):(\d{2})$/.exec(s.trim()) : null;
   if (!m || Number(m[1]) > 23 || Number(m[2]) > 59 || Number(m[3]) > 59) return "";
   return `${m[1]}:${m[2]}:${m[3]}`;
+}
+
+/**
+ * An amount written as digits only, with `implied` decimals (import-biller's digits_amount: "100000000" with 2 →
+ * "1000000.00"); "" for "" (NULL). Anything else (a separator, a sign: the sender's format changed) is answered as it
+ * is, so the numeric column's check refuses the row and the date fails rather than a guessed amount loading.
+ */
+export function digitsAmount(s: string, implied: number): string {
+  if (s === "") return "";
+  if (!/^\d+$/.test(s) || !Number.isInteger(implied) || implied < 0 || implied > 18) return s;
+  return scale(s, -implied);
 }
 
 /** `s` without a leading `prefix` (any letter case), else `s` as it is. */
@@ -61,6 +86,7 @@ const EXTRA: Record<string, ExtraFunction> = {
   scale: { signature: "scale(string, int): string", run: scale as ExtraFunction["run"] },
   parse_time: { signature: "parse_time(string, string): string", run: parseTime as ExtraFunction["run"] },
   strip_prefix: { signature: "strip_prefix(string, string): string", run: stripPrefix as ExtraFunction["run"] },
+  digits_amount: { signature: "digits_amount(string, int): string", run: digitsAmount as ExtraFunction["run"] },
 };
 
 /** Compiles one mapping expression, or says why it is refused. */

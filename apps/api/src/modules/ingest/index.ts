@@ -1,4 +1,4 @@
-// Public API of the ingest module: the pure parts the sources module calls (parse, type, map, derive, profile), the
+// Public API of the ingest module: the pure parts the sources module calls (parse, type, map, derive, profile), the file reader (readRows: the Import file feeds read their files with it), the
 // preview of a sample, the source database connectors and the file inbox check; the pipeline's job handlers and a
 // source's schedule; the signed amount the engine reads (signedAmount); its routes; the one source health rule and the
 // read model the sources screens show (sourceStates); the sources' deliveries on time or late (deliveryCounts, the dashboard); the seams later plans fill (ingestHooks); and the connection refusals pulls met (pullRefusals, Import Monitoring).
@@ -14,6 +14,7 @@ export { detect, type DetectOutcome, type Sample, sampleOfFile, sniffKind } from
 export { inboxFile, inboxFolder, inboxProbe } from "./inbox";
 export { type Calendar, type CalendarData, type CoreRecord, fileDateOf, makeCalendar, signedAmount, toRecord, specCelError } from "./map";
 export { type ParsedLine, parseDelimited, parseText } from "./parse";
+export { readRows } from "./read";
 export { type ColumnProfile, profile } from "./profile";
 export { previewRows, previewSample, previewStream } from "./preview";
 export { type PullRefusals, pullRefusals, type PullWindow } from "./refusals";

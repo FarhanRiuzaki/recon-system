@@ -1,6 +1,6 @@
 // What a feed's spec must hold to be saved (spec §4–§6). Only the parts that are there are checked: a feed may be saved
 // incomplete while its scheduler is off. A problem is a 400 that names its part.
-import type { ImportFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
 import { codeRulesFromQuery, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 import { ApiError } from "../../kernel/errors";
 import { checkSelect, ConnectorError } from "../ingest";
@@ -38,7 +38,7 @@ function mapping(label: string, m: ImportMapping, t: ImportFeedSpec["table"]): v
  * TLBTCD list of a query) read by one card only, or its rows would load twice. A feed of one card says "Query" as
  * before cards existed; several name the card.
  */
-function cards(qs: NonNullable<ImportFeedSpec["queries"]>): void {
+function cards(qs: NonNullable<ImportDbFeedSpec["queries"]>): void {
   const ids = qs.map((q) => q.id);
   const dupId = ids.find((id, i) => ids.indexOf(id) !== i);
   if (dupId) throw bad(`Queries: two queries have the id ${dupId}.`);
@@ -55,11 +55,8 @@ function cards(qs: NonNullable<ImportFeedSpec["queries"]>): void {
   }
 }
 
-export function checkSpec(spec: ImportFeedSpec): void {
-  const qs = spec.queries ?? [];
-  cards(qs);
-  if (spec.readinessQuery !== undefined) select("Readiness query", spec.readinessQuery);
-  const t = spec.table;
+/** A table definition: each column once, no system column, sizes that make sense, a dedupe key of its columns. */
+function tableChecks(t: ImportFeedSpec["table"]): void {
   if (t) {
     const names = t.columns.map((c) => c.name);
     const dup = names.find((n, i) => names.indexOf(n) !== i);
@@ -73,6 +70,21 @@ export function checkSpec(spec: ImportFeedSpec): void {
     const missing = t.dedupe.find((d) => !names.includes(d.column));
     if (missing) throw bad(`Table: the dedupe key's column ${missing.column} isn't a column of the table.`);
   }
+}
+
+export function checkSpec(spec: ImportFeedSpec): void {
+  if (spec.kind === "file") {
+    // a file feed (spec 2026-12-01): one mapping over the file's columns into its table
+    tableChecks(spec.table);
+    if (spec.mapping) mapping("Mapping", spec.mapping, spec.table);
+    if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
+    return;
+  }
+  const qs = spec.queries ?? [];
+  cards(qs);
+  if (spec.readinessQuery !== undefined) select("Readiness query", spec.readinessQuery);
+  const t = spec.table;
+  tableChecks(t);
   // each card's mapping fills the one table, checked against it as a feed's one mapping was
   for (const q of qs) if (q.mapping) mapping(qs.length === 1 ? "Mapping" : `Mapping of ${q.name}`, q.mapping, t);
   if (spec.codeRules) {

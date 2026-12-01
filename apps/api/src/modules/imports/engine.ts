@@ -9,22 +9,29 @@
 // (NOT READY included, which history never records).
 // A run (one job) is one import_runs row with a heartbeat, so Monitoring tells a stuck run from an idle one.
 import { and, eq, inArray, sql, TransactionRollbackError } from "drizzle-orm";
-import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { CONNECTION_FAILED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
+import type { ImportCodeRules, ImportDbFeedSpec, ImportFeedSpec, ImportFileFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
+import { FILE_ENGINE_LABEL } from "@starterkit/shared/import-files";
+import { CONNECTION_FAILED, FILE_CHANGED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, MONITOR_DAYS, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
+import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import type { Tx } from "../../kernel/db";
 import { isConnectFailure, isHbaRefusal, refusalTally, sameTarget, sqlstateOf } from "../../kernel/db-retry";
 import { importFeedLock } from "../../kernel/locks";
 import { log } from "../../kernel/log";
 import { ConnectorError } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
+import { feedCredential } from "./file-connections";
+import { FileServerError, isServerTarget, SERVER_UNREACHABLE, ServerStop, withServer } from "./file-server";
+import { type Look, look, lookProblem, readFileRows, remotePath, unreadableMessage } from "./file-source";
+import { download, fileMaxBytes, type Kept, tooLargeMessage } from "./files";
 import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
-import { codesInTwoCards, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
+import { codesInTwoCards, jakartaAt, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import { pairsOfRows, signedOffDates, signedOffNow, withMisDate } from "./signed-off";
 import {
-  claim, closeClaim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, REVISION, runPlans, SKIP_FAILED, SKIP_IMPORTED, versionsAfterClaim, yesterday,
+  type BatchKey, batchKeyOf, claim, closeClaim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, type Relook, type Remote, relookCandidates, REVISION, runPlans, SKIP_FAILED,
+  SKIP_IMPORTED, updateRemote, versionsAfterClaim, yesterday,
 } from "./staging/history";
 import { datePairsOf, existingKeys, hasRows, imageOf, insertRows, keyOf, type Revision, revise } from "./staging/load";
 import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
@@ -34,7 +41,8 @@ import { type CardRead, readDate } from "./source";
 
 export type Outcome = "SUCCESS" | "DRY_RUN" | "SKIPPED" | "NOT_READY" | "FAILED";
 export type FeedRow = typeof importFeeds.$inferSelect;
-export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" | "manual"; userId?: string | null; runId?: string | null };
+/** `stop`: a file feed's run past its longest time (schedule.maxMinutes) closes its server connections and stops. */
+export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" | "manual"; userId?: string | null; runId?: string | null; stop?: ServerStop };
 
 /** A data-level failure of a date (an unverified code, an invalid row): its message is ours, without a stack. */
 class ImportFailure extends Error {}
@@ -49,6 +57,10 @@ export const PREPARE_FIRST = "The table isn't prepared for revisions: a date rea
 
 /** Connector failures that mean the source couldn't be reached (Monitoring: Connection failing), not a bad query. */
 const UNREACHABLE = new Set(["timeout", "login", "access", "tls", "host", "database"]);
+/** A run's longest time in ms instead of its schedule's maxMinutes (tests shorten it; null = the schedule's). */
+export const runLimits: { maxMs: number | null } = { maxMs: null };
+/** How a date's failed check says its run was stopped at its longest time. */
+const STOPPED = "Stopped: the run went past the feed's longest time (Stuck after), so its connection was closed.";
 /** Heartbeat of a running run (Monitoring calls a run stuck after HEARTBEAT_STALE_SECONDS without one). */
 const HEARTBEAT_MS = 30_000;
 
@@ -72,11 +84,12 @@ function messageOf(e: unknown): string {
 
 type CheckCounts = { rows?: number; inserted?: number; updated?: number; deleted?: number; unchanged?: number };
 async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "not_ready" | "imported" | "skipped" | "failed" | "dry_run",
-  more: CheckCounts & { historyId?: string | null; message?: string | null } = {}): Promise<void> {
+  more: CheckCounts & { historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null } = {}): Promise<void> {
   await on.insert(importChecks).values({
     id: Bun.randomUUIDv7(), feedId: feed.id, runId: o.runId ?? null, fileDate: date, trigger: o.trigger, result,
     rows: more.rows ?? null, inserted: more.inserted ?? null, updated: more.updated ?? null, deleted: more.deleted ?? null, unchanged: more.unchanged ?? null,
     historyId: more.historyId ?? null, message: more.message ?? null, userId: o.userId ?? null,
+    fileName: more.file?.name ?? null, fileSize: more.file?.size ?? null, fileHash: more.file?.hash ?? null,
   });
 }
 
@@ -91,11 +104,38 @@ function loadedText(c: Loaded, rerun: boolean): string {
   return `Revised: ${updated}, ${r.inserted} added, ${r.deleted} marked deleted, ${r.unchanged} the same; ${tail}`;
 }
 
+/**
+ * One MIS date read and ready to load: its history batch (`key`; `fileName` as history names it), its size and content
+ * hash, its rows by card with each card's mapping and the code rules. A host feed's comes from the DWH (one card per
+ * query), a file feed's from its server (one card: the file). `file` = the file as the check rows name it; `unreadable`
+ * = why its lines don't read as the format (the date fails once claimed, as import-biller's parse error); `done` removes
+ * a dry run's download.
+ */
+type Got = {
+  key: BatchKey; fileName: string; fileSize: number; hash: string; total: number; cards: CardRead[];
+  mappingOf: (cardId: string) => ImportMapping; codeRules: ImportCodeRules | null; remote: Remote | null;
+  file: { name: string; size: number; hash: string } | null; unreadable: string | null; done?: () => Promise<void>;
+};
+
+/** A run's first look at a file feed's date (the second, readySeconds later, tells a file still being written). */
+export type FirstLook = Look;
+
 /** One MIS date of `feed` (engine.py `process_date`). `on` = recon-system's database (checks); staging through its job pool. */
-export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpts): Promise<Outcome> {
+export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpts, first?: FirstLook): Promise<Outcome> {
   const spec = feed.spec as ImportFeedSpec;
-  const name = `${spec.batchPrefix}:${date}`;
-  const tag = { feedId: feed.id, feed: feed.name, date, dryRun: !!o.dryRun };
+  const got = spec.kind === "file" ? await readFileDate(on, feed, spec, date, o, first) : await readHostDate(on, feed, spec, date, o);
+  if (typeof got === "string") return got;
+  try {
+    return await loadDate(on, feed, spec, date, o, got);
+  } finally {
+    await got.done?.().catch(() => {});
+  }
+}
+
+const tagOf = (feed: FeedRow, date: string, o: RunOpts) => ({ feedId: feed.id, feed: feed.name, date, dryRun: !!o.dryRun });
+
+/** A host feed's date from the DWH: the readiness query, then every query card (NOT READY or a failed read is checked here). */
+async function readHostDate(on: Tx, feed: FeedRow, spec: ImportDbFeedSpec, date: string, o: RunOpts): Promise<Got | Outcome> {
   let read: Awaited<ReturnType<typeof readDate>>;
   let dwh = "";
   try {
@@ -111,7 +151,7 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   } catch (e) {
     // the DWH by its host and database (never the login), so Monitoring says which database failed and why
     const message = e instanceof ConnectorError ? (UNREACHABLE.has(e.kind) ? `${CONNECTION_FAILED} The DWH (${dwh}): ${e.message}` : e.message) : messageOf(e);
-    log.warn({ ...tag, kind: e instanceof ConnectorError ? e.kind : "error" }, "import read failed");
+    log.warn({ ...tagOf(feed, date, o), kind: e instanceof ConnectorError ? e.kind : "error" }, "import read failed");
     await check(on, feed, date, o, "failed", { message });
     return "FAILED";
   }
@@ -119,20 +159,97 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
     await check(on, feed, date, o, "not_ready", { message: "The source hasn't loaded this date yet." });
     return "NOT_READY";
   }
-  const hash = batchHash(read.cards);
+  const name = `${spec.batchPrefix}:${date}`;
   const total = read.cards.reduce((n, c) => n + c.rows.length, 0);
+  return {
+    key: name, fileName: name, fileSize: total, hash: batchHash(read.cards), total, cards: read.cards,
+    mappingOf: (id) => spec.queries?.find((q) => q.id === id)?.mapping ?? [], codeRules: spec.codeRules ?? null, remote: null, file: null, unreadable: null,
+  };
+}
+
+/**
+ * A file feed's date from its server (spec 2026-12-01 §5): the location looked at (the run's first look, or one now),
+ * no file = NOT READY, several = FAILED; ready when its size held over `readySeconds` (else NOT READY: still being
+ * written); downloaded (kept, or a dry run's own copy), hashed and read through the format. A server that can't be
+ * reached or let in is a failed check starting with CONNECTION_FAILED (Monitoring: Connection failing).
+ */
+async function readFileDate(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, date: string, o: RunOpts, first?: FirstLook): Promise<Got | Outcome> {
+  const tag = tagOf(feed, date, o);
+  const { location, read } = spec;
+  if (!location || !read || !spec.table) {
+    await check(on, feed, date, o, "failed", { message: "Set where the file is, how it is read and its table first." });
+    return "FAILED";
+  }
+  const cred = await feedCredential(feed.id, on);
+  if (!cred) {
+    await check(on, feed, date, o, "failed", { message: "Save the feed's server first (Connection)." });
+    return "FAILED";
+  }
+  type Fetched = { problem: { kind: "missing" | "several" | "changing" | "too_large"; message: string } } | { kept: Kept; name: string; path: string; size: number; mtime: Date | null };
+  let got: Fetched;
+  try {
+    got = await withServer(cred.server, cred.secret, async (srv): Promise<Fetched> => {
+      const l = first ?? await look(srv, location, date);
+      const problem = lookProblem(l);
+      if (problem) return { problem };
+      const f = l.matches[0]!;
+      const path = remotePath(l.folder, f.name);
+      // over the size limit (stage 1 reads a file whole): not downloaded at all
+      if (f.size > fileMaxBytes()) return { problem: { kind: "too_large", message: tooLargeMessage(f.size) } };
+      if (location.readySeconds > 0) {
+        if (!first) await Bun.sleep(location.readySeconds * 1000);
+        const now = await srv.stat(path);
+        if (now.size !== f.size) return { problem: { kind: "changing", message: `${f.name} is still being written: its size changed from ${f.size} to ${now.size} bytes between two looks. The next run takes it.` } };
+      }
+      const kept = await download(srv, path, f.name, feed.id, date, !!o.dryRun);
+      if (kept.size !== f.size) {
+        await kept.drop();
+        return { problem: { kind: "changing", message: `${f.name} changed while it was downloaded (${f.size} bytes listed, ${kept.size} read). The next run takes it.` } };
+      }
+      return { kept, name: f.name, path, size: f.size, mtime: f.modifiedAt };
+    }, o.stop);
+  } catch (e) {
+    const where = `The ${FILE_ENGINE_LABEL[cred.server.engine]} server (${cred.server.host})`;
+    const message = !(e instanceof FileServerError) ? messageOf(e)
+      : e.kind === "too_large" ? tooLargeMessage(null)
+      : e.kind === "stopped" ? `${STOPPED} The date is taken again by the next run.`
+      : SERVER_UNREACHABLE.has(e.kind) ? `${CONNECTION_FAILED} ${where}: ${e.message}` : `${where}: ${e.message}`;
+    log.warn({ ...tag, kind: e instanceof FileServerError ? e.kind : "error" }, "import file read failed");
+    await check(on, feed, date, o, "failed", { message });
+    return "FAILED";
+  }
+  if ("problem" in got) {
+    const notReady = got.problem.kind === "missing" || got.problem.kind === "changing";
+    await check(on, feed, date, o, notReady ? "not_ready" : "failed", { message: got.problem.message });
+    return notReady ? "NOT_READY" : "FAILED";
+  }
+  const kept = got.kept;
+  const rows = await readFileRows(Bun.file(kept.local).stream(), read);
+  const card: CardRead = { id: "file", name: got.name, columns: rows.columns, rows: rows.rows, capped: false };
+  return {
+    key: batchKeyOf(null, date), fileName: got.name, fileSize: kept.size, hash: kept.hash, total: rows.rows.length + (rows.bad?.count ?? 0), cards: [card],
+    mappingOf: () => spec.mapping ?? [], codeRules: null,
+    remote: { path: got.path, size: got.size, mtime: got.mtime, downloadedAt: new Date() },
+    file: { name: got.name, size: kept.size, hash: kept.hash }, unreadable: rows.bad ? unreadableMessage(rows.bad) : null, done: kept.drop,
+  };
+}
+
+/** The shared part of a date (engine.py `process_date` after the read): decide, claim, load or revise, check. */
+async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: string, o: RunOpts, got: Got): Promise<Outcome> {
+  const tag = tagOf(feed, date, o);
+  const { hash, total, file } = got;
   const st = stagingForJobs();
   // staging still refusing this host after the pool's retries: a failed check saying so (Monitoring: Connection
   // failing); nothing was written, the refused statement never reached the server
   const refused = async (e: unknown): Promise<Outcome> => {
     if (!isHbaRefusal(e)) throw e;
     log.warn({ ...tag, kind: "access" }, "import staging refused");
-    await check(on, feed, date, o, "failed", { rows: total, message: messageOf(e) });
+    await check(on, feed, date, o, "failed", { rows: total, file, message: messageOf(e) });
     return "FAILED";
   };
   let d: Awaited<ReturnType<typeof decide>>;
   try {
-    d = await decide(st, spec.historySource, name, hash, !o.dryRun);
+    d = await decide(st, spec.historySource, got.key, hash, !o.dryRun);
   } catch (e) {
     return refused(e);
   }
@@ -140,39 +257,43 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
   // before it queued (a dry run releases nothing, and a FAILED batch with this content would stop it here)
   if (o.force && (d.action === SKIP_IMPORTED || d.action === SKIP_FAILED)) d = { ...d, action: REVISION, historyId: null };
   if (d.action === IN_PROGRESS) {
-    await check(on, feed, date, o, "skipped", { rows: total, historyId: d.historyId, message: "Another run is loading this date." });
+    await check(on, feed, date, o, "skipped", { rows: total, file, historyId: d.historyId, message: "Another run is loading this date." });
     return "SKIPPED";
   }
   if (d.action === SKIP_IMPORTED) {
-    await check(on, feed, date, o, "skipped", { rows: total, historyId: d.historyId, message: "The same content is already imported." });
+    // a file downloaded again with the same bytes: its version remembers the server's size and time now (import-biller's update_remote)
+    if (got.remote && !o.dryRun && d.historyId) await updateRemote(st, d.historyId, got.remote).catch(() => {});
+    await check(on, feed, date, o, "skipped", { rows: total, file, historyId: d.historyId, message: file ? "The same file is already imported." : "The same content is already imported." });
     return "SKIPPED";
   }
   if (d.action === SKIP_FAILED) {
-    await check(on, feed, date, o, "failed", { rows: total, historyId: d.historyId, message: "The same content already failed: fix the cause, then retry the date." });
+    await check(on, feed, date, o, "failed", { rows: total, file, historyId: d.historyId, message: file ? "The same file already failed: fix the cause, then retry the date." : "The same content already failed: fix the cause, then retry the date." });
     return "FAILED";
   }
   let historyId: string | null = null;
   if (!o.dryRun) {
     try {
-      historyId = await claim(st, { source: spec.historySource, fileName: name, fileDate: date, fileSize: total, fileHash: hash, previousId: d.replaceIds[0] ?? null });
+      // a file feed's batch is its date (its file's name may change): one claim per date, whatever the name
+      historyId = await claim(st, { source: spec.historySource, fileName: got.fileName, fileDate: date, fileSize: got.fileSize, fileHash: hash, previousId: d.replaceIds[0] ?? null, remote: got.remote }, typeof got.key !== "string");
     } catch (e) {
       return refused(e);
     }
     if (!historyId) {
-      await check(on, feed, date, o, "skipped", { rows: total, message: "Another run claimed this date just now." });
+      await check(on, feed, date, o, "skipped", { rows: total, file, message: "Another run claimed this date just now." });
       return "SKIPPED";
     }
   }
   try {
+    if (got.unreadable) throw new ImportFailure(got.unreadable);
     // holding the batch now: its versions as they stand, in case another run finished one since decide()
-    const versions = historyId ? await versionsAfterClaim(st, spec.historySource, name, historyId) : null;
+    const versions = historyId ? await versionsAfterClaim(st, spec.historySource, got.key, historyId) : null;
     const earlier = versions ? versions.map((v) => v.id) : d.replaceIds;
     // a version the date's state hangs on (set to rerun, failed): even an unchanged revision records a new one over it
     const mustRecord = versions ? versions.some((v) => v.status === "RERUN" || v.status === "FAILED") : true;
-    const counts = await load(on, st, spec, name, date, read.cards, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
+    const counts = await load(on, st, spec, got, date, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
     const r = counts.revision;
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
-      rows: counts.totalRows, inserted: counts.insertedRows, historyId,
+      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file,
       ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged } : counts.restored ? { updated: counts.restored } : {}),
       message: loadedText(counts, d.rerunIds.length > 0),
     });
@@ -183,14 +304,14 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
     if (e instanceof NotWritten) {
       if (historyId) await closeClaim(st, historyId, e.message).catch(() => {}); // else reclaimed as stale after 60 minutes
       const r = e.counts?.revision;
-      await check(on, feed, date, o, "skipped", { rows: total, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
+      await check(on, feed, date, o, "skipped", { rows: total, file, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
       log.info({ ...tag, kind: e.kind }, "import date not written");
       return "SKIPPED";
     }
     const message = messageOf(e);
     if (!(e instanceof ImportFailure)) log.error({ ...tag, historyId, err: { name: (e as Error).name } }, "import date failed");
     if (historyId) await markFailed(st, historyId, message).catch(() => {}); // else reclaimed as stale after 60 minutes
-    await check(on, feed, date, o, "failed", { rows: total, historyId, message });
+    await check(on, feed, date, o, "failed", { rows: total, file, historyId, message });
     return "FAILED";
   }
 }
@@ -204,17 +325,18 @@ export async function processDate(on: Tx, feed: FeedRow, date: string, o: RunOpt
  * rows carry, now and read again, are checked against the recons' sign-offs (`on` = ours). A dry run's transaction is
  * read-only and rolled back; it answers what it would have written.
  */
-async function load(on: Tx, st: Tx, spec: ImportFeedSpec, name: string, date: string, cards: CardRead[], historyId: string | null, earlier: string[],
+async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string, historyId: string | null, earlier: string[],
   o: { dryRun: boolean; mustRecord: boolean }): Promise<Loaded> {
   const table = spec.table!;
+  const cards = got.cards;
   const several = cards.length > 1;
   // a code two cards both read would load its rows twice: refused before anything is written
-  const column = spec.codeRules?.column ?? "TLBTCD";
+  const column = got.codeRules?.column ?? "TLBTCD";
   const twice = several ? codesInTwoCards(cards, column) : [];
   if (twice.length) throw new ImportFailure(twiceReadMessage(column, twice));
   const mappings: { card: CardRead; compiled: CompiledMapping }[] = [];
   for (const card of cards) {
-    const compiled = compileAll(spec.queries?.find((q) => q.id === card.id)?.mapping ?? []);
+    const compiled = compileAll(got.mappingOf(card.id));
     if ("error" in compiled) throw new ImportFailure(`${several ? `Mapping of ${card.name}` : "Mapping"}: ${compiled.column}: ${compiled.error}.`);
     mappings.push({ card, compiled });
   }
@@ -229,7 +351,7 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, name: string, date: st
       for (const { card, compiled } of mappings) {
         const where = several ? `${card.name}: ` : "";
         for (const raw of card.rows) {
-          const m = mapRow(raw, spec.codeRules, compiled);
+          const m = mapRow(raw, got.codeRules, compiled);
           if ("unmapped" in m) { problems.set(m.unmapped, (problems.get(m.unmapped) ?? 0) + 1); continue; }
           if ("error" in m) { invalid.push(where + m.error); continue; }
           const errors = validateRow(m.values, table);
@@ -290,7 +412,7 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, name: string, date: st
         result = { totalRows: total, insertedRows: o.dryRun ? fresh.length : await insertRows(tx, table, fresh, historyId!, stamp), duplicateInFile, alreadyInDb: existing.size, replacedRows: 0, revision: null, restored: 0 };
       }
       if (o.dryRun) { tx.rollback(); return; }
-      await markImported(tx, historyId!, spec.historySource, name, result);
+      await markImported(tx, historyId!, spec.historySource, got.key, result);
     });
   } catch (e) {
     if (!(e instanceof TransactionRollbackError)) throw e;
@@ -311,6 +433,54 @@ async function loadedBefore(on: Tx, ids: string[]): Promise<boolean> {
 /** A run's result: each date's outcome, the dates history keeps FAILED, and one line for the run log; `ok` false = it couldn't start. */
 export type RunSummary = { ok: boolean; outcomes: Outcome[]; stillFailed: string[]; message: string };
 
+/**
+ * A file feed's first look at its dates (spec 2026-12-01 §5), in one session: each date's location listed; with
+ * `readySeconds`, one wait for them all before each date takes its second look (so a backlog waits once, not per date).
+ * `relook`: dates import-biller would download again: an IMPORTED version whose file changed on the server on the day it
+ * was uploaded (its REVISION rule; a later change is left alone), or a FAILED one whose file changed since (its
+ * CHANGED_AFTER_FAILURE). Answers the looks and the relook dates taken; a server that can't be reached answers no look
+ * (each date then tries on its own and records why).
+ */
+async function firstLooks(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dates: readonly string[], relook: readonly Relook[], o: RunOpts): Promise<{ looks: Map<string, Look>; taken: string[] }> {
+  const looks = new Map<string, Look>();
+  const location = spec.location;
+  const cred = location ? await feedCredential(feed.id) : null;
+  if (!location || !cred || (!dates.length && !relook.length)) return { looks, taken: [] };
+  const taken: string[] = [];
+  const late: { date: string; name: string; size: number; was: number | null }[] = [];
+  try {
+    await withServer(cred.server, cred.secret, async (srv) => {
+      for (const d of dates) looks.set(d, await look(srv, location, d));
+      for (const c of relook) {
+        const l = await look(srv, location, c.date);
+        const f = l.matches.length === 1 ? l.matches[0]! : null;
+        if (!f) continue;
+        const changed = f.size !== c.remoteSize || (!!f.modifiedAt && !!c.remoteMtime && f.modifiedAt.getTime() !== c.remoteMtime.getTime());
+        const sameDay = c.status === "FAILED" || appDate((f.modifiedAt ?? new Date()).getTime()) === appDate(c.base.getTime());
+        if (!changed) continue;
+        // a change on a later day is left as loaded (import-biller's rule), but said: a check and a Needs attention item
+        if (!sameDay) { late.push({ date: c.date, name: f.name, size: f.size, was: c.remoteSize }); continue; }
+        looks.set(c.date, l);
+        taken.push(c.date);
+      }
+    }, o.stop);
+  } catch (e) {
+    log.warn({ feedId: feed.id, feed: feed.name, kind: e instanceof FileServerError ? e.kind : "error" }, "import file first look failed");
+    return { looks: new Map(), taken: [] };
+  }
+  for (const x of late) {
+    const [last] = await on.select({ message: importChecks.message }).from(importChecks).where(and(eq(importChecks.feedId, feed.id), eq(importChecks.fileDate, x.date)))
+      .orderBy(sql`${importChecks.at} desc`).limit(1);
+    if (last?.message?.startsWith(FILE_CHANGED)) continue; // said once, until the date is run
+    log.info({ feedId: feed.id, feed: feed.name, date: x.date }, "import file changed after its day: left as imported");
+    await check(on, feed, x.date, o, "skipped", {
+      message: `${FILE_CHANGED} ${x.name} is ${x.size} bytes now${x.was !== null ? ` (${x.was} when it was loaded)` : ""}, sent after the day it was loaded, so it wasn't taken on its own. Run the date to load the new version.`,
+    });
+  }
+  if (location.readySeconds > 0 && [...looks.values()].some((l) => l.matches.length === 1)) await Bun.sleep(location.readySeconds * 1000);
+  return { looks, taken };
+}
+
 /** Every date history says still needs work, from the feed's start date to yesterday (engine.py `run_pending`). */
 export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.now()): Promise<RunSummary> {
   const spec = feed.spec as ImportFeedSpec;
@@ -319,26 +489,49 @@ export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.n
     return { ok: false, outcomes: [], stillFailed: [], message: `The target table ${spec.table?.name ?? "(none)"} doesn't exist in the staging database: create or adopt it.` };
   }
   const p = await pendingDates(st, spec.historySource, spec.startDate, yesterday(now));
+  // a file feed also looks again at a date whose file may have been sent again (firstLooks): since yesterday (WIB)
+  // (an imported date of the last MONITOR_DAYS: one changed the same day is revised, one changed later is said)
+  const relook = spec.kind === "file" ? await relookCandidates(st, spec.historySource, p.failed, jakartaAt(shiftDate(appDate(now), -MONITOR_DAYS), "00:00")) : [];
   // a date a recon signed off (a RERUN waiting for its rerun request, say) isn't read again on every scheduled run: it is
   // left as it is, judged on the rows it holds now (one aggregate read), until the recon reopens it
   const dates = p.pending.map((x) => x.date);
-  const plans = await runPlans(st, spec.historySource, spec.batchPrefix, dates);
-  const signed = await signedOffNow(on, st, spec, new Map(dates.map((d) => [d, plans.get(d)!.ids])));
+  const all = [...new Set([...dates, ...relook.map((c) => c.date)])];
+  const plans = await runPlans(st, spec.historySource, spec.kind === "db_host" ? spec.batchPrefix : null, all);
+  const signed = await signedOffNow(on, st, spec, new Map(all.map((d) => [d, plans.get(d)!.ids])));
   if (signed.size) log.info({ feedId: feed.id, feed: feed.name, dates: [...signed] }, "import dates signed off left out");
+  let todo = dates.filter((d) => !signed.has(d));
+  let looks: Map<string, Look> | undefined;
+  if (spec.kind === "file") {
+    const f = await firstLooks(on, feed, spec, todo, relook.filter((c) => !signed.has(c.date)), o);
+    looks = f.looks;
+    todo = [...new Set([...todo, ...f.taken])].sort();
+  }
   const outcomes: Outcome[] = [];
-  for (const date of dates) if (!signed.has(date)) outcomes.push(await processDate(on, feed, date, o));
-  const message = summary(outcomes, p.failed);
-  return { ok: true, outcomes, stillFailed: p.failed, message: signed.size ? `${message.slice(0, -1)}; ${[...signed].join(", ")} signed off in a recon, so final: left as they are.` : message };
+  const done = new Set<string>();
+  for (const date of todo) {
+    if (o.stop?.stopped) break;
+    const r = await processDate(on, feed, date, o, looks?.get(date));
+    outcomes.push(r);
+    if (r === "SUCCESS") done.add(date);
+  }
+  const stillFailed = p.failed.filter((d) => !done.has(d));
+  const message = summary(outcomes, stillFailed);
+  const shown = [...signed].filter((d) => dates.includes(d));
+  return { ok: true, outcomes, stillFailed, message: shown.length ? `${message.slice(0, -1)}; ${shown.join(", ")} signed off in a recon, so final: left as they are.` : message };
 }
 
-/** Explicit dates (Run now, a range, a forced reimport). */
+/** Explicit dates (Run now, a range, a forced reimport); a file feed's looked at first, together (firstLooks). */
 export async function runDates(on: Tx, feed: FeedRow, dates: string[], o: RunOpts): Promise<RunSummary> {
   const spec = feed.spec as ImportFeedSpec;
   if (!spec.table || !(await tableExists(stagingForJobs(), spec.table.name))) {
     return { ok: false, outcomes: [], stillFailed: [], message: `The target table ${spec.table?.name ?? "(none)"} doesn't exist in the staging database: create or adopt it.` };
   }
+  const looks = spec.kind === "file" ? (await firstLooks(on, feed, spec, dates, [], o)).looks : undefined;
   const outcomes: Outcome[] = [];
-  for (const d of dates) outcomes.push(await processDate(on, feed, d, o));
+  for (const d of dates) {
+    if (o.stop?.stopped) break;
+    outcomes.push(await processDate(on, feed, d, o, looks?.get(d)));
+  }
   return { ok: true, outcomes, stillFailed: [], message: summary(outcomes, []) };
 }
 
@@ -411,22 +604,31 @@ export async function runJob(on: Tx, job: RunJob, now = Date.now(), opts: RunJob
   }
   const beat = setInterval(() => { void on.update(importRuns).set({ heartbeatAt: sql`now()` }).where(eq(importRuns.id, runId)).catch(() => {}); }, HEARTBEAT_MS);
   // every connection attempt refused while this run works (also ones a retry got past), by database (spec 2026-11-30
-  // §6.9): staging's by its URL's host and database, every other one is the DWH's (the run touches no third database)
+  // §6.9): staging's by its URL's host and database, a file feed's server by its own, every other one is the DWH's
   const tally = refusalTally();
+  // a file feed's run is stopped at its longest time (a server that stalls can't hold the feed's runs forever): its
+  // connections are closed, the date under way fails saying so, the rest wait for the next run
+  const maxMinutes = spec.schedule?.maxMinutes ?? 30;
+  const stop = spec.kind === "file" ? new ServerStop() : undefined;
+  const limit = stop ? setTimeout(() => stop.stop(), runLimits.maxMs ?? maxMinutes * 60_000) : undefined;
   let result: RunSummary;
   try {
-    const o: RunOpts = { trigger, runId, userId: job.userId ?? null, force: !!job.force, dryRun: !!job.dryRun };
+    const o: RunOpts = { trigger, runId, userId: job.userId ?? null, force: !!job.force, dryRun: !!job.dryRun, stop };
     result = await tally.run(() => (job.dates?.length ? runDates(on, feed, job.dates, o) : runPending(on, feed, o, now)));
   } catch (e) {
     result = { ok: false, outcomes: [], stillFailed: [], message: messageOf(e) };
   } finally {
     clearInterval(beat);
+    clearTimeout(limit);
   }
+  if (stop?.stopped) result = { ...result, ok: false, message: `Stopped after ${maxMinutes} minutes, the feed's longest run (Stuck after), with ${result.outcomes.length} ${result.outcomes.length === 1 ? "date" : "dates"} done: ${result.message} The next run takes the rest.` };
   const st = stagingTarget();
   const refusedStaging = tally.refused((t) => sameTarget(t, st));
-  const refusedDwh = tally.refused() - refusedStaging;
+  // a file feed's server (spec 2026-12-01 §4) by its target's form; every other one is the DWH's
+  const refusedFile = tally.refused((t) => isServerTarget(t) && !sameTarget(t, st));
+  const refusedDwh = tally.refused() - refusedStaging - refusedFile;
   const status = !result.ok || result.outcomes.includes("FAILED") || result.stillFailed.length ? "failed" : "done";
-  await on.update(importRuns).set({ status, finishedAt: sql`now()`, heartbeatAt: sql`now()`, dates: result.outcomes.length, message: result.message, refusedStaging, refusedDwh })
+  await on.update(importRuns).set({ status, finishedAt: sql`now()`, heartbeatAt: sql`now()`, dates: result.outcomes.length, message: result.message, refusedStaging, refusedDwh, refusedFile })
     .where(eq(importRuns.id, runId));
   return { status, message: result.message };
 }

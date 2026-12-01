@@ -6,7 +6,10 @@
 // Query cards (owner 27 Nov): the table's columns are one list; each column's source is per card (`exprs` by card id),
 // written to each card's `mapping`. A card the draft has no source for reads as empty; a card added takes the first
 // card's sources (only what its rows read differently needs editing).
-import type { ImportCodeRules, ImportColumn, ImportFeedSpec, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
+//
+// A file feed (spec 2026-12-01) has one mapping: the draft has one card, FILE_CARD, and the file's columns as sources.
+import type { ImportCodeRules, ImportColumn, ImportDbFeedSpec, ImportFileFeedSpec, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
+import { BILLER_DEDUPE, BILLER_FILE_PRESETS, type BillerKey, type FeedKind, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import { COLUMN_NAME, type ColumnType, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, STG_TABLE_NAME, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 
 export type CodeRule = ImportCodeRules["rules"][number];
@@ -57,7 +60,7 @@ export const FIRST_CARD: CardRef = { id: "q1", name: "Query 1" };
 export const cardLabel = (c: { name: string }, i: number) => c.name.trim() || `Query ${i + 1}`;
 
 /** The query cards of a spec as the table and mapping know them; one card to come when it has none. */
-export function cardRefs(spec: Pick<ImportFeedSpec, "queries">): CardRef[] {
+export function cardRefs(spec: Pick<ImportDbFeedSpec, "queries">): CardRef[] {
   return spec.queries?.length ? spec.queries.map((q, i) => ({ id: q.id, name: cardLabel(q, i) })) : [FIRST_CARD];
 }
 
@@ -126,7 +129,7 @@ function dedupeOf(rows: readonly ColumnRow[], key: readonly { column: string; no
  * The draft of a saved spec; `rules` when the spec has no code rules yet (read from its queries). A card without a
  * mapping yet starts with the first mapped card's sources (as a card added on screen does): saving keeps them.
  */
-export function draftOf(spec: Pick<ImportFeedSpec, "table" | "queries" | "codeRules">, rules: CodeRule[] = []): TableDraft {
+export function draftOf(spec: Pick<ImportDbFeedSpec, "table" | "queries" | "codeRules">, rules: CodeRule[] = []): TableDraft {
   const t = spec.table;
   const cards = spec.queries ?? [];
   const first = cards.find((q) => q.mapping)?.mapping;
@@ -134,6 +137,27 @@ export function draftOf(spec: Pick<ImportFeedSpec, "table" | "queries" | "codeRu
     Object.fromEntries(cards.map((q) => [q.id, (q.mapping ?? first)?.find((m) => m.column === c.name)?.expr ?? ""]))));
   return { name: t?.name ?? "", rows, dedupe: dedupeOf(rows, t?.dedupe ?? []), rules: spec.codeRules?.rules ?? rules };
 }
+
+/** A file feed's one source: its file. */
+export const FILE_CARD: CardRef = { id: "file", name: "File" };
+
+/** A file feed's draft: its table and its one mapping (no code rules). */
+export const fileDraftOf = (spec: Pick<ImportFileFeedSpec, "table" | "mapping">): TableDraft =>
+  draftOf({ table: spec.table, queries: [{ id: FILE_CARD.id, name: FILE_CARD.name, query: "", ...(spec.mapping ? { mapping: spec.mapping } : {}) }], codeRules: null });
+
+/** A file feed's spec with the draft in it: its table and mapping, or neither when the draft defines no table. */
+export function fileSpecWithDraft(spec: ImportFileFeedSpec, d: TableDraft): ImportFileFeedSpec {
+  const v = valueOf({ ...d, rules: [] }, [FILE_CARD]);
+  const { table: _t, mapping: _m, ...rest } = spec;
+  return { ...rest, ...(v.table ? { table: v.table, mapping: v.mappings![FILE_CARD.id]! } : {}) };
+}
+
+/** What a file feed's spec holds of the draft, and what the draft would save, in one shape. */
+export const fileSaved = (spec: Pick<ImportFileFeedSpec, "table" | "mapping">) => ({ table: spec.table ?? null, mapping: spec.table ? (spec.mapping ?? null) : null });
+export const fileDrafted = (d: TableDraft) => {
+  const v = valueOf({ ...d, rules: [] }, [FILE_CARD]);
+  return { table: v.table, mapping: v.table ? v.mappings![FILE_CARD.id]! : null };
+};
 
 /** A draft with neither a name nor a column defines no table (only code rules, maybe). */
 export const hasTable = (d: TableDraft) => d.rows.length > 0 || d.name.trim() !== "";
@@ -159,7 +183,7 @@ type Comparable = { table: ImportTable | null; mappings: Record<string, ImportMa
  * What a saved spec holds of the draft's parts, and what the draft would save into it, in one shape (a card without a
  * mapping: null; no cards: no mappings, as `specWith` keeps none): equal (canonicalJson) = nothing to save.
  */
-export function savedValue(spec: Pick<ImportFeedSpec, "table" | "queries" | "codeRules">): Comparable {
+export function savedValue(spec: Pick<ImportDbFeedSpec, "table" | "queries" | "codeRules">): Comparable {
   const cards = spec.queries ?? [];
   return {
     table: spec.table ?? null,
@@ -167,7 +191,7 @@ export function savedValue(spec: Pick<ImportFeedSpec, "table" | "queries" | "cod
     codeRules: spec.codeRules ?? null,
   };
 }
-export function draftValue(spec: Pick<ImportFeedSpec, "queries">, d: TableDraft): Comparable {
+export function draftValue(spec: Pick<ImportDbFeedSpec, "queries">, d: TableDraft): Comparable {
   const v = valueOf(d, cardRefs(spec));
   return spec.queries?.length ? v : { ...v, mappings: null };
 }
@@ -176,7 +200,7 @@ export function draftValue(spec: Pick<ImportFeedSpec, "queries">, d: TableDraft)
  * The feed's spec with the draft in it: each query card takes its mapping; a draft that defines no table leaves
  * `table` and every card's `mapping` out. A spec without query cards keeps no mapping (it belongs to a card).
  */
-export function specWith(spec: ImportFeedSpec, d: TableDraft): ImportFeedSpec {
+export function specWith(spec: ImportDbFeedSpec, d: TableDraft): ImportDbFeedSpec {
   const v = valueOf(d, cardRefs(spec));
   const { table: _t, codeRules: _c, queries, ...rest } = spec;
   const cards = queries?.map(({ mapping: _m, ...q }): ImportQueryCard => (v.mappings?.[q.id] ? { ...q, mapping: v.mappings[q.id] } : q));
@@ -251,13 +275,24 @@ export function hostLayout(d: TableDraft, cards: readonly string[] = [FIRST_CARD
 
 export const cleared = (d: TableDraft): TableDraft => ({ ...d, rows: [], dedupe: [] });
 
+/** A biller's table layout as import-biller loads it (its columns, mapping from the file's columns, dedupe key), and its table name when none is set. */
+export function billerLayout(d: TableDraft, key: BillerKey): TableDraft {
+  const p = BILLER_FILE_PRESETS[key];
+  const rows = p.tableColumns.map((c, i) => rowOf(`c${i + 1}`, c, { [FILE_CARD.id]: p.mapping.find((m) => m.column === c.name)?.expr ?? "" }));
+  return { ...d, name: d.name.trim() || p.table, rows, dedupe: dedupeOf(rows, BILLER_DEDUPE) };
+}
+
 // ---- Checks (the API's, spec-check.ts and the contract, said where they can be fixed).
 
 /** Problems by field key: `name`, `columns`, `dedupe`, and `<rowId>-name|size|source|allowed`. Empty = fine. */
 export type DraftErrors = Partial<Record<string, string>>;
 
-export function tableNameProblem(name: string): string | null {
+export function tableNameProblem(name: string, kind: FeedKind = "db_host"): string | null {
   const n = name.trim();
+  if (kind === "file") {
+    if (!n) return "Give the table a name, such as stg_kai_biller.";
+    return STG_FILE_TABLE_NAME.test(n) ? null : "Use stg_ and a name in lower case letters, digits and _, such as stg_kai_biller (at most 63 characters).";
+  }
   if (!n) return "Give the table a name, such as stg_kai_host.";
   return STG_TABLE_NAME.test(n) ? null : "Use stg_, the biller and _host, in lower case letters, digits and _, such as stg_kai_host (at most 63 characters).";
 }
@@ -306,12 +341,12 @@ export function cardToFix(d: TableDraft, cards: readonly CardRef[], shown: strin
  * Every problem that keeps the draft from saving, keyed by the field that fixes it. A draft without a table has none.
  * A required column needs a source in every card of `cards`; with more than one card, the problem names the cards.
  */
-export function validateDraft(d: TableDraft, cards: readonly CardRef[] = [FIRST_CARD]): DraftErrors {
+export function validateDraft(d: TableDraft, cards: readonly CardRef[] = [FIRST_CARD], kind: FeedKind = "db_host"): DraftErrors {
   const e: DraftErrors = {};
   if (!hasTable(d)) return e;
-  const name = tableNameProblem(d.name);
+  const name = tableNameProblem(d.name, kind);
   if (name) e.name = name;
-  if (!d.rows.length) e.columns = "Add at least one column, or start from the query's columns or the host-biller layout.";
+  if (!d.rows.length) e.columns = kind === "file" ? "Add at least one column, or start from the file's columns or a biller's layout." : "Add at least one column, or start from the query's columns or the host-biller layout.";
   else if (d.rows.length > COLUMNS_MAX) e.columns = `Use at most ${COLUMNS_MAX} columns.`;
   d.rows.forEach((r, i) => {
     const n = columnNameProblem(r.name, d.rows.slice(0, i).map((x) => x.name.trim()));
@@ -320,7 +355,7 @@ export function validateDraft(d: TableDraft, cards: readonly CardRef[] = [FIRST_
     if (s) e[`${r.id}-size`] = s;
     const missing = r.required ? cardsWithoutSource(r, cards) : [];
     if (missing.length) {
-      e[`${r.id}-source`] = cards.length === 1 ? "A required column needs a source: pick a query column or write an expression."
+      e[`${r.id}-source`] = cards.length === 1 ? `A required column needs a source: pick a ${kind === "file" ? "column of the file" : "query column"} or write an expression.`
         : `A required column needs a source in every query card: pick one in ${namesText(missing.map((c) => c.name))}.`;
     }
     const a = allowedProblem(r.allowed);

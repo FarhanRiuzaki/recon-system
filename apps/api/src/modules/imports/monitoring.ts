@@ -21,7 +21,7 @@ import type {
 } from "@starterkit/shared/contracts/imports";
 import { UNCATEGORIZED } from "@starterkit/shared/contracts/recon-categories";
 import { ARRIVED_STATES, BAD_SCHEDULER_STATES, DATE_STATES, type DateState, MONITOR_DAYS, PUNCTUALITY_DAYS, type SchedulerState } from "@starterkit/shared/imports";
-import { shiftDate } from "@starterkit/ui/lib/format";
+import { appDayStart, formatDate, shiftDate } from "@starterkit/ui/lib/format";
 import { and, eq, gte, lte } from "drizzle-orm";
 import { db } from "../../kernel/db";
 import { type DbTarget, sameTarget } from "../../kernel/db-retry";
@@ -31,7 +31,7 @@ import { pullRefusals } from "../ingest";
 import { hostTarget } from "./connections";
 import { byCategoryThenName, type Derived, derive, type FeedRecon } from "./derive";
 import { type FeedSnap, snapshot, type Snapshot } from "./monitor";
-import { attentionOrder, dueOf, hhmm, punctuality, refusedOften, stateRank, worstState } from "./rules";
+import { attentionOrder, dueOf, hhmm, prefixOf, punctuality, refusedOften, stateRank, worstState } from "./rules";
 import { runBlocked } from "./actions";
 import { importFeeds, importRuns } from "./schema";
 import { signedOffNow } from "./signed-off";
@@ -39,7 +39,7 @@ import { runPlans } from "./staging/history";
 import { staging, stagingSet, stagingTarget } from "./staging/pool";
 
 const HOUR = 3_600_000;
-const DB_NAME = { staging: "The staging database", dwh: "The DWH" } as const;
+const DB_NAME = { staging: "The staging database", dwh: "The DWH", file: "The file feeds' servers" } as const;
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // ---- One feed as Monitoring shows it.
@@ -105,6 +105,15 @@ export function attention(snap: Snapshot, connections: ImportConnectionHealthDto
         dates: s.state === "lock_left" && s.lockDate ? [s.lockDate] : [], action: s.state === "stuck" || s.state === "lock_left" ? "release" : "open",
       });
     }
+    // a file feed's file sent again after the day its date was loaded: left as loaded until someone runs the date
+    const changed = dates.filter((d) => d.changedAt);
+    if (changed.length) {
+      const days = changed.map((d) => formatDate(appDayStart(d.date))).join(", ");
+      add(f, {
+        kind: "file_changed", dates: changed.map((d) => d.date), since: changed[0]!.changedAt!.toISOString(), action: "run",
+        message: `The file of ${days} changed on the server after it was loaded; run the ${changed.length === 1 ? "date" : "dates"} to load the new version.`,
+      });
+    }
     const d1 = at(f, snap.to);
     if (d1?.state === "late" && d1.arrival) {
       add(f, { kind: "late", dates: [snap.to], since: d1.due.toISOString(), action: "open", message: `${snap.to} arrived at ${hhmm(d1.arrival)}, after its due time ${hhmm(d1.due)}.` });
@@ -125,34 +134,38 @@ type Window = { attempts: number; refused: number };
 const zero = (): Window => ({ attempts: 0, refused: 0 });
 
 /**
- * Staging's and the DWH's connection attempts and refusals over the last hour, day and week, from the import runs
- * (refused_staging / refused_dwh, plus one connection asked of staging per run and one of the DWH per date read) and
- * the source pulls of every space that connected to the same host and database (recon_pull_refusals: counts only).
+ * Staging's, the DWH's and the file servers' connection attempts and refusals over the last hour, day and week, from
+ * the import runs (refused_staging / refused_dwh / refused_file, plus one connection asked of staging per run, one of
+ * the DWH per date a host feed's run read, one of a file server per date a file feed's run read) and the source pulls of
+ * every space that connected to the same host and database (recon_pull_refusals: counts only; not the file servers).
+ * The file servers are one row, there once a file feed exists: each file feed has its own, so no host is named.
  */
 export async function connectionHealth(now: Date): Promise<ImportConnectionHealthDto[]> {
   const weekAgo = new Date(now.getTime() - 7 * 24 * HOUR);
-  const [runs, dwh] = await Promise.all([
-    db.select({ startedAt: importRuns.startedAt, dates: importRuns.dates, refusedStaging: importRuns.refusedStaging, refusedDwh: importRuns.refusedDwh })
-      .from(importRuns).where(and(gte(importRuns.startedAt, weekAgo), lte(importRuns.startedAt, now))),
+  const [runs, dwh, fileFeeds] = await Promise.all([
+    db.select({ startedAt: importRuns.startedAt, dates: importRuns.dates, refusedStaging: importRuns.refusedStaging, refusedDwh: importRuns.refusedDwh, refusedFile: importRuns.refusedFile, kind: importFeeds.kind })
+      .from(importRuns).innerJoin(importFeeds, eq(importFeeds.id, importRuns.feedId)).where(and(gte(importRuns.startedAt, weekAgo), lte(importRuns.startedAt, now))),
     hostTarget(),
+    db.select({ id: importFeeds.id }).from(importFeeds).where(eq(importFeeds.kind, "file")).limit(1),
   ]);
   const staging: DbTarget = stagingSet() ? stagingTarget() : { host: null, database: null };
-  const targets = [{ target: "staging" as const, where: staging }, { target: "dwh" as const, where: dwh }];
+  const files: DbTarget = { host: null, database: null };
+  const targets = [{ target: "staging" as const, where: staging }, { target: "dwh" as const, where: dwh }, ...(fileFeeds.length ? [{ target: "file" as const, where: files }] : [])];
   // a staging database and a DWH that are one database (a test stand-in) would count each pull twice: the DWH's then has none
   const same = !!staging.host && sameTarget(staging, dwh);
   return Promise.all(targets.map(async ({ target, where }) => {
     const w = { lastHour: zero(), day: zero(), week: zero() };
     let last: Date | null = null;
     for (const r of runs) {
-      const refused = target === "staging" ? r.refusedStaging : r.refusedDwh;
-      const asked = target === "staging" ? 1 : r.dates;
+      const refused = target === "staging" ? r.refusedStaging : target === "dwh" ? r.refusedDwh : r.refusedFile;
+      const asked = target === "staging" ? 1 : (target === "file") === (r.kind === "file") ? r.dates : 0;
       const age = now.getTime() - r.startedAt.getTime();
       for (const [win, ms] of [[w.lastHour, HOUR], [w.day, 24 * HOUR], [w.week, 7 * 24 * HOUR]] as const) {
         if (age <= ms) { win.attempts += asked + refused; win.refused += refused; }
       }
       if (refused > 0 && (!last || r.startedAt > last)) last = r.startedAt;
     }
-    if (!(target === "dwh" && same)) {
+    if (target !== "file" && !(target === "dwh" && same)) {
       const p = await pullRefusals(where, now);
       for (const [win, pw] of [[w.lastHour, p.lastHour], [w.day, p.day], [w.week, p.week]] as const) { win.attempts += pw.pulls + pw.refused; win.refused += pw.refused; }
       if (p.lastRefusedAt && (!last || p.lastRefusedAt > last)) last = p.lastRefusedAt;
@@ -354,11 +367,11 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
   const last = `${month}-${String(MONTH_DAYS(month)).padStart(2, "0")}`;
   const to = last < snap.to ? last : snap.to;
   const cal = to < first ? null : await snapshot(now, { only: id, to, days: dayDiff(first, to) + 1 });
-  const [row] = await db.select({ spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
+  const [row] = await db.select({ id: importFeeds.id, kind: importFeeds.kind, spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
   // the days a recon signed off (spec 2026-11-30 §8): judged on the rows each day's versions hold now, as run-plan does
   const judged = (cal?.feeds[0]?.dates ?? []).map((x) => x.date);
   const spec = row?.spec as ImportFeedSpec | undefined;
-  const signed = spec && judged.length ? await signedOffNow(db, staging(), spec, new Map([...(await runPlans(staging(), spec.historySource, spec.batchPrefix, judged))].map(([d, p]) => [d, p.ids])))
+  const signed = spec && judged.length ? await signedOffNow(db, staging(), spec, new Map([...(await runPlans(staging(), spec.historySource, prefixOf(spec), judged))].map(([d, p]) => [d, p.ids])))
     : new Set<string>();
   const days: ImportCalendarDayDto[] = Array.from({ length: MONTH_DAYS(month) }, (_, i) => {
     const date = shiftDate(first, i);

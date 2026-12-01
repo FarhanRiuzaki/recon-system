@@ -29,13 +29,14 @@ export const SETTINGS_LABELS: Record<keyof SettingsValues, string> = {
 };
 
 export const settingsOf = (f?: ImportFeedDto): SettingsValues => ({
-  name: f?.name ?? "", historySource: f?.spec.historySource ?? "", batchPrefix: f?.spec.batchPrefix ?? HOST_BATCH_PREFIX,
+  // a file feed's batches are keyed by their file and date (no prefix): the field keeps the host's, unseen
+  name: f?.name ?? "", historySource: f?.spec.historySource ?? "", batchPrefix: f?.spec.kind === "db_host" ? f.spec.batchPrefix : HOST_BATCH_PREFIX,
   startDate: f?.spec.startDate ?? "", dueTime: f?.spec.due.time ?? "06:30", graceMinutes: String(f?.spec.due.graceMinutes ?? 30),
 });
 
-/** The spec with these settings, the rest of `base` kept as it is. */
-export const withSettings = (base: ImportFeedSpec, v: SettingsValues): ImportFeedSpec => ({
-  ...base, historySource: v.historySource.trim(), batchPrefix: v.batchPrefix.trim(), startDate: v.startDate,
+/** The spec with these settings, the rest of `base` kept as it is (a file feed has no batch prefix). */
+export const withSettings = <S extends ImportFeedSpec>(base: S, v: SettingsValues): S => ({
+  ...base, historySource: v.historySource.trim(), ...(base.kind === "db_host" ? { batchPrefix: v.batchPrefix.trim() } : {}), startDate: v.startDate,
   due: { time: v.dueTime.trim(), graceMinutes: Number(v.graceMinutes) },
 });
 
@@ -68,18 +69,23 @@ export function DateFields({ f }: { f: Form }) {
   );
 }
 
-/** How the feed's batches are named in the staging history (the API refuses a change once history has a batch of them). */
-export function HistoryFields({ f }: { f: Form }) {
+/**
+ * How the feed's batches are named in the staging history (the API refuses a change once history has a batch of them).
+ * A file feed's batch is its file, named as on the server: no batch prefix.
+ */
+export function HistoryFields({ f, kind = "db_host" }: { f: Form; kind?: ImportFeedSpec["kind"] }) {
   return (
     <>
       <Field id={f.id("historySource")} label="History source" required error={f.error("historySource")}
-        note={`How this feed's batches are named in the staging history. For a biller already loaded by the earlier import job, use the name it writes, such as KAI_TLHIST, so its history continues. It can't change once the history has a batch of it.`}>
+        note={kind === "file"
+          ? "How this feed's files are named in the staging history. For a biller the earlier import job (import-biller) already loads, use the name it writes, such as KAI_BILLER, so the dates it loaded count as loaded. It can't change once the history has a file of it."
+          : "How this feed's batches are named in the staging history. For a biller already loaded by the earlier import job, use the name it writes, such as KAI_TLHIST, so its history continues. It can't change once the history has a batch of it."}>
         <Input {...f.text("historySource")} autoComplete="off" spellCheck={false} className="font-mono md:w-72" />
       </Field>
-      <Field id={f.id("batchPrefix")} label="Batch prefix" required error={f.error("batchPrefix")}
+      {kind === "db_host" && <Field id={f.id("batchPrefix")} label="Batch prefix" required error={f.error("batchPrefix")}
         note={`A batch is named <prefix>:<MIS date>. Host feeds use ${HOST_BATCH_PREFIX}.`}>
         <Input {...f.text("batchPrefix")} autoComplete="off" spellCheck={false} className="font-mono md:w-72" />
-      </Field>
+      </Field>}
     </>
   );
 }

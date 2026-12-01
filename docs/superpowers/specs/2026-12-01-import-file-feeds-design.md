@@ -193,6 +193,11 @@ on it, compares, confirms the change (a new feed version, in the activity log) a
 2. Dry runs on past dates must give the same rows and keys as stg holds.
 3. Switch: turn the feed's scheduler on and the import-biller cron off in the same window; keep import-biller's code
    untouched for a fallback week.
+4. **While import-biller still runs a biller, its feed here runs dry runs only** (scheduler off, Run with Dry run): no
+   real load from both. import-biller deletes and re-inserts a date's rows on a revision, ignores a recon's sign-off and
+   doesn't take this engine's writer lock, so two writers on one stg table could undo each other's revisions or change
+   a signed-off date. The switch is atomic: our scheduler on and the import-biller cron off in the same window, never
+   one without the other.
 
 ## 13. Build order (to confirm)
 
@@ -219,3 +224,53 @@ Each step ships with its tests, docs and an independent review before it is depl
 5. Open: the FTP / SFTP servers and accounts for each source (the owner provides them in the app; never stored outside
    its encrypted secrets).
 6. Open: the build order (§13).
+
+## 16. Stage 1 as built (1 Dec, not deployed)
+
+Built: feed kind `file` (spec `ImportFileFeedSpec`: location, read, table, one mapping, schedule; a host feed's spec,
+hash and behaviour unchanged), its own FTP / SFTP server (`import_connections` scope `feed`, engines `ftp` | `sftp`,
+migration `0097_import_file_feeds`), the location (date tokens, file date offset, `*` in the name, one file per date),
+the ready check (the size held over `readySeconds`, default 60; a run's dates take their first look together and wait
+once), the kept files (`IMPORT_FILES_DIR/<feed>/<date>/<sha256>/<name>`, removed by the worker past
+`IMPORT_FILE_RETENTION_DAYS` under the janitor's lock: the API's mount is read-only, so the API's janitor can't), the
+Sources file reader for delimited and fixed-width text (`readRows`, `detect`, the shared `components/file-read`), the
+billers' converters (`digits_amount`, `parse_time` / `parse_date` with `|` alternatives, `upper`, `trimmed`,
+`word_at`, `last_word`) and the three billers' parts (`billerFileParts`), refusals counted in `import_runs.refused_file`
+and Monitoring's Connections ("File servers", one row), the wizard (Kind: Database | File) and the feed's tabs.
+
+**History, as import-biller writes it.** `source` = the feed's history source (`KAI_BILLER` …), `file_name` = the file's
+own name on the server, `file_date` = the MIS date (= the file's date for the billers, offset 0), `file_size` and
+`file_hash` = the file's bytes and their SHA-256, `remote_path`, `remote_size`, `remote_mtime`, `downloaded_at` as its
+sidecar; statuses, the PROCESSING claim, total / inserted / duplicate-in-file / already-in-db counts, the same bytes
+skipped (`update_remote`), a FAILED parse, and a file re-sent the same day (its REVISION rule) or after a failure
+(CHANGED_AFTER_FAILURE) taken again by a scheduled run. A date's versions are found by its file date (a host feed's by
+`<prefix>:<date>`), so a name that changes between versions (a `*`) stays one date.
+
+**Differences from import-biller** (checked by `file-feeds.test.ts` "parity with import-biller"):
+- A revision is the engine's (spec 2026-11-30 §8): rows updated in place by the dedupe key, new ones added, missing ones
+  marked deleted (`deleted_at`: Prepare for revisions once on an adopted biller table); import-biller deletes the old
+  version's rows and inserts the new ones. `replaced_rows` = updated + marked deleted.
+- A forced Run of a date already imported with the same file closes its claim as SUPERSEDED "No change" (the host feeds'
+  rule); import-biller's `reimport` re-inserts the rows.
+- A line with another number of fields than the format declares fails the file; import-biller fails only a line with
+  fewer fields than it maps (GARUDA's trailing `;` is declared as a seventh, empty column). A line of spaces only fails
+  too (import-biller skips it).
+- Fields are not split on `;` inside quotes either way (quote off for the billers); the encoding is UTF-8 with a byte
+  order mark honoured (import-biller: utf-8-sig, bad bytes replaced).
+
+**Review fixes (1 Dec).** A stored password or key goes only to the engine, host, port and user it was saved for (and
+then only to the pinned SFTP host key); the DWH host connection's test follows the same rule. A typed server, an edited
+spec and a file's rows need `import.manage` (`…/file-preview`; card numbers are in full), the host feeds' saved
+preview stays `import.view`. `*` is matched in linear time, at most 4 in a name of 255 characters. SFTP keepalive, a
+60 s limit per listing or look and per quiet transfer; a run is stopped at its `maxMinutes` (its connections closed,
+FAILED "Stopped after N minutes"); an API test, detect or preview past its deadline closes its connection and retries
+nothing. `IMPORT_FILE_MAX_MB` (64, at most 512) refuses a larger file before and while it is downloaded. A file feed
+claims a date under any name. A file changed on the server after the day its date was loaded is said once in the check
+log and as a Needs attention item (`file_changed`) until the date is run (relooked over the last 14 MIS dates). PASV's
+address is never followed (the control host's is used); the purge holds a session lock on its own connection, no
+transaction, and skips a date folder touched in the last day; server times are whole seconds; plain FTP is said on
+the test and the feed page.
+
+**Left for later:** stage 2 (Report format, auto-detect of reports, the totals check), stage 3 (zip packages), Excel,
+a sample uploaded from the computer (the sample is read from the server), FTPS certificates of an internal CA (Node's
+default trust store is used), a file read whole into memory (a 123 MB report needs the streaming reader of stage 2).

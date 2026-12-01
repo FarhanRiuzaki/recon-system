@@ -3,7 +3,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { activeElement, BlockedButton, Failure, focusBack, SectionHeading, StatusChip } from "@starterkit/ui/ds";
-import { appDayStart, formatDate, formatDateTime } from "@starterkit/ui/lib/format";
+import { appDayStart, formatDate, formatDateTime, formatNumber } from "@starterkit/ui/lib/format";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@starterkit/ui/ui/dialog";
 import { Skeleton } from "@starterkit/ui/ui/skeleton";
@@ -89,6 +89,7 @@ export function DateDialog({ feedId, feedName, date, onClose }: { feedId: string
                           <span className="text-body-sm text-fg-2">{at(c.at)}</span>
                           <span className="text-caption text-fg-3">{triggerLabel(c)}</span>
                         </span>
+                        {c.file && <span className="text-caption wrap-anywhere text-fg-3">File <span className="font-mono">{c.file.name}</span>, {formatNumber(c.file.size)} bytes, SHA-256 <span className="font-mono">{c.file.hash.slice(0, 12)}</span></span>}
                         {c.rows !== null && <span className="text-caption text-fg-3">Rows: {checkRowsText(c)}</span>}
                         {c.message && <span className="text-caption break-words text-fg-3">{c.message}</span>}
                       </li>

@@ -1,0 +1,198 @@
+// Import file feeds (docs/superpowers/specs/2026-12-01-import-file-feeds-design.md, stage 1): the names, limits and rules
+// a form or a screen needs as values, zod-free for client code. A file feed reads one MIS date's file from an FTP or SFTP
+// server, at a path made from the date, and loads it through the shared engine (stg table, mapping, history, revisions).
+
+/** What a feed reads: the DWH through the host connection, or a file from its own FTP / SFTP server. */
+export const FEED_KINDS = ["db_host", "file"] as const;
+export type FeedKind = (typeof FEED_KINDS)[number];
+
+/** A file feed's server. */
+export const FILE_ENGINES = ["ftp", "sftp"] as const;
+export type FileEngine = (typeof FILE_ENGINES)[number];
+export const FILE_ENGINE_LABEL: Record<FileEngine, string> = { ftp: "FTP", sftp: "SFTP" };
+export const FILE_DEFAULT_PORT: Record<FileEngine, number> = { ftp: 21, sftp: 22 };
+
+/**
+ * A file feed's staging table: `stg_<name>`, lower case words joined by `_`, at most 63 characters (written by the user,
+ * owner 1 Dec; a host feed's stays `stg_<biller>_host`). The billers' tables (`stg_kai_biller`) fit it.
+ */
+export const STG_FILE_TABLE_NAME = /^(?=.{1,63}$)stg_[a-z0-9]+(_[a-z0-9]+)*$/;
+
+/** A column of a read file, as its header names it or the reader does (`col_01`); the mapping reads it as `row.<name>` or `row["<name>"]`. */
+export const FILE_COLUMN_NAME = /^[^\u0000-\u001f"\\]{1,128}$/;
+/** Columns a file's format may name. */
+export const FILE_COLUMNS_MAX = 500;
+/** The longest path template. */
+export const FILE_PATH_MAX = 1024;
+/** Days a file's date may be after (or before) its MIS date. */
+export const FILE_OFFSET_MAX = 7;
+/** Seconds between the two looks at a file's size (it is ready when the size held); 0 = one look. */
+export const FILE_READY_SECONDS = 60;
+export const FILE_READY_SECONDS_MAX = 900;
+/** A file name pattern's length and its `*`s at most (each `*` is matched in linear time, nameMatches). */
+export const FILE_NAME_PATTERN_MAX = 255;
+export const FILE_NAME_STARS_MAX = 4;
+/** Files a folder listing answers at most (Test connection, the Location step). */
+export const FILE_LIST_MAX = 200;
+
+/** How a mapping reads a column of the file: `row.col_01`, or `row["Ref ID"]` for a name that isn't an identifier. */
+export const rowRef = (column: string): string => (/^[A-Za-z_][A-Za-z0-9_]*$/.test(column) ? `row.${column}` : `row[${JSON.stringify(column)}]`);
+
+// ---- The location of a date's file (spec §5).
+
+/** The date parts a token may hold, longest first (`yyyy` before `yy`). */
+const PARTS = ["yyyy", "yy", "MM", "dd"] as const;
+/** A token: date parts with `-`, `_` or `.` between them, e.g. {yyyyMMdd}, {ddMMyy}, {yyyy-MM-dd}. */
+const TOKEN = /\{([^{}]*)\}/g;
+const TOKEN_BODY = /^(yyyy|yy|MM|dd|[-_.])+$/;
+const DATE_PART = /yyyy|yy|MM|dd/;
+
+/** Why a path template can't be used, or null: tokens of date parts only, `*` only in the file name, no `..`, no control characters. */
+export function locationProblem(path: string): string | null {
+  const p = path.trim();
+  if (!p) return "Enter the path of the file.";
+  if (p.length > FILE_PATH_MAX) return `Keep the path under ${FILE_PATH_MAX} characters.`;
+  if (/[\u0000-\u001f\\]/.test(p)) return "The path has a character a server path can't hold (a control character or a backslash).";
+  if (p.endsWith("/")) return "End the path with the file's name.";
+  const segments = p.split("/");
+  if (segments.some((s) => s === "." || s === "..")) return "The path can't step out of a folder (.. or .).";
+  for (const m of p.matchAll(TOKEN)) if (!TOKEN_BODY.test(m[1]!) || !DATE_PART.test(m[1]!)) return `{${m[1]}} isn't a date token. Use parts like {yyyyMMdd}, {ddMMyyyy}, {ddMMyy} or {yyMMdd}.`;
+  if (/[{}]/.test(p.replace(TOKEN, ""))) return "A { or } isn't closed.";
+  if (segments.slice(0, -1).some((s) => s.includes("*"))) return "A * may stand only in the file's name, not in a folder.";
+  const name = segments.at(-1)!;
+  if (name.length > FILE_NAME_PATTERN_MAX) return `Keep the file's name under ${FILE_NAME_PATTERN_MAX} characters.`;
+  if ((name.match(/\*/g)?.length ?? 0) > FILE_NAME_STARS_MAX) return `Use at most ${FILE_NAME_STARS_MAX} * in the file's name.`;
+  // a token's text next to a dot could still make a "." or ".." folder: checked on what a date resolves to
+  if (resolveLocation(p, "2026-01-01", 0).path.split("/").some((s) => s === "." || s === "..")) return "The path can't step out of a folder (.. or .).";
+  return null;
+}
+
+const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+/** `date` (YYYY-MM-DD) moved by `days`. */
+export function addDays(date: string, days: number): string {
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+}
+
+/** A token's text for `date` (YYYY-MM-DD). */
+function tokenText(body: string, date: string): string {
+  const [y, m, d] = date.split("-") as [string, string, string];
+  let out = "";
+  for (let i = 0; i < body.length;) {
+    const part = PARTS.find((x) => body.startsWith(x, i));
+    if (!part) { out += body[i]; i += 1; continue; }
+    out += part === "yyyy" ? y : part === "yy" ? y.slice(2) : part === "MM" ? pad(Number(m)) : pad(Number(d));
+    i += part.length;
+  }
+  return out;
+}
+
+/** A location resolved for one MIS date: the file's date, its folder, the file name (with any `*`) and the whole path. */
+export type ResolvedLocation = { fileDate: string; folder: string; name: string; path: string };
+
+/** The template's tokens filled with the file date (the MIS date + `offsetDays`). */
+export function resolveLocation(template: string, misDate: string, offsetDays: number): ResolvedLocation {
+  const fileDate = addDays(misDate, offsetDays);
+  const path = template.trim().replace(TOKEN, (_, body: string) => tokenText(body, fileDate));
+  const cut = path.lastIndexOf("/");
+  return { fileDate, folder: cut < 0 ? "." : cut === 0 ? "/" : path.slice(0, cut), name: path.slice(cut + 1), path };
+}
+
+/**
+ * Whether a file name matches a name pattern whose `*` stands for any run of characters (letter case ignored, as
+ * import-biller). Two pointers and the last `*` to fall back to, no regular expression: linear in the name's length times
+ * the pattern's, whatever either holds (no pattern can make it backtrack).
+ */
+export function nameMatches(pattern: string, name: string): boolean {
+  const p = pattern.toLowerCase(), n = name.toLowerCase();
+  let i = 0, j = 0, star = -1, from = 0;
+  while (j < n.length) {
+    if (i < p.length && p[i] !== "*" && p[i] === n[j]) { i += 1; j += 1; continue; }
+    if (i < p.length && p[i] === "*") { star = i; from = j; i += 1; continue; }
+    if (star < 0) return false;
+    i = star + 1;
+    from += 1;
+    j = from;
+  }
+  while (i < p.length && p[i] === "*") i += 1;
+  return i === p.length;
+}
+
+/** The default history source of a file feed named `name`: its first word in upper case + _FILE ("BPJS files" → BPJS_FILE). */
+export function defaultFileHistorySource(name: string): string {
+  const w = (name.trim().split(/\s+/)[0] ?? "").toUpperCase().replace(/[^A-Z0-9]/g, "");
+  return /^[A-Z]/.test(w) ? `${w}_FILE` : "";
+}
+
+/** A host key as OpenSSH prints it: SHA256:<base64 without padding>. */
+export const HOST_KEY_FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
+
+// ---- The three billers import-biller loads today (spec §12), as file feeds: the same history source and table, so the
+// dates it loaded count as loaded. Each: its file (`;`-delimited, no header, no quoting), path, columns, table, dedupe
+// key and mapping; the folder before the date is the server's and is set on the feed.
+
+type TemplateColumn = { name: string; type: "varchar" | "date" | "time" | "numeric"; required: boolean; precision?: number; scale?: number };
+const vc = (name: string, required = true): TemplateColumn => ({ name, type: "varchar", required });
+const DATE_COL: TemplateColumn = { name: "date", type: "date", required: true };
+const TIME_COL: TemplateColumn = { name: "time", type: "time", required: true };
+const AMOUNT_COL: TemplateColumn = { name: "amount", type: "numeric", precision: 18, scale: 2, required: true };
+/** date + time + upper(btrim(ref_id)) + amount: each biller's ux_stg_<biller>_biller_dedupe. */
+export const BILLER_DEDUPE = [{ column: "date", normalize: false }, { column: "time", normalize: false }, { column: "ref_id", normalize: true }, { column: "amount", normalize: false }];
+const cols = (n: number) => Array.from({ length: n }, (_, i) => `col_${pad(i + 1)}`);
+
+/** KAI and INDOVISION: `20260810 13:30:10;KAI RTS 4.0;MEGA;1213675062778;500000`; date and time in the first field. */
+const dateTimeLayout = (remark: string) => ({
+  columns: cols(5),
+  tableColumns: [DATE_COL, TIME_COL, vc("remark"), vc("issuer"), vc("ref_id"), AMOUNT_COL],
+  mapping: [
+    { column: "date", expr: 'parse_date(word_at(row.col_01, 1), "yyyyMMdd")' },
+    { column: "time", expr: 'parse_time(last_word(row.col_01), "HH:mm:ss|HHmmss")' },
+    { column: "remark", expr: "trimmed(row.col_02)" },
+    { column: "issuer", expr: "trimmed(row.col_03)" },
+    { column: "ref_id", expr: "upper(trimmed(row.col_04))" },
+    { column: "amount", expr: "digits_amount(trimmed(row.col_05), 0)" },
+  ],
+  example: `20260810 13:30:10;${remark};MEGA;1213675062778;500000`,
+});
+
+export const BILLER_FILE_PRESETS = {
+  kai: { label: "KAI", historySource: "KAI_BILLER", table: "stg_kai_biller", file: "MEGA_KAI_{yyyyMMdd}.txt", ...dateTimeLayout("KAI RTS 4.0") },
+  indovision: { label: "INDOVISION", historySource: "INDOVISION_BILLER", table: "stg_indovision_biller", file: "MEGA_MNCVISION_{yyyyMMdd}.txt", ...dateTimeLayout("MNCVISION") },
+  garuda: {
+    label: "GARUDA", historySource: "GARUDA_BILLER", table: "stg_garuda_biller", file: "426_GARUDA_{yyyyMMdd}.txt",
+    // six fields and a trailing `;`: a seventh, empty field
+    columns: cols(7),
+    tableColumns: [DATE_COL, TIME_COL, vc("ref_id"), vc("channel_id"), AMOUNT_COL, vc("approval_code", false)],
+    mapping: [
+      { column: "date", expr: 'parse_date(trimmed(row.col_01), "yyyyMMdd")' },
+      { column: "time", expr: 'parse_time(trimmed(row.col_02), "HHmmss")' },
+      { column: "ref_id", expr: "upper(trimmed(row.col_03))" },
+      { column: "channel_id", expr: "trimmed(row.col_04)" },
+      { column: "amount", expr: "digits_amount(trimmed(row.col_05), 0)" },
+      { column: "approval_code", expr: "trimmed(row.col_06)" },
+    ],
+    example: "20261123;192856;1266058143528;6017;50000;611056;",
+  },
+} as const;
+export type BillerKey = keyof typeof BILLER_FILE_PRESETS;
+
+/**
+ * A biller's file feed parts (import-biller's billers/<key>/biller.py): history source, location under `folder`, format,
+ * table, mapping and schedule (its cron, 0 11-15 * * *; the file arrives the next day around 14:47 WIB).
+ */
+export function billerFileParts(key: BillerKey, folder = "") {
+  const p = BILLER_FILE_PRESETS[key];
+  const base = folder.trim().replace(/\/+$/, "");
+  return {
+    historySource: p.historySource,
+    startDate: "2026-10-31",
+    due: { time: "15:00", graceMinutes: 60 },
+    location: { path: `${base}/{yyyyMMdd}/${p.file}`, offsetDays: 0, readySeconds: FILE_READY_SECONDS },
+    read: {
+      format: { kind: "delimited" as const, delimiter: ";", quote: null, header: false, encoding: "utf-8" as const },
+      columns: [...p.columns],
+    },
+    table: { name: p.table, columns: p.tableColumns.map((c) => ({ ...c })) as TemplateColumn[], dedupe: BILLER_DEDUPE.map((d) => ({ ...d })) },
+    mapping: p.mapping.map((m) => ({ ...m })),
+    schedule: { crons: ["0 11-15 * * *"], maxMinutes: 30 },
+  };
+}

@@ -57,6 +57,14 @@ const Fields = z.object({
   STAGING_HISTORY_TABLE: z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, { message: "must be a lower case SQL identifier" }).default("import_file_history"),
   STAGING_READONLY_ROLE: z.string().regex(/^[a-z_][a-z0-9_]{0,62}$/, { message: "must be a lower case SQL identifier" }).optional(),
   STAGING_POOL_MAX: int(1, 20, 2),
+  /**
+   * Import file feeds (spec 2026-12-01 §5): the folder the worker keeps each downloaded file in (one folder per feed and
+   * MIS date; the API reads it), and the days a kept file stays before the worker removes it.
+   */
+  IMPORT_FILES_DIR: z.string().default("/data/import-files").refine((v) => isAbsolute(v), { message: "must be an absolute path" }),
+  IMPORT_FILE_RETENTION_DAYS: int(1, 3650, 30),
+  /** The largest file an import file feed downloads, in MB: stage 1 reads a file whole into memory. */
+  IMPORT_FILE_MAX_MB: int(1, 512, 64),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   OAUTH_MOCK: flag,
   LDAP_MOCK: flag,
@@ -108,7 +116,10 @@ const WorkerFields = Fields.pick({
   DATABASE_URL: true, JOBS_POOL_MAX: true, API_HOST: true, WORKER_DB_POOL_MAX: true, JOB_STATEMENT_TIMEOUT_MS: true, WORKER_HEALTH_PORT: true,
   DATA_ENCRYPTION_KEY: true, INBOX_ROOTS: true, EXCEL_MAX_MB: true, REPORT_RETENTION_DAYS: true, REPORT_CHROMIUM_PATH: true,
   STAGING_DATABASE_URL: true, STAGING_SCHEMA: true, STAGING_HISTORY_TABLE: true, STAGING_READONLY_ROLE: true, STAGING_POOL_MAX: true,
+  IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true,
 });
+/** Where import file feeds keep their files (modules/imports/files.ts, in the API or the worker). */
+const ImportFilesFields = Fields.pick({ IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true });
 /** What the staging pool needs (modules/imports/staging/pool.ts opens it on first use, in the API or the worker). */
 const StagingFields = Fields.pick({
   STAGING_DATABASE_URL: true, STAGING_SCHEMA: true, STAGING_HISTORY_TABLE: true, STAGING_READONLY_ROLE: true, STAGING_POOL_MAX: true,
@@ -202,6 +213,11 @@ export function loadJobsConfig(env: Record<string, string | undefined>): z.outpu
 /** Only the staging keys (StagingFields), validated the same way. */
 export function loadStagingConfig(env: Record<string, string | undefined>): z.output<typeof StagingFields> {
   return loadPicked(StagingFields, env);
+}
+
+/** Only the import file keys (ImportFilesFields), validated the same way. */
+export function loadImportFilesConfig(env: Record<string, string | undefined>): z.output<typeof ImportFilesFields> {
+  return loadPicked(ImportFilesFields, env);
 }
 
 /** Only the keys the worker process reads (WorkerFields), validated the same way. */

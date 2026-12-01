@@ -9,7 +9,7 @@ import type {
   ImportCheckDto, ImportCheckListQuery, ImportDateDto, ImportFeedSpec, ImportHistoryDto, ImportHistoryListQuery, ImportRunDto, ImportRunListQuery,
   ImportSchedulerDto,
 } from "@starterkit/shared/contracts/imports";
-import { type HistoryStatus, MONITOR_DAYS, PUNCTUALITY_DAYS } from "@starterkit/shared/imports";
+import { FILE_CHANGED, type HistoryStatus, MONITOR_DAYS, PUNCTUALITY_DAYS } from "@starterkit/shared/imports";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import { db } from "../../kernel/db";
 import { notFound } from "../../kernel/errors";
@@ -31,13 +31,14 @@ export const runDto = (r: RunRow): ImportRunDto => ({
   id: r.id, feedId: r.feedId, trigger: r.trigger as ImportRunDto["trigger"], scheduledFor: r.scheduledFor?.toISOString() ?? null,
   startedAt: r.startedAt.toISOString(), heartbeatAt: r.heartbeatAt.toISOString(), finishedAt: r.finishedAt?.toISOString() ?? null,
   status: r.status as ImportRunDto["status"], dates: r.dates, message: r.message, by: r.userId ? { id: r.userId, name: r.byName ?? "Deleted user" } : null,
-  refused: { staging: r.refusedStaging, dwh: r.refusedDwh }, jobId: r.jobId,
+  refused: { staging: r.refusedStaging, dwh: r.refusedDwh, file: r.refusedFile }, jobId: r.jobId,
 });
 type CheckRow = typeof importChecks.$inferSelect & { byName: string | null };
 const checkDto = (r: CheckRow): ImportCheckDto => ({
   id: r.id, date: r.fileDate, at: r.at.toISOString(), trigger: r.trigger as ImportCheckDto["trigger"], result: r.result as ImportCheckDto["result"],
   rows: r.rows, inserted: r.inserted, replaced: r.replaced, updated: r.updated, deleted: r.deleted, unchanged: r.unchanged, historyId: r.historyId, message: r.message,
   by: r.userId ? { id: r.userId, name: r.byName ?? "Deleted user" } : null,
+  file: r.fileName !== null && r.fileHash !== null ? { name: r.fileName, size: r.fileSize ?? 0, hash: r.fileHash } : null,
 });
 type HistoryRow = ReturnType<typeof history>["$inferSelect"];
 const historyDto = (r: HistoryRow): ImportHistoryDto => ({
@@ -62,7 +63,8 @@ async function workerAlive(now: Date): Promise<boolean> {
 }
 
 /** One MIS date of a feed: its state, its due time and when it first arrived. */
-export type DateSnap = Cell & { date: string; due: Date; arrival: Date | null };
+/** `changedAt`: a file feed's latest check of the date says its file changed on the server after it was loaded (FILE_CHANGED), and when. */
+export type DateSnap = Cell & { date: string; due: Date; arrival: Date | null; changedAt: Date | null };
 /** One feed as Monitoring sees it. */
 export type FeedSnap = {
   id: string; name: string; spec: ImportFeedSpec; schedulerOn: boolean;
@@ -127,8 +129,9 @@ export async function snapshot(now: Date, o: { to?: string; days?: number; only?
     const dates = window.filter((d) => d >= spec.startDate).map((d): DateSnap => {
       const vs = versions.filter((v) => v.source === spec.historySource && v.fileDate === d).map(version);
       const due = dueOf(d, spec.due);
-      const c = dateState({ versions: vs, lastCheck: seen(checks.find((c) => c.feedId === f.id && c.fileDate === d)), due, now });
-      return { ...c, date: d, due, arrival: arrivalOf(vs) };
+      const last = checks.find((c) => c.feedId === f.id && c.fileDate === d);
+      const c = dateState({ versions: vs, lastCheck: seen(last), due, now });
+      return { ...c, date: d, due, arrival: arrivalOf(vs), changedAt: last?.result === "skipped" && last.message?.startsWith(FILE_CHANGED) ? last.at : null };
     });
     const s = schedulerState({
       on: f.schedulerOn, changedAt: f.schedulerChangedAt, crons: spec.schedule?.crons ?? [], maxMinutes: spec.schedule?.maxMinutes ?? 30,

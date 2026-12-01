@@ -11,13 +11,14 @@ import { ApiError, notFound } from "../../kernel/errors";
 import { enqueue, QUEUES, scheduleEvery, scheduleKeys, unschedule } from "../../kernel/jobs";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
-import { hasHostConnection } from "./connections";
+import { connected, reach } from "./service";
 import { PREPARE_FIRST, type RunJob } from "./engine";
 import { blockers, NO_SCHEDULE } from "./rules";
 import { importFeeds, importRuns } from "./schema";
 import { feedById } from "./service";
+import { prefixOf } from "./rules";
 import { signedOffNow } from "./signed-off";
-import { releaseFailed, releaseLock, runPlans, setRerun, yesterday } from "./staging/history";
+import { batchKeyOf, releaseFailed, releaseLock, runPlans, setRerun, yesterday } from "./staging/history";
 import { staging } from "./staging/pool";
 import { revisionsReady, tableExists } from "./staging/table";
 
@@ -58,7 +59,7 @@ export async function setScheduler(ctx: Ctx, id: string, on: boolean): Promise<I
     const spec = r.spec as ImportFeedSpec;
     if (r.schedulerOn === on) return null;
     if (on) {
-      const missing = blockers(spec, r.tableState as ImportFeedDto["tableState"], await hasHostConnection(tx));
+      const missing = blockers(spec, r.tableState as ImportFeedDto["tableState"], connected(r, await reach(tx)));
       if (missing.length) throw new ApiError("invalid_state", `The scheduler can't go on yet: ${missing.join(" ")}`);
     }
     await tx.update(importFeeds).set({ schedulerOn: on, schedulerChangedAt: sql`now()`, updatedAt: sql`now()`, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id));
@@ -69,9 +70,9 @@ export async function setScheduler(ctx: Ctx, id: string, on: boolean): Promise<I
   return (await feedById(id))!;
 }
 
-/** Why a feed can't load by hand yet (everything but the run times: query, table, codes, host connection), or null. */
-export async function runBlocked(on: Tx, r: Pick<Row, "spec" | "tableState">): Promise<string | null> {
-  const missing = blockers(r.spec as ImportFeedSpec, r.tableState as ImportFeedDto["tableState"], await hasHostConnection(on)).filter((m) => m !== NO_SCHEDULE);
+/** Why a feed can't load by hand yet (everything but the run times: query or file, table, codes, its connection), or null. */
+export async function runBlocked(on: Tx, r: Pick<Row, "id" | "kind" | "spec" | "tableState">): Promise<string | null> {
+  const missing = blockers(r.spec as ImportFeedSpec, r.tableState as ImportFeedDto["tableState"], connected(r, await reach(on))).filter((m) => m !== NO_SCHEDULE);
   return missing.length ? `The feed can't load yet: ${missing.join(" ")}` : null;
 }
 
@@ -90,7 +91,7 @@ async function planDates(on: Tx, spec: ImportFeedSpec, asked: readonly string[],
   const outside = dates.filter((d) => d < spec.startDate || d > last);
   if (outside.length) throw new ApiError("bad_request", `Run MIS dates from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
   const st = staging();
-  const plans = await runPlans(st, spec.historySource, spec.batchPrefix, dates);
+  const plans = await runPlans(st, spec.historySource, prefixOf(spec), dates);
   const signed = await signedOffNow(on, st, spec, new Map(dates.map((d) => [d, plans.get(d)!.ids])));
   const loaded = dates.filter((d) => plans.get(d)!.loaded);
   const unprepared = loaded.length > 0 && !!spec.table && await tableExists(st, spec.table.name) && !(await revisionsReady(st, spec.table.name));
@@ -154,7 +155,7 @@ export async function rerunDate(ctx: Ctx, id: string, b: ImportDateBody): Promis
   return db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
     const spec = r.spec as ImportFeedSpec;
-    const ids = await setRerun(staging(), spec.historySource, `${spec.batchPrefix}:${b.date}`);
+    const ids = await setRerun(staging(), spec.historySource, batchKeyOf(prefixOf(spec), b.date));
     if (!ids.length) throw new ApiError("invalid_state", `${b.date} has no imported or failed batch to rerun.`);
     await recordActivity(tx, ctx, { action: "import.rerun", target: target(r), after: { date: b.date, historyIds: ids } });
     return { done: true, message: `${b.date} is set to rerun: the next run reads it again and revises its rows.` };
@@ -166,7 +167,7 @@ export async function retryDate(ctx: Ctx, id: string, b: ImportDateBody): Promis
   return db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
     const spec = r.spec as ImportFeedSpec;
-    const ids = await releaseFailed(staging(), spec.historySource, `${spec.batchPrefix}:${b.date}`);
+    const ids = await releaseFailed(staging(), spec.historySource, batchKeyOf(prefixOf(spec), b.date));
     if (!ids.length) throw new ApiError("invalid_state", `${b.date} has no failed batch to retry.`);
     await recordActivity(tx, ctx, { action: "import.retry", target: target(r), after: { date: b.date, historyIds: ids } });
     return { done: true, message: `${b.date} is released: the next run processes it again.` };
@@ -191,7 +192,7 @@ export async function release(ctx: Ctx, id: string, b: ImportReleaseBody): Promi
       await recordActivity(tx, ctx, { action: "import.release", target: target(r), after: { runId: b.runId } });
       return { done: true, message: "The stuck run is closed. The next run takes its dates." };
     }
-    const ids = await releaseLock(staging(), spec.historySource, `${spec.batchPrefix}:${b.date}`, ctx.user.name);
+    const ids = await releaseLock(staging(), spec.historySource, batchKeyOf(prefixOf(spec), b.date), ctx.user.name);
     if (!ids.length) throw new ApiError("invalid_state", `${b.date} has no batch held for over 60 minutes.`);
     await recordActivity(tx, ctx, { action: "import.release", target: target(r), after: { date: b.date, historyIds: ids } });
     return { done: true, message: `${b.date} is released. The next run loads it.` };

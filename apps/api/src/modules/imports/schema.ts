@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { boolean, check, date, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, index, integer, pgTable, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 import { jsonb } from "../../kernel/columns";
 
 // The Import section (DEC-066). Global tables (no space): staging is one shared database. Ids are UUIDv7 made by the app.
@@ -27,14 +27,16 @@ export const importFeeds = pgTable("import_feeds", {
   uniqueIndex("import_feeds_history_source_key").on(sql`(${t.spec} ->> 'historySource')`),
   // one feed per staging table: the table has one writer (spec 2026-11-30 §8), so a revision's stamps never go back
   uniqueIndex("import_feeds_table_key").on(sql`(${t.spec} #>> '{table,name}')`),
-  check("import_feeds_kind_check", sql`${t.kind} in ('db_host')`),
+  // db_host: the DWH through the host connection; file: an FTP / SFTP file through the feed's own connection
+  check("import_feeds_kind_check", sql`${t.kind} in ('db_host', 'file')`),
   check("import_feeds_table_state_check", sql`${t.tableState} in ('missing', 'created', 'adopted')`),
 ]);
 
 /**
  * A connection a feed reads its source through (spec §4.1). `host`: the one DWH connection every host feed shares (at
- * most one row, partial unique index). `feed` (later, biller files): one feed's own, never shared. `options` holds
- * what the form shows (host, port, database, user, TLS, timeouts); `secret_enc` = encryptSecret(password), never answered.
+ * most one row, partial unique index), engine mssql. `feed`: one file feed's own FTP or SFTP server, never shared (spec
+ * 2026-12-01 §4). `options` holds what the form shows (host, port, database or user, TLS, timeouts; an SFTP server's
+ * pinned host key); `secret_enc` = encryptSecret(the password, or a file server's JSON secret), never answered.
  */
 export const importConnections = pgTable("import_connections", {
   id: uuid("id").primaryKey(),
@@ -50,7 +52,7 @@ export const importConnections = pgTable("import_connections", {
   uniqueIndex("import_connections_host_key").on(t.scope).where(sql`${t.scope} = 'host'`),
   uniqueIndex("import_connections_feed_key").on(t.feedId),
   check("import_connections_scope_check", sql`(${t.scope} = 'host' and ${t.feedId} is null) or (${t.scope} = 'feed' and ${t.feedId} is not null)`),
-  check("import_connections_engine_check", sql`${t.engine} in ('mssql')`),
+  check("import_connections_engine_check", sql`${t.engine} in ('mssql', 'ftp', 'sftp')`),
 ]);
 
 /** One execution of a feed's job, also when it found no date to do (so a missed run can be told from an idle one). */
@@ -74,6 +76,8 @@ export const importRuns = pgTable("import_runs", {
    */
   refusedStaging: integer("refused_staging").notNull().default(0),
   refusedDwh: integer("refused_dwh").notNull().default(0),
+  /** Connection attempts the file feeds' FTP / SFTP servers refused or dropped (retried like the DWH's), spec 2026-12-01 §4. */
+  refusedFile: integer("refused_file").notNull().default(0),
   /** The pg-boss job it ran (POST …/run answers it), so the screen that asked follows exactly this run; null before DEC-067. */
   jobId: text("job_id"),
 }, (t) => [
@@ -115,6 +119,10 @@ export const importChecks = pgTable("import_checks", {
   unchanged: integer("unchanged"),
   /** The import_file_history row it wrote or found (staging), when there is one. */
   historyId: uuid("history_id"),
+  /** A file feed's file as this check read it: its name, bytes and SHA-256 (spec 2026-12-01 §5); null otherwise. */
+  fileName: text("file_name"),
+  fileSize: bigint("file_size", { mode: "number" }),
+  fileHash: text("file_hash"),
   message: text("message"),
   userId: uuid("user_id"),
 }, (t) => [

@@ -100,7 +100,7 @@ export async function hostCredential(on: Tx = db): Promise<{ options: Connection
 }
 
 /**
- * POST /v1/imports/connections/test (typed; no password = the stored one's) and …/host/test (stored): connects and
+ * POST /v1/imports/connections/test (typed; no password = the stored one's, only for the same engine, host, port, database and login) and …/host/test (stored): connects and
  * runs SELECT 1. A failure answers ok false with the connector's fixed sentence and code, never the driver's text.
  */
 export async function testConnection(ctx: Ctx, typed: ImportConnectionTestBody | null): Promise<ImportConnectionTestDto> {
@@ -110,6 +110,10 @@ export async function testConnection(ctx: Ctx, typed: ImportConnectionTestBody |
   if (typed?.password) target = { options: optionsOf(typed), password: typed.password };
   else {
     const stored = await hostCredential();
+    // the stored password goes only to the database and login it was saved for (PO REC-F2a, as a source's connection)
+    if (typed && !(["engine", "host", "port", "database", "user"] as const).every((k) => typed[k] === stored.options[k])) {
+      throw new ApiError("bad_request", "Type the password again: the saved one goes only to the database and login it was saved for.");
+    }
     target = { options: typed ? optionsOf(typed) : stored.options, password: stored.password };
   }
   const o = target.options;

@@ -1,7 +1,7 @@
 // The engine end to end: the HISTORY_TLHIST stand-in → map, validate, dedupe → stg_kai_host and import_file_history in
 // the test staging database, with import-host's semantics (Review Focus 2 and 3 of the plan).
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from "bun:test";
-import type { ImportFeedSpec, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportFeedSpec, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
 import { CONNECTION_FAILED, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
 import { asc, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
@@ -239,7 +239,7 @@ describe("query cards (owner 27 Nov): every card of a feed loads as one batch", 
     mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "remark" ? { column: "remark", expr: 'row.KIND + " " + trimmed(row.TLBTPN)' } : { ...m })),
   };
   const one = { id: "q1", name: "Payments", query: `SELECT ${cols} ${where("4624")}`, mapping: HOST_BILLER_MAPPING.map((m) => ({ ...m })) };
-  const withCards = async (queries: NonNullable<ImportFeedSpec["queries"]>, codes = ["4624", "4625"]) => {
+  const withCards = async (queries: NonNullable<ImportDbFeedSpec["queries"]>, codes = ["4624", "4625"]) => {
     const s: ImportFeedSpec = { ...spec, queries, codeRules: verified(codes) };
     [feed] = await db.update(importFeeds).set({ spec: s }).where(eq(importFeeds.id, feed.id)).returning() as [FeedRow];
     return s;

@@ -59,7 +59,7 @@ export function FeedForm({ feed }: { feed: ImportFeedDto }) {
             <DateFields f={f} />
           </FormSection>
           <FormSection title="History" description="How the feed's batches are named in the staging history: Monitoring and the runs read them by these names.">
-            <HistoryFields f={f} />
+            <HistoryFields f={f} kind={feed.spec.kind} />
           </FormSection>
         </fieldset>
         {error && <p role="alert" className="mb-4 text-body-sm text-down-ink">{error}</p>}

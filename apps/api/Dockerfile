@@ -35,6 +35,9 @@ WORKDIR /app/apps/api
 # Chromium prints the report PDFs in the worker (DEC-060; REPORT_CHROMIUM_PATH); Debian's package, through the build
 # proxy like the rest (HTTP_PROXY build args). The API process never launches it.
 RUN apt-get update && apt-get install -y --no-install-recommends chromium fonts-dejavu-core && rm -rf /var/lib/apt/lists/*
+# Import file feeds keep their downloads here (IMPORT_FILES_DIR): the named volume import-files takes this folder's owner
+# when it is first mounted, so the worker (user bun) can write it.
+RUN mkdir -p /data/import-files && chown bun:bun /data/import-files
 USER bun
 EXPOSE 4000
 HEALTHCHECK --interval=10s --timeout=3s --start-period=10s --retries=3 \

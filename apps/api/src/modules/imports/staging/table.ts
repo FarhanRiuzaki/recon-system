@@ -4,7 +4,8 @@
 // validated, quoted identifiers and quoted literals (boundaries.test.ts RAW_SQL_OK); never a value from a row.
 import { sql } from "drizzle-orm";
 import type { ImportColumn, ImportDedupeKey, ImportTable } from "@starterkit/shared/contracts/imports";
-import { COLUMN_NAME, KEY_CLASHES_MAX, STG_TABLE_NAME } from "@starterkit/shared/imports";
+import { COLUMN_NAME, KEY_CLASHES_MAX } from "@starterkit/shared/imports";
+import { STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import type { Tx } from "../../../kernel/db";
 import { stagingNames } from "./pool";
 
@@ -34,7 +35,8 @@ const dedupeIndexName = (table: string) => `ux_${table}_dedupe`.slice(0, 63);
 
 /** The statements that create `t` in STAGING_SCHEMA, in order (one transaction). */
 export function ddlOf(t: ImportTable): string[] {
-  if (!STG_TABLE_NAME.test(t.name) || t.columns.some((c) => !COLUMN_NAME.test(c.name))) throw new Error("table or column name outside its pattern");
+  // any stg_<name> (a host feed's stg_<biller>_host is one of them)
+  if (!STG_FILE_TABLE_NAME.test(t.name) || t.columns.some((c) => !COLUMN_NAME.test(c.name))) throw new Error("table or column name outside its pattern");
   const { schema, history, readonlyRole } = stagingNames();
   const table = `${q(schema)}.${q(t.name)}`;
   const cols = t.columns.map((c) => `    ${q(c.name)} ${columnType(c)}${c.required ? " NOT NULL" : ""}${c.allowed ? ` CHECK (${q(c.name)} IN (${c.allowed.map(lit).join(", ")}))` : ""}`);

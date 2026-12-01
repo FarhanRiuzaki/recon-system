@@ -4,10 +4,14 @@ import {
   RUN_STATUSES, RUN_TIME, QUERY_CARD_ID, QUERY_CARD_NAME_MAX, QUERY_CARDS_MAX, SCHEDULER_STATES, STG_TABLE_NAME,
 } from "../imports";
 import { parseCron } from "../cron";
+import {
+  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_ENGINES, FILE_OFFSET_MAX, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
+} from "../import-files";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
 import { filterSelection } from "./filter-selection";
 import { categorySelection, ReconCategoryRef } from "./recon-categories";
+import { DetectDto, FileFormat } from "./sources";
 
 export { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS };
 
@@ -52,12 +56,16 @@ export const ImportDedupeKey = z.array(z.strictObject({ column: z.string().regex
   .refine((k) => new Set(k.map((d) => d.column)).size === k.length, "Each column once in the dedupe key.");
 export type ImportDedupeKey = z.infer<typeof ImportDedupeKey>;
 
-export const ImportTable = z.strictObject({
-  name: z.string().regex(STG_TABLE_NAME),
+const tableNamed = (name: RegExp) => z.strictObject({
+  name: z.string().regex(name),
   columns: z.array(ImportColumn).min(1).max(200),
   dedupe: ImportDedupeKey,
 });
+/** A host feed's table (`stg_<biller>_host`). */
+export const ImportTable = tableNamed(STG_TABLE_NAME);
 export type ImportTable = z.infer<typeof ImportTable>;
+/** A file feed's table: any `stg_<name>` (the billers' `stg_kai_biller` among them). */
+export const ImportFileTable = tableNamed(STG_FILE_TABLE_NAME);
 
 /** Per value of the code column: where the row came from, its transaction type ("" = take it from the row) and whether its mapping was checked. */
 export const ImportCodeRules = z.strictObject({
@@ -90,10 +98,10 @@ export const ImportQueryCard = z.strictObject({
 export type ImportQueryCard = z.infer<typeof ImportQueryCard>;
 
 /**
- * A feed's settings (spec §4–§6). Everything after `due` may be missing while the scheduler is off (the monitor needs
+ * A host feed's settings (spec §4–§6). Everything after `due` may be missing while the scheduler is off (the monitor needs
  * only the history source, prefix, start date and due); turning the scheduler on needs all of it.
  */
-export const ImportFeedSpec = z.strictObject({
+export const ImportDbFeedSpec = z.strictObject({
   kind: z.literal("db_host"),
   historySource: z.string().regex(HISTORY_SOURCE),
   batchPrefix: z.string().regex(BATCH_PREFIX),
@@ -111,6 +119,51 @@ export const ImportFeedSpec = z.strictObject({
   /** host: an IMPORTED date is final until a Rerun. */
   revision: z.literal("none").optional(),
 });
+export type ImportDbFeedSpec = z.infer<typeof ImportDbFeedSpec>;
+
+/**
+ * Where one MIS date's file is (file feeds, spec 2026-12-01 §5): a path whose date tokens ({yyyyMMdd}, {ddMMyy} …) take
+ * the file's date (the MIS date + `offsetDays`), with `*` for an unknown part of the file name; one file per date (stage
+ * 1). Ready when its size held over `readySeconds` (0 = one look).
+ */
+export const ImportFileLocation = z.strictObject({
+  path: z.string().trim().min(1).max(FILE_PATH_MAX).superRefine((v, c) => {
+    const why = locationProblem(v);
+    if (why) c.addIssue({ code: "custom", message: why });
+  }),
+  offsetDays: z.number().int().min(-FILE_OFFSET_MAX).max(FILE_OFFSET_MAX),
+  readySeconds: z.number().int().min(0).max(FILE_READY_SECONDS_MAX),
+});
+export type ImportFileLocation = z.infer<typeof ImportFileLocation>;
+
+/** How a file is read (stage 1: delimited or fixed-width text, the Sources file reader) and its columns' names, in order. */
+export const ImportFileRead = z.strictObject({
+  format: FileFormat.refine((f) => f.kind !== "excel", "A file feed reads delimited or fixed-width text files."),
+  columns: z.array(z.string().regex(FILE_COLUMN_NAME)).min(1).max(FILE_COLUMNS_MAX)
+    .refine((c) => new Set(c).size === c.length, "Give each column its own name."),
+});
+export type ImportFileRead = z.infer<typeof ImportFileRead>;
+
+/**
+ * A file feed's settings (spec 2026-12-01 §3): the shared part (history source, start date, due, table, schedule) with
+ * where its file is and how it is read, and one mapping over `row` (the file's columns as text). Its server is the
+ * feed's own connection (import_connections scope feed). Everything after `due` may be missing while the scheduler is off.
+ */
+export const ImportFileFeedSpec = z.strictObject({
+  kind: z.literal("file"),
+  historySource: z.string().regex(HISTORY_SOURCE),
+  startDate: isoDate,
+  due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720) }),
+  location: ImportFileLocation.optional(),
+  read: ImportFileRead.optional(),
+  table: ImportFileTable.optional(),
+  mapping: ImportMapping.optional(),
+  schedule: z.strictObject({ crons: z.array(cronText).min(1).max(5), maxMinutes: z.number().int().min(5).max(240) }).optional(),
+});
+export type ImportFileFeedSpec = z.infer<typeof ImportFileFeedSpec>;
+
+/** A feed's settings, by what it reads: `db_host` (the DWH) or `file` (an FTP / SFTP server). */
+export const ImportFeedSpec = z.discriminatedUnion("kind", [ImportDbFeedSpec, ImportFileFeedSpec]);
 export type ImportFeedSpec = z.infer<typeof ImportFeedSpec>;
 
 export const ImportFeedBody = z.strictObject({ name: z.string().trim().min(1).max(100), spec: ImportFeedSpec });
@@ -124,7 +177,7 @@ export const ImportTableState = z.enum(["missing", "created", "adopted"]);
 export const ImportFeedDto = z.object({
   id: z.string(),
   name: z.string(),
-  kind: z.literal("db_host"),
+  kind: z.enum(FEED_KINDS),
   spec: ImportFeedSpec,
   schedulerOn: z.boolean(),
   tableState: ImportTableState,
@@ -137,6 +190,7 @@ export type ImportFeedDto = z.infer<typeof ImportFeedDto>;
 export const ImportFeedRowDto = z.object({
   id: z.string(),
   name: z.string(),
+  kind: z.enum(FEED_KINDS),
   historySource: z.string(),
   table: z.string().nullable(),
   schedulerOn: z.boolean(),
@@ -168,7 +222,7 @@ export const ImportRunDto = z.object({
    * staging database (pg_hba refusals, retried statement by statement) and the DWH (a refused login, retried on a fresh
    * connection). 0 normally; the log shows "connected after N refused attempts".
    */
-  refused: z.object({ staging: z.number().int(), dwh: z.number().int() }),
+  refused: z.object({ staging: z.number().int(), dwh: z.number().int(), file: z.number().int() }),
   /** The job it ran (POST …/run answers it), so the screen that asked follows exactly this run; null for a run before it was kept. */
   jobId: z.string().nullable(),
 });
@@ -195,6 +249,8 @@ export const ImportCheckDto = z.object({
   historyId: z.string().nullable(),
   message: z.string().nullable(),
   by: z.object({ id: z.string(), name: z.string() }).nullable(),
+  /** A file feed's file as this check read it (its name, bytes and SHA-256); null for a host feed or a file not read. */
+  file: z.object({ name: z.string(), size: z.number().int(), hash: z.string() }).nullable(),
 });
 export type ImportCheckDto = z.infer<typeof ImportCheckDto>;
 
@@ -524,9 +580,18 @@ export type ImportConnectionTestDto = z.infer<typeof ImportConnectionTestDto>;
 /** POST /api/imports/feeds/{feedId}/preview: the saved feed on `date`. */
 /** `queryId`: the card to read (its rows, and mapped through its mapping); the first card when left out. */
 export const ImportPreviewBody = z.strictObject({ date: isoDate, queryId: z.string().regex(QUERY_CARD_ID).optional() });
+/**
+ * POST /api/imports/feeds/{feedId}/file-preview (import.manage: a file's rows hold card numbers in full, spec 2026-12-01
+ * §10): a file feed's date read through its saved server; `spec` = its spec as edited, not saved yet.
+ */
+export const ImportFilePreviewBody = z.strictObject({ date: isoDate, spec: z.lazy(() => ImportFileFeedSpec).optional() });
 export type ImportPreviewBody = z.infer<typeof ImportPreviewBody>;
+export type ImportFilePreviewBody = z.infer<typeof ImportFilePreviewBody>;
 /** POST /api/imports/feeds/preview: a feed's spec as edited (not saved) on `date`. */
-export const ImportPreviewSpecBody = z.strictObject({ date: isoDate, spec: ImportFeedSpec, queryId: z.string().regex(QUERY_CARD_ID).optional() });
+/** A file feed's spec reads its server as typed in `connection` (its secret included: the feed isn't saved yet). */
+export const ImportPreviewSpecBody = z.strictObject({
+  date: isoDate, spec: ImportFeedSpec, queryId: z.string().regex(QUERY_CARD_ID).optional(), connection: z.lazy(() => ImportFileConnectionTyped).optional(),
+});
 export type ImportPreviewSpecBody = z.infer<typeof ImportPreviewSpecBody>;
 
 export const ImportPreviewDto = z.object({
@@ -545,8 +610,12 @@ export const ImportPreviewDto = z.object({
   hash: z.string().nullable(),
   /** The first PREVIEW_ROWS rows mapped, with each one's problems (none without a mapping and table). */
   mapped: z.array(z.object({ values: z.record(z.string(), z.string().nullable()).nullable(), errors: z.array(z.string()) })),
-  /** Rows the code rules keep out, grouped by reason, over every row read. */
+  /** Rows the code rules keep out, grouped by reason, over every row read (a file feed: lines the format can't read). */
   unmapped: z.array(z.object({ reason: z.string(), rows: z.number().int() })),
+  /** A file feed: the file read (its path on the server, bytes, whether it was the copy kept from a run), else null. */
+  file: z.object({ path: z.string(), size: z.number().int(), kept: z.boolean() }).nullable().optional(),
+  /** A file feed that couldn't read the date (no file yet, several files): why; null otherwise. */
+  note: z.string().nullable().optional(),
 });
 export type ImportPreviewDto = z.infer<typeof ImportPreviewDto>;
 
@@ -628,3 +697,106 @@ export const ImportReleaseBody = z.union([z.strictObject({ runId: z.uuid() }), z
 export type ImportReleaseBody = z.infer<typeof ImportReleaseBody>;
 export const ImportActionDto = z.object({ done: z.boolean(), message: z.string() });
 export type ImportActionDto = z.infer<typeof ImportActionDto>;
+
+// ---- A file feed's server (spec 2026-12-01 §4): one connection per feed, FTP or SFTP. Its password or private key is
+// encrypted with DATA_ENCRYPTION_KEY and never answered; an SFTP server's host key is pinned when the user confirms it.
+
+const fileConnectionFields = {
+  engine: z.enum(FILE_ENGINES),
+  host: z.string().trim().min(1).max(255),
+  port: z.number().int().min(1).max(65535),
+  user: z.string().trim().min(1).max(128),
+  /** FTP: explicit TLS (FTPS, AUTH TLS); off sends the password unencrypted. SFTP is always encrypted: false. */
+  tls: z.boolean(),
+  /** How the user proves who they are: a password, or (SFTP) a private key. */
+  auth: z.enum(["password", "key"]),
+  connectTimeoutSeconds: z.number().int().min(1).max(120),
+};
+const fileSecrets = {
+  password: z.string().min(1).max(512).optional(),
+  /** An SFTP private key (OpenSSH or PEM). */
+  privateKey: z.string().min(1).max(16_384).optional(),
+  /** The private key's passphrase, when it has one. */
+  passphrase: z.string().min(1).max(512).optional(),
+};
+const fileConnectionRules = (c: { engine: string; auth: string; tls: boolean; privateKey?: string; passphrase?: string; hostKey?: string | null }, ctx: z.RefinementCtx) => {
+  if (c.engine === "ftp" && c.auth === "key") ctx.addIssue({ code: "custom", message: "An FTP server takes a password, not a key.", path: ["auth"] });
+  if (c.engine === "sftp" && c.tls) ctx.addIssue({ code: "custom", message: "SFTP is always encrypted: leave TLS off.", path: ["tls"] });
+  if (c.engine === "ftp" && c.hostKey) ctx.addIssue({ code: "custom", message: "Only an SFTP server has a host key.", path: ["hostKey"] });
+  if (c.auth === "password" && (c.privateKey || c.passphrase)) ctx.addIssue({ code: "custom", message: "A key belongs to key sign-in.", path: ["privateKey"] });
+};
+
+/**
+ * PUT /api/imports/feeds/{feedId}/connection: the feed's server. The first save needs its secret (the password, or the
+ * private key); left out later, the stored one stays (a switch between password and key needs the new one). An SFTP
+ * server needs `hostKey`: the fingerprint Test connection showed, confirmed by the user (pinned: a server answering
+ * with another key is refused until a new one is confirmed).
+ */
+export const ImportFileConnectionBody = z.strictObject({ ...fileConnectionFields, ...fileSecrets, hostKey: z.string().regex(HOST_KEY_FINGERPRINT).nullable() })
+  .superRefine((c, ctx) => {
+    fileConnectionRules(c, ctx);
+    if (c.engine === "sftp" && !c.hostKey) ctx.addIssue({ code: "custom", message: "Test the connection and confirm the server's host key.", path: ["hostKey"] });
+  });
+export type ImportFileConnectionBody = z.infer<typeof ImportFileConnectionBody>;
+
+/** A server as typed on a form (a test or an unsaved feed's preview): a missing secret = the feed's stored one; `hostKey` = the one expected, if any. */
+export const ImportFileConnectionTyped = z.strictObject({ ...fileConnectionFields, ...fileSecrets, hostKey: z.string().regex(HOST_KEY_FINGERPRINT).nullable().optional() })
+  .superRefine(fileConnectionRules);
+export type ImportFileConnectionTyped = z.infer<typeof ImportFileConnectionTyped>;
+
+/** The location a test or a detect looks at: a path template and its date offset, for one MIS date. */
+const lookAt = { location: z.strictObject({ path: ImportFileLocation.shape.path, offsetDays: ImportFileLocation.shape.offsetDays }).optional(), date: isoDate.optional() };
+
+/**
+ * POST /api/imports/feeds/{feedId}/connection/test (the feed's server, `connection` overriding what is typed) and
+ * POST /api/imports/file-connections/test (a new feed's: `connection` with its secret): connects and lists the folder of
+ * `location` on `date` (default yesterday, WIB); without a location, the home folder.
+ */
+export const ImportFileTestBody = z.strictObject({ connection: ImportFileConnectionTyped.optional(), ...lookAt });
+export type ImportFileTestBody = z.infer<typeof ImportFileTestBody>;
+
+export const ImportFileConnectionDto = z.object({
+  id: z.string(),
+  feedId: z.string(),
+  ...fileConnectionFields,
+  /** The pinned host key (SFTP), null for FTP. */
+  hostKey: z.string().nullable(),
+  updatedAt: z.string(),
+});
+export type ImportFileConnectionDto = z.infer<typeof ImportFileConnectionDto>;
+
+/** A file on the server. */
+export const ImportRemoteFileDto = z.object({ name: z.string(), size: z.number().int(), modifiedAt: z.string().nullable(), matches: z.boolean() });
+export type ImportRemoteFileDto = z.infer<typeof ImportRemoteFileDto>;
+
+/**
+ * A file server test: `ok`, one fixed sentence, a code (never the server's text); the host key the server showed (SFTP)
+ * and whether it differs from the one expected; the folder looked at (its files, matching ones first, at most
+ * FILE_LIST_MAX: `truncated`), the file name pattern of `date` and the path it resolved to.
+ */
+export const ImportFileTestDto = z.object({
+  ok: z.boolean(),
+  message: z.string(),
+  code: z.string().nullable(),
+  hostKey: z.string().nullable(),
+  hostKeyChanged: z.boolean(),
+  folder: z.string().nullable(),
+  pattern: z.string().nullable(),
+  path: z.string().nullable(),
+  files: z.array(ImportRemoteFileDto),
+  truncated: z.boolean(),
+});
+export type ImportFileTestDto = z.infer<typeof ImportFileTestDto>;
+
+/**
+ * POST /api/imports/file-detect (a new feed: `connection` with its secret) and POST /api/imports/feeds/{feedId}/detect
+ * (the feed's server): the date's file read as a sample (its first lines) and how the Sources file reader would read it.
+ */
+export const ImportFileDetectBody = z.strictObject({ connection: ImportFileConnectionTyped.optional(), location: lookAt.location.unwrap(), date: isoDate });
+export type ImportFileDetectBody = z.infer<typeof ImportFileDetectBody>;
+/** The sample read: the file, and the reader's proposal (as the Sources wizard's detect, without a kept sample). */
+export const ImportFileDetectDto = z.object({
+  file: z.object({ path: z.string(), size: z.number().int() }),
+  detect: z.discriminatedUnion("supported", [DetectDto.options[0].omit({ sampleId: true }), DetectDto.options[1]]),
+});
+export type ImportFileDetectDto = z.infer<typeof ImportFileDetectDto>;

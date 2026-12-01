@@ -12,7 +12,7 @@ import { EditIcon, NetworkIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BRAND } from "@starterkit/shared/brand";
-import type { ImportConnectionDto, ImportFeedDto } from "@starterkit/shared/contracts/imports";
+import type { ImportConnectionDto } from "@starterkit/shared/contracts/imports";
 import { canonicalJson, codeRulesFromQueries, labelOf } from "@starterkit/shared/imports";
 import { errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
@@ -25,6 +25,7 @@ import { type CardDraft, cardsOf, copiedCards, OVERLAP_REASON, overlapProblem, q
 import { QueryField, QueryText } from "./query-field";
 import { QueryTest } from "./query-test";
 import { cardLabel, namesText } from "./table-model";
+import type { HostFeed } from "./import-model";
 
 export { useHostConnection } from "./host-connection";
 
@@ -57,7 +58,7 @@ const FACTS_SHAPE = (
  * read again from every card (a code kept keeps its verified flag); a card added takes the first card's mapping. A
  * reader without `import.manage` sees the cards and the readiness query as text, and can still test each card.
  */
-export function SourceTab({ feed }: { feed: ImportFeedDto }) {
+export function SourceTab({ feed }: { feed: HostFeed }) {
   const { can } = useAuth();
   const qc = useQueryClient();
   const manage = can("import.manage");

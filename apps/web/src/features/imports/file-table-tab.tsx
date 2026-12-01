@@ -1,0 +1,89 @@
+"use client";
+
+// A file feed's Table and mapping tab (spec 2026-12-01 §9): the same table editor as a host feed's, with one source, the
+// file (its columns as the sources a column can take, or an expression with the billers' converters), a start from the
+// file's columns or a biller's layout (import-biller's table, mapping and dedupe key), Save, Test mapping on the table as
+// edited, and the staging table itself (Create, Adopt, revisions, Add a column), shared with host feeds.
+import { useQueryClient } from "@tanstack/react-query";
+import { type FormEvent, useState } from "react";
+import { BlockedButton, ErrorSummary, FormFooter, Notice, Panel } from "@starterkit/ui/ds";
+import { Button } from "@starterkit/ui/ui/button";
+import { Icon } from "@starterkit/ui/ui/icon";
+import { SpinnerIcon } from "@starterkit/ui/ui/icons";
+import { toast } from "@starterkit/ui/ui/toast";
+import { canonicalJson } from "@starterkit/shared/imports";
+import { api, errorText } from "@/lib/client/api";
+import { useAuth } from "@/lib/client/auth-context";
+import { feedUrl } from "./feed-api";
+import { FilePreview } from "./file-preview";
+import type { FileFeed } from "./import-model";
+import { LeaveGuard } from "./leave-guard";
+import { TableMappingEditor } from "./table-columns-editor";
+import { StagingTable } from "./table-mapping-tab";
+import { errorLabels, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, type TableDraft, validateDraft } from "./table-model";
+import { IMPORTS_KEY } from "./use-imports";
+
+export function FileTableTab({ feed }: { feed: FileFeed }) {
+  const qc = useQueryClient();
+  const { can } = useAuth();
+  const manage = can("import.manage");
+  const fixed = feed.tableState !== "missing";
+  const [initial] = useState<TableDraft>(() => fileDraftOf(feed.spec));
+  const [draft, setDraft] = useState<TableDraft>(initial);
+  const [checked, setChecked] = useState(false);
+  const [reveal, setReveal] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const columns = feed.spec.read?.columns ?? [];
+  const dirty = canonicalJson(fileDrafted(draft)) !== canonicalJson(fileSaved(feed.spec));
+  const edited = canonicalJson(fileDrafted(draft)) !== canonicalJson(fileDrafted(initial));
+  const problems = validateDraft(draft, [FILE_CARD], "file");
+  const shown = checked ? problems : {};
+
+  async function save(e: FormEvent) {
+    e.preventDefault();
+    if (e.target !== e.currentTarget || !dirty || busy) return;
+    if (Object.keys(problems).length) { setChecked(true); setReveal((n) => n + 1); return; }
+    setBusy(true);
+    setError(null);
+    try {
+      await api(feedUrl(feed.id), { method: "PATCH", body: JSON.stringify({ spec: fileSpecWithDraft(feed.spec, draft) }) });
+      toast(feed.tableState === "missing" ? "Saved. Next: test the mapping, then create the table or adopt the one that exists." : "Saved the table and mapping.");
+      await qc.invalidateQueries({ queryKey: IMPORTS_KEY });
+    } catch (x) {
+      setError(errorText(x));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-section">
+      <form noValidate onSubmit={(e) => void save(e)} aria-label="Table and mapping" className="grid gap-section">
+        <Panel title="Table and mapping" description="The table in the staging database: one line per column, and which column of the file, or which expression, fills it.">
+          <div className="grid gap-4">
+            {checked && <ErrorSummary errors={shown} idPrefix="ftm" labels={errorLabels(draft)} />}
+            {fixed && <Notice>The table is {feed.tableState}, so its name and columns stay as they are. A column&apos;s source can still change; under Staging table you can add an optional column and change the dedupe key.</Notice>}
+            {!columns.length && <Notice>Read a sample of the file on the File tab: its columns are the sources a column can take.</Notice>}
+            <TableMappingEditor value={draft} onChange={setDraft} queryColumns={{ [FILE_CARD.id]: columns }} cards={[FILE_CARD]} errors={shown} reveal={reveal}
+              fixed={fixed} readOnly={!manage} idPrefix="ftm" kind="file" />
+          </div>
+        </Panel>
+        {manage && (
+          <div className="grid gap-3">
+            {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
+            <FormFooter sticky={false}
+              primary={<BlockedButton type="submit" reason={dirty ? null : "Nothing changed yet."} disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save table and mapping</BlockedButton>}
+              cancel={edited ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setDraft(initial); setChecked(false); setError(null); }}>Discard changes</Button> : undefined} />
+          </div>
+        )}
+      </form>
+      <Panel title="Test mapping" description="A MIS date's file as the table would get it through the mapping on screen, with each row's problems. Nothing is written.">
+        <FilePreview id="ftm-mapped" feedId={feed.id} spec={dirty && !Object.keys(problems).length ? fileSpecWithDraft(feed.spec, draft) : undefined} mapped
+          blocked={!feed.spec.location || !feed.spec.read ? "Save where the file is and how it is read first (File tab)." : null} />
+      </Panel>
+      <StagingTable feed={feed} manage={manage} dirty={manage && dirty} />
+      <LeaveGuard dirty={manage && edited && !busy} what="the table and mapping" />
+    </div>
+  );
+}

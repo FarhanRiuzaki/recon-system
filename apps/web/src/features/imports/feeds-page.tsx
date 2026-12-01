@@ -39,6 +39,7 @@ const COLUMNS: Column<ImportFeedRowDto>[] = [
       <span className="truncate font-mono text-caption text-fg-3">{f.historySource}</span>
     </span>
   ) },
+  { key: "kind", header: "Reads", mobile: "meta", cell: (f) => (f.kind === "file" ? "A file (FTP or SFTP)" : "The DWH") },
   { key: "table", header: "Target table", mobile: "meta", cell: (f) => (f.table ? <span className="font-mono text-body-sm">{f.table}</span> : NOT_SET) },
   { key: "scheduler", header: "Scheduler", hideable: false, mobile: "meta", cell: (f) => <StatusChip {...schedulerSwitchChip(schedulerSwitch(f.schedulerOn))} /> },
   { key: "crons", header: "Schedule", mobile: "meta", className: "min-w-56 whitespace-normal", cell: (f) => <Schedule crons={f.crons} /> },

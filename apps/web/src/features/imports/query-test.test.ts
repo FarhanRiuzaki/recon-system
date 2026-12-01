@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement as h } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ImportFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
 import { TooltipProvider } from "@starterkit/ui/ui/tooltip";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -35,7 +35,7 @@ const READY: ImportPreviewDto = {
   hash: "abcdef0123456789", mapped: [], unmapped: [],
 };
 const spec = (query: string, more: { id: string; name: string; query: string }[] = []) =>
-  ({ queries: [{ id: "q1", name: "Query 1", query }, ...more], readinessQuery: "SELECT 1" }) as unknown as ImportFeedSpec;
+  ({ queries: [{ id: "q1", name: "Query 1", query }, ...more], readinessQuery: "SELECT 1" }) as unknown as ImportDbFeedSpec;
 
 let root: Root | null = null;
 let qc: QueryClient;

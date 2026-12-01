@@ -1,7 +1,12 @@
 // Words and status chips of the Import section (DEC-066), one table per domain: a state's colour and label sit on one
 // row (categories.ts statusChips), and every Import screen and legend reads them from here, so a state reads the same
 // on Monitoring, its logs, a date's dialog, the feed list and a feed's page.
-import type { ImportCheckDto, ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
+import type { ImportCheckDto, ImportDbFeedSpec, ImportFeedDto, ImportFileFeedSpec, ImportHistoryDto, ImportRunDto } from "@starterkit/shared/contracts/imports";
+
+/** A host feed (reads the DWH) and a file feed (reads its own FTP / SFTP server), told apart by their spec's kind. */
+export type HostFeed = ImportFeedDto & { spec: ImportDbFeedSpec };
+export type FileFeed = ImportFeedDto & { spec: ImportFileFeedSpec };
+export const isFileFeed = (f: ImportFeedDto): f is FileFeed => f.spec.kind === "file";
 import { type AttentionKind, type CheckResult, type DateState, type DbTarget, type HistoryStatus, REFUSAL_ALERT_MIN_ATTEMPTS, REFUSAL_ALERT_SHARE, type RunStatus, type SchedulerState } from "@starterkit/shared/imports";
 import { formatNumber, formatPercent, plural } from "@starterkit/ui/lib/format";
 import type { Health, StatusTone } from "@starterkit/ui/lib/status";
@@ -139,6 +144,7 @@ export const attentionChip = statusChips<AttentionKind>({
   connection_failing: ["failed", "Connection failing"],
   last_run_failed: ["failed", "Last run failed"],
   missed: ["missing", "Missed run"],
+  file_changed: ["late", "File changed"],
   late: ["late", "Late"],
   refusals: ["refused", "Refuses connections"],
 });
@@ -151,6 +157,7 @@ export const ATTENTION_DESCRIPTION: Record<AttentionKind, string> = {
   connection_failing: SCHEDULER_DESCRIPTION.connection_failing,
   last_run_failed: SCHEDULER_DESCRIPTION.last_run_failed,
   missed: SCHEDULER_DESCRIPTION.missed,
+  file_changed: "A file feed's file changed on the server after the day its date was loaded, so the new version wasn't taken on its own. Run the date to load it.",
   late: "Yesterday's MIS date loaded, but after its due time.",
   refusals: `A database refused at least ${formatPercent(REFUSAL_ALERT_SHARE)} of the last hour's connection attempts (with ${REFUSAL_ALERT_MIN_ATTEMPTS} or more attempts). Retries hide it from the runs; tell the database administrator.`,
 };
@@ -158,11 +165,11 @@ export const ATTENTION_LEGEND = (Object.keys(ATTENTION_DESCRIPTION) as Attention
 /** The word before an item's "since" time, by kind ("Past due 3 h ago"); null = the item has no time. */
 export const ATTENTION_SINCE: Record<AttentionKind, string | null> = {
   worker_down: null, missing: "Past due", failed: "Failed", stuck: "Started", lock_left: "Held", connection_failing: "First failed",
-  last_run_failed: "First failed", missed: "Missed", late: "Due", refusals: "Last refused",
+  last_run_failed: "First failed", missed: "Missed", file_changed: "Seen", late: "Due", refusals: "Last refused",
 };
 
 /** A database an import connects to, as the screen names it. */
-export const DB_LABEL: Record<DbTarget, string> = { staging: "Staging database", dwh: "DWH" };
+export const DB_LABEL: Record<DbTarget, string> = { staging: "Staging database", dwh: "DWH", file: "File servers (FTP and SFTP)" };
 /** One database's connections over the last week, as the Connections panel judges them. */
 export type ConnectionHealth = "often" | "some" | "none" | "idle";
 export const connectionChip = statusChips<ConnectionHealth>({
@@ -189,8 +196,11 @@ export const CONNECTIONS_FLOOR = "Attempts count each connection a run or a sour
  * after 2 refused attempts at the staging database." for a run that went on, the bare count for one that failed or
  * crashed (it may never have connected); null when none was refused.
  */
-export function refusedText(r: { staging: number; dwh: number }, connected: boolean): string | null {
-  const parts = [r.staging ? `${plural(r.staging, "refused attempt", "refused attempts")} at the staging database` : null, r.dwh ? `${plural(r.dwh, "refused attempt", "refused attempts")} at the DWH` : null].filter(Boolean);
+export function refusedText(r: { staging: number; dwh: number; file?: number }, connected: boolean): string | null {
+  const parts = [
+    r.staging ? `${plural(r.staging, "refused attempt", "refused attempts")} at the staging database` : null, r.dwh ? `${plural(r.dwh, "refused attempt", "refused attempts")} at the DWH` : null,
+    r.file ? `${plural(r.file, "refused or dropped attempt", "refused or dropped attempts")} at the file server` : null,
+  ].filter(Boolean);
   if (!parts.length) return null;
   const text = parts.join(" and ");
   return connected ? `Connected after ${text}.` : `${text[0]!.toUpperCase()}${text.slice(1)}.`;

@@ -271,6 +271,7 @@ const NON_LIST_GETS: Record<string, string> = {
   "GET /v1/imports/feeds/:id/table/ddl": "one feed's create statements as text",
   "GET /v1/imports/feeds/:id/table/status": "one feed's staging table: whether it exists and has deleted_at",
   "GET /v1/imports/connections/host": "the one host connection (at most one row, a partial unique index)",
+  "GET /v1/imports/feeds/:id/connection": "one file feed's own server (at most one row per feed, a unique index)",
 };
 const ONE_RECORD = /\/:\w+$/;
 /** A list's filter counts (FacetsDto: per filter, per value; bounded by the filter's values), beside the list it counts. */
@@ -287,8 +288,13 @@ const IN_HANDLER_GATES: Record<string, string> = {
 const NO_ACTIVITY: Record<string, string> = {
   "POST /v1/imports/feeds/preview": "a read sent as POST for its body (a spec as edited and a date): one MIS date read from the DWH, nothing written",
   "POST /v1/imports/feeds/:id/preview": "a read sent as POST for its body (a date): the saved feed's MIS date read from the DWH, nothing written",
+  "POST /v1/imports/feeds/:id/file-preview": "a read sent as POST for its body (a date, maybe the spec as edited): a file feed's MIS date read from its server, nothing written",
   "POST /v1/imports/connections/test": "a connection tried as typed (SELECT 1), nothing stored; logged without the login or password, rate limited",
   "POST /v1/imports/connections/host/test": "the stored host connection tried (SELECT 1), nothing changes; logged as above",
+  "POST /v1/imports/file-connections/test": "a new file feed's server tried as typed and a folder listed, nothing stored; logged without the user, password or key, rate limited",
+  "POST /v1/imports/feeds/:id/connection/test": "a file feed's server tried (saved, or as typed) and a folder listed, nothing changes; logged as above",
+  "POST /v1/imports/file-detect": "a read sent as POST for its body (a server, a location, a date): the date's file read as a sample and its reading proposed, nothing stored",
+  "POST /v1/imports/feeds/:id/detect": "a read sent as POST for its body: the feed's date's file read as a sample and its reading proposed, nothing stored",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview": "a read sent as POST for its body (a date): the stored design on one date's first rows, nothing changes",
   "POST /v1/spaces/:spaceId/reports/templates/:templateId/versions/:versionId/preview-draft": "a read sent as POST for its body (an unsaved design): the design on one date's first rows, nothing changes",
   "POST /v1/spaces/:spaceId/recons/:configId/versions/:versionId/approvals/preview": "a read sent as POST for its body (typed field values): who would approve a change of the version, nothing changes",

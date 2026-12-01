@@ -2,7 +2,7 @@
 import { act, createElement as h, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { ImportFeedSpec, ImportQueryCard } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportQueryCard } from "@starterkit/shared/contracts/imports";
 import { QUERY_CARDS_MAX } from "@starterkit/shared/imports";
 import { TooltipProvider } from "@starterkit/ui/ui/tooltip";
 import {
@@ -84,7 +84,7 @@ describe("the card model", () => {
   });
 
   it("a card's own test sends it alone, named even while its name is empty", () => {
-    const spec = { kind: "db_host", queries: [{ id: "q1", name: "A", query: HOST }] } as unknown as ImportFeedSpec;
+    const spec = { kind: "db_host", queries: [{ id: "q1", name: "A", query: HOST }] } as unknown as ImportDbFeedSpec;
     expect(withOneCard(spec, card("q2", "", DWH), 1).queries).toEqual([{ id: "q2", name: "Query 2", query: DWH }]);
   });
 });

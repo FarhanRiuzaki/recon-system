@@ -8,7 +8,7 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
-import type { ImportFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
 import { ApiError, api, errorText } from "@/lib/client/api";
 import { feedUrl, misDate } from "./feed-api";
 import { useHostConnection } from "./host-connection";
@@ -17,7 +17,7 @@ export type QueryTestProps = {
   /** Prefix of the control ids (`${id}-date`). */
   id: string;
   /** The feed as edited, not saved: POST /api/imports/feeds/preview. Takes precedence over `feedId`. */
-  spec?: ImportFeedSpec;
+  spec?: ImportDbFeedSpec;
   /** The saved feed: POST /api/imports/feeds/{feedId}/preview. */
   feedId?: string;
   /** The query card to read (and map through its mapping); the first card when left out. */
@@ -33,14 +33,14 @@ export type QueryTestProps = {
 };
 
 /** What a result belongs to: a result shows only while these are what is on screen (sources' QueryField does the same). */
-export const testKey = (p: { date: string; spec?: ImportFeedSpec; feedId?: string; queryId?: string; mapped?: boolean }): string =>
+export const testKey = (p: { date: string; spec?: ImportDbFeedSpec; feedId?: string; queryId?: string; mapped?: boolean }): string =>
   JSON.stringify([p.date, p.spec ?? null, p.spec ? null : (p.feedId ?? null), p.queryId ?? null, !!p.mapped]);
 
 /** The card a test reads in a spec: `queryId`'s, or the first. */
-const cardIn = (spec: ImportFeedSpec, queryId?: string) => (queryId ? spec.queries?.find((q) => q.id === queryId) : spec.queries?.[0]);
+const cardIn = (spec: ImportDbFeedSpec, queryId?: string) => (queryId ? spec.queries?.find((q) => q.id === queryId) : spec.queries?.[0]);
 
 /** Why Test can't run now, or null. */
-export function testBlock(p: { date: string; spec?: ImportFeedSpec; feedId?: string; queryId?: string; noConnection: boolean }): string | null {
+export function testBlock(p: { date: string; spec?: ImportDbFeedSpec; feedId?: string; queryId?: string; noConnection: boolean }): string | null {
   if (p.noConnection) return "Set the host connection first.";
   if (p.spec && (!cardIn(p.spec, p.queryId)?.query.trim() || !p.spec.readinessQuery?.trim())) return "Write the query and the readiness query first.";
   if (!p.spec && !p.feedId) return "Write the query first.";

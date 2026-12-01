@@ -235,6 +235,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "import.retry": ["import_feed", "–", "`{ date, historyIds }` (the FAILED batches released)"],
   "import.release": ["import_feed", "–", "`{ runId }` (a stuck run closed as crashed) or `{ date, historyIds }` (a stale PROCESSING batch released)"],
   "import.connection_save": ["import_connection", "`{ host, port, database, user, tls, … }` (null for the first; never the password)", "the same fields, new values; `password` (masked) when it was replaced"],
+  "import.file_connection_save": ["import_feed", "`{ engine, host, port, user, tls, auth, connectTimeoutSeconds, hostKey }`, changed fields only (null for the first; never the password or key)", "the same fields, new values (`hostKey`: the SFTP host key's fingerprint pinned); `password` or `privateKey` (masked) when replaced"],
 };
 
 export const README = path.join(path.dirname(SCHEMA_DIR), "README.md");

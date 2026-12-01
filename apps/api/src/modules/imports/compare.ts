@@ -43,6 +43,7 @@ function norm(v: string | null, type: string): string | null {
 
 export async function compareDate(on: Tx, feed: FeedRow, date: string, st: Tx = staging()): Promise<DateComparison> {
   const spec = feed.spec as ImportFeedSpec;
+  if (spec.kind !== "db_host") throw new Error("Only a host feed is compared with the DWH.");
   const table = spec.table!;
   if (!spec.queries?.length || !spec.readinessQuery || !table) throw new Error("The feed needs its queries, its readiness query and its table to be compared.");
   const cred = await hostCredential(on);

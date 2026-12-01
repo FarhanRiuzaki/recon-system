@@ -6,4 +6,5 @@ export { purgeImports } from "./purge";
 export { importsHooks } from "./connections";
 export { closeStaging } from "./staging/pool";
 export { syncAllSchedules } from "./actions";
-export { importsHandlers } from "./worker";
+export { importsHandlers, purgeImportFiles } from "./worker";
+export { fingerprintOf } from "./file-server";

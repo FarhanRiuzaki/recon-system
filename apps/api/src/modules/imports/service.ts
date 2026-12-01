@@ -14,6 +14,7 @@ import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
 import { syncSchedule } from "./actions";
 import { hasHostConnection } from "./connections";
+import { feedsWithConnection } from "./file-connections";
 import { blockers, feedChanges, renamesHistory } from "./rules";
 import { importFeeds } from "./schema";
 import { historyExists } from "./staging/history-read";
@@ -25,18 +26,24 @@ const NOW = sql`now()`;
 type Row = typeof importFeeds.$inferSelect;
 type TableState = ImportFeedDto["tableState"];
 
-const dto = (r: Row, hasHost: boolean): ImportFeedDto => {
+/** What the feeds read through: the host connection (host feeds) and the file feeds that have their own server saved. */
+export type Reach = { host: boolean; servers: Set<string> };
+export const reach = async (on: Tx = db): Promise<Reach> => ({ host: await hasHostConnection(on), servers: await feedsWithConnection(on) });
+/** Whether feed `r` has what it reads through: the host connection, or (a file feed) its own server. */
+export const connected = (r: Pick<Row, "id" | "kind">, x: Reach): boolean => (r.kind === "file" ? x.servers.has(r.id) : x.host);
+
+const dto = (r: Row, x: Reach): ImportFeedDto => {
   const spec = r.spec as ImportFeedSpec;
   return {
-    id: r.id, name: r.name, kind: "db_host", spec, schedulerOn: r.schedulerOn, tableState: r.tableState as TableState,
-    missing: blockers(spec, r.tableState as TableState, hasHost), updatedAt: r.updatedAt.toISOString(),
+    id: r.id, name: r.name, kind: spec.kind, spec, schedulerOn: r.schedulerOn, tableState: r.tableState as TableState,
+    missing: blockers(spec, r.tableState as TableState, connected(r, x)), updatedAt: r.updatedAt.toISOString(),
   };
 };
-const rowDto = (r: Row, hasHost: boolean): ImportFeedRowDto => {
+const rowDto = (r: Row, x: Reach): ImportFeedRowDto => {
   const spec = r.spec as ImportFeedSpec;
   return {
-    id: r.id, name: r.name, historySource: spec.historySource, table: spec.table?.name ?? null, schedulerOn: r.schedulerOn,
-    crons: spec.schedule?.crons ?? [], complete: blockers(spec, r.tableState as TableState, hasHost).length === 0, updatedAt: r.updatedAt.toISOString(),
+    id: r.id, name: r.name, kind: spec.kind, historySource: spec.historySource, table: spec.table?.name ?? null, schedulerOn: r.schedulerOn,
+    crons: spec.schedule?.crons ?? [], complete: blockers(spec, r.tableState as TableState, connected(r, x)).length === 0, updatedAt: r.updatedAt.toISOString(),
   };
 };
 const target = (id: string, name: string) => ({ type: "import_feed", id, label: name });
@@ -51,27 +58,27 @@ function duplicate(e: unknown): ApiError {
 
 /** One page of feeds (GET /v1/imports/feeds), name A–Z unless `sort` says otherwise; `q` matches the name. */
 export async function feedPage(q: ImportFeedListQuery): Promise<Page<ImportFeedRowDto>> {
-  const hasHost = await hasHostConnection();
+  const reachable = await reach();
   const where = q.q?.trim() ? ilike(importFeeds.name, `%${likeEscape(q.q.trim())}%`) : undefined;
   return pageQuery({
     rows: db.select().from(importFeeds).where(where).$dynamic(),
     count: db.select(one).from(importFeeds).where(where).$dynamic(),
     orderBy: sortSql(q.sort, { name: sql`lower(${importFeeds.name})`, updatedAt: importFeeds.updatedAt }, "name", importFeeds.id),
     query: q,
-    map: (r) => rowDto(r, hasHost),
+    map: (r) => rowDto(r, reachable),
   });
 }
 
 /** One feed; null = no such feed. */
 export async function feedById(id: string): Promise<ImportFeedDto | null> {
   const [r] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
-  return r ? dto(r, await hasHostConnection()) : null;
+  return r ? dto(r, await reach()) : null;
 }
 
 /** Every feed, by name (the monitor reads them all; feeds are few). */
 export async function allFeeds(on: Tx = db): Promise<ImportFeedDto[]> {
-  const hasHost = await hasHostConnection(on);
-  return (await on.select().from(importFeeds).orderBy(sql`lower(${importFeeds.name})`, importFeeds.id)).map((r) => dto(r, hasHost));
+  const reachable = await reach(on);
+  return (await on.select().from(importFeeds).orderBy(sql`lower(${importFeeds.name})`, importFeeds.id)).map((r) => dto(r, reachable));
 }
 
 /** POST /v1/imports/feeds: a new feed, scheduler off. Name and history source are each unique. */
@@ -79,12 +86,12 @@ export async function createFeed(ctx: Ctx, b: ImportFeedBody): Promise<ImportFee
   return db.transaction(async (tx) => {
     let row: Row;
     try {
-      [row] = await tx.insert(importFeeds).values({ id: Bun.randomUUIDv7(), name: b.name, spec: b.spec, updatedBy: ctx.user.id }).returning() as [Row];
+      [row] = await tx.insert(importFeeds).values({ id: Bun.randomUUIDv7(), name: b.name, kind: b.spec.kind, spec: b.spec, updatedBy: ctx.user.id }).returning() as [Row];
     } catch (e) {
       throw isUniqueViolation(e) ? duplicate(e) : e;
     }
     await recordActivity(tx, ctx, { action: "import.feed_create", target: target(row.id, row.name), after: { name: b.name, spec: b.spec } });
-    return dto(row, await hasHostConnection(tx));
+    return dto(row, await reach(tx));
   });
 }
 
@@ -106,7 +113,7 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
     const cur = await lockFeed(tx, id);
     const spec = cur.spec as ImportFeedSpec;
     const change = feedChanges({ name: cur.name, spec }, b);
-    if (!change) return dto(cur, await hasHostConnection(tx));
+    if (!change) return dto(cur, await reach(tx));
     if (b.spec && renamesHistory(spec, b.spec) && await historyExists(spec.historySource)) {
       throw new ApiError("invalid_state", `History already has batches of ${spec.historySource}, so its history source and batch prefix stay as they are.`);
     }
@@ -114,7 +121,7 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
     const tableChanged = b.spec && canonicalJson(b.spec.table ?? null) !== canonicalJson(spec.table ?? null);
     let row: Row;
     try {
-      [row] = await tx.update(importFeeds).set({ ...change.after, ...(tableChanged ? { tableState: "missing" } : {}), updatedAt: NOW, updatedBy: ctx.user.id })
+      [row] = await tx.update(importFeeds).set({ ...change.after, ...(b.spec ? { kind: b.spec.kind } : {}), ...(tableChanged ? { tableState: "missing" } : {}), updatedAt: NOW, updatedBy: ctx.user.id })
         .where(eq(importFeeds.id, id)).returning() as [Row];
     } catch (e) {
       throw isUniqueViolation(e) ? duplicate(e) : e;
@@ -122,7 +129,7 @@ export async function updateFeed(ctx: Ctx, id: string, b: ImportFeedPatchBody): 
     await recordActivity(tx, ctx, { action: "import.feed_update", target: target(id, row.name), before: change.before, after: change.after });
     const before = spec.schedule?.crons ?? [], after = (row.spec as ImportFeedSpec).schedule?.crons ?? [];
     if (row.schedulerOn && JSON.stringify(before) !== JSON.stringify(after)) resync.crons = after;
-    return dto(row, await hasHostConnection(tx));
+    return dto(row, await reach(tx));
   });
   // the run times changed while the scheduler is on: pg-boss's schedules follow, after the commit
   if (resync.crons) await syncSchedule(id, resync.crons, true);
@@ -170,7 +177,7 @@ export async function createFeedTable(ctx: Ctx, id: string): Promise<ImportFeedD
     await createTable(st, table);
     const [next] = await tx.update(importFeeds).set({ tableState: "created", updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
     await recordActivity(tx, ctx, { action: "import.table_create", target: target(id, row.name), after: { table: table.name, statements } });
-    return dto(next, await hasHostConnection(tx));
+    return dto(next, await reach(tx));
   });
 }
 
@@ -179,11 +186,11 @@ export async function adoptFeedTable(ctx: Ctx, id: string): Promise<ImportAdoptD
   return db.transaction(async (tx) => {
     const { row, table } = await tableOf(tx, id);
     const differences = await tableDifferences(staging(), table);
-    const hasHost = await hasHostConnection(tx);
-    if (differences.length) return { matches: false, differences, feed: dto(row, hasHost) };
+    const reachable = await reach(tx);
+    if (differences.length) return { matches: false, differences, feed: dto(row, reachable) };
     const [next] = await tx.update(importFeeds).set({ tableState: "adopted", updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
     if (row.tableState !== "adopted") await recordActivity(tx, ctx, { action: "import.table_adopt", target: target(id, row.name), after: { table: table.name } });
-    return { matches: true, differences: [], feed: dto(next, hasHost) };
+    return { matches: true, differences: [], feed: dto(next, reachable) };
   });
 }
 
@@ -199,7 +206,7 @@ export async function addFeedColumn(ctx: Ctx, id: string, b: ImportAddColumnBody
     const spec = { ...(row.spec as ImportFeedSpec), table: { ...table, columns: [...table.columns, b.column] } };
     const [next] = await tx.update(importFeeds).set({ spec, updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
     await recordActivity(tx, ctx, { action: "import.table_column", target: target(id, row.name), after: { table: table.name, column: b.column } });
-    return dto(next, await hasHostConnection(tx));
+    return dto(next, await reach(tx));
   });
 }
 
@@ -271,17 +278,17 @@ export async function changeFeedDedupe(ctx: Ctx, id: string, b: ImportDedupeBody
   const unknown = b.dedupe.filter((d) => !names.has(d.column)).map((d) => d.column);
   if (unknown.length) throw new ApiError("bad_request", `The table has no column ${unknown.join(", ")}: a dedupe key takes the table's own columns.`);
   if (before.tableState === "missing") throw new ApiError("invalid_state", "Create or adopt the table first: until then the key is part of the definition, changed with it.");
-  const hasHost = await hasHostConnection();
-  if (canonicalJson(b.dedupe) === canonicalJson(table.dedupe)) return { changed: false, clashes: [], feed: dto(before, hasHost) };
+  const reachable = await reach();
+  if (canonicalJson(b.dedupe) === canonicalJson(table.dedupe)) return { changed: false, clashes: [], feed: dto(before, reachable) };
   const st = staging();
   if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
   const clashes = await changeDedupe(st, table, b.dedupe);
-  if (clashes.length) return { changed: false, clashes, feed: dto(before, hasHost) };
+  if (clashes.length) return { changed: false, clashes, feed: dto(before, reachable) };
   return db.transaction(async (tx) => {
     const row = await sameFeed(tx, id, before);
     const spec = { ...(row.spec as ImportFeedSpec), table: { ...table, dedupe: b.dedupe } };
     const [next] = await tx.update(importFeeds).set({ spec, updatedAt: NOW, updatedBy: ctx.user.id }).where(eq(importFeeds.id, id)).returning() as [Row];
     await recordActivity(tx, ctx, { action: "import.table_dedupe", target: target(id, row.name), before: { table: table.name, dedupe: table.dedupe }, after: { table: table.name, dedupe: b.dedupe } });
-    return { changed: true, clashes: [], feed: dto(next, hasHost) };
+    return { changed: true, clashes: [], feed: dto(next, reachable) };
   });
 }

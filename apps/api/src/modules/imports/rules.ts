@@ -1,5 +1,5 @@
 // Pure rules of the Import section (unit-tested).
-import type { ImportFeedPatchBody, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type { ImportFeedPatchBody, ImportFeedSpec, ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { nextRuns, parseCron, runsBetween } from "@starterkit/shared/cron";
 import { shiftDate } from "@starterkit/ui/lib/format";
 import {
@@ -15,6 +15,7 @@ export const NO_SCHEDULE = "Set when it runs (its cron).";
  * Monitoring needs none of it: a feed is watched from its history source alone.
  */
 export function blockers(spec: ImportFeedSpec, tableState: "missing" | "created" | "adopted", hasHost: boolean): string[] {
+  if (spec.kind === "file") return fileBlockers(spec, tableState, hasHost);
   const out: string[] = [];
   if (!hasHost) out.push("Save the host connection (Feeds, Host connection).");
   if (!spec.queries?.length) out.push("Write the query.");
@@ -23,6 +24,19 @@ export function blockers(spec: ImportFeedSpec, tableState: "missing" | "created"
   else if (tableState === "missing") out.push("Create or adopt the target table.");
   // every card fills the one table: a card without a mapping would leave its rows nowhere
   if (!spec.queries?.length || spec.queries.some((q) => !q.mapping?.length)) out.push("Map the table's columns.");
+  if (!spec.schedule) out.push(NO_SCHEDULE);
+  return out;
+}
+
+/** A file feed's blockers (spec 2026-12-01 §3): its own server (`hasServer`), where its file is, how it is read, its table, mapping and schedule. */
+function fileBlockers(spec: ImportFileFeedSpec, tableState: "missing" | "created" | "adopted", hasServer: boolean): string[] {
+  const out: string[] = [];
+  if (!hasServer) out.push("Save the feed's server (Connection).");
+  if (!spec.location) out.push("Set where the file is (Location).");
+  if (!spec.read) out.push("Set how the file is read (Read the file).");
+  if (!spec.table) out.push("Define the target table.");
+  else if (tableState === "missing") out.push("Create or adopt the target table.");
+  if (!spec.mapping?.length) out.push("Map the table's columns.");
   if (!spec.schedule) out.push(NO_SCHEDULE);
   return out;
 }
@@ -41,9 +55,12 @@ export function feedChanges(cur: Editable, b: ImportFeedPatchBody): { before: Pa
   return Object.keys(after).length ? { before, after } : null;
 }
 
+/** A feed's batch prefix in history: a host feed's `<prefix>:<date>` names; null = a file feed's batches, by their date. */
+export const prefixOf = (spec: ImportFeedSpec): string | null => (spec.kind === "db_host" ? spec.batchPrefix : null);
+
 /** Whether `next` renames what history is keyed by (refused once the feed has a history row). */
 export const renamesHistory = (cur: ImportFeedSpec, next: ImportFeedSpec): boolean =>
-  cur.historySource !== next.historySource || cur.batchPrefix !== next.batchPrefix;
+  cur.historySource !== next.historySource || cur.kind !== next.kind || (cur.kind === "db_host" && next.kind === "db_host" && cur.batchPrefix !== next.batchPrefix);
 
 // ---- Monitoring (spec §8): every state is read from rows, never guessed.
 

@@ -27,6 +27,7 @@ import {
   cardRefs, cardToFix, columnNameProblem, columnOf, draftOf, draftValue, editRule, errorLabels, hasTable, sameSize, savedValue, SIZE_LABEL, sizeKind, sizeProblem, specWith,
   SYSTEM_COLUMNS_TEXT, type TableDraft, validateDraft, valueOf,
 } from "./table-model";
+import type { HostFeed } from "./import-model";
 import { IMPORTS_KEY } from "./use-imports";
 
 const tableChip = statusChips<ImportFeedDto["tableState"]>({ missing: ["check", "Not created or adopted"], created: ["ready", "Created"], adopted: ["ready", "Adopted"] });
@@ -36,7 +37,7 @@ const NO_CARDS = "Write the query on the Query tab first: each query card keeps 
 const busyIcon = (on: boolean) => on && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />;
 
 /** The draft read from the feed: its code rules, or the ones its query cards name when it has none yet. */
-const initialDraft = (feed: ImportFeedDto): TableDraft =>
+const initialDraft = (feed: HostFeed): TableDraft =>
   draftOf(feed.spec, codeRulesFromQueries(feed.spec.queries ?? [], labelOf(feed.spec.historySource)).codeRules?.rules ?? []);
 
 
@@ -48,7 +49,7 @@ const initialDraft = (feed: ImportFeedDto): TableDraft =>
  * Query cards: each card has its own tested columns, sources and Test mapping; the tab shows one card at a time, the
  * same one in every panel (a "Query card" switch with two or more cards).
  */
-export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
+export function TableMappingTab({ feed }: { feed: HostFeed }) {
   const { can } = useAuth();
   const qc = useQueryClient();
   const manage = can("import.manage");
@@ -178,7 +179,7 @@ export function TableMappingTab({ feed }: { feed: ImportFeedDto }) {
  * exists, its revisions (Prepare for revisions, Change dedupe key: table-revisions.tsx) and Add a column. Each works on
  * the saved definition, so it waits while edits aren't saved.
  */
-function StagingTable({ feed, manage, dirty }: { feed: ImportFeedDto; manage: boolean; dirty: boolean }) {
+export function StagingTable({ feed, manage, dirty }: { feed: ImportFeedDto; manage: boolean; dirty: boolean }) {
   const qc = useQueryClient();
   const t = feed.spec.table;
   const fixed = feed.tableState !== "missing";

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec } from "@starterkit/shared/contracts/imports";
 import { canonicalJson, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starterkit/shared/imports";
 import {
   addRow, cardRefs, cardToFix, cleared, columnNameProblem, columnOf, draftOf, draftValue, EMPTY_DRAFT, editRow, editRule, errorLabels, exprIn, fromQuery, hostLayout, nextId, queryColumnOf,
@@ -7,7 +7,7 @@ import {
   validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText,
 } from "./table-model";
 
-const spec = (over: Partial<ImportFeedSpec> = {}): ImportFeedSpec => ({
+const spec = (over: Partial<ImportDbFeedSpec> = {}): ImportDbFeedSpec => ({
   kind: "db_host", historySource: "KAI_TLHIST", batchPrefix: "HISTORY_TLHIST", startDate: "2026-11-01", due: { time: "06:00", graceMinutes: 0 }, ...over,
 });
 const saved = {

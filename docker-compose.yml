@@ -108,9 +108,14 @@ services:
       STAGING_HISTORY_TABLE: ${STAGING_HISTORY_TABLE:-}
       STAGING_READONLY_ROLE: ${STAGING_READONLY_ROLE:-}
       STAGING_POOL_MAX: ${STAGING_POOL_MAX:-}
+      # Import file feeds: the files the worker downloads, read here (a preview of a date already loaded).
+      IMPORT_FILES_DIR: ${IMPORT_FILES_DIR:-/data/import-files}
+      IMPORT_FILE_MAX_MB: ${IMPORT_FILE_MAX_MB:-}
     # Read-write here (Inbox files uploads land in <first INBOX_ROOTS entry>/<space code>/<folder>/); the worker keeps :ro.
+    # import-files: written by the worker, read-only here.
     volumes:
       - ${INBOX_DIR:-./inbox}:/data/inbox
+      - import-files:/data/import-files:ro
     # A source database on the host (e.g. the local test DB, docs/recon/source-test-db.md) is host.docker.internal.
     extra_hosts:
       - "host.docker.internal:host-gateway"
@@ -144,8 +149,13 @@ services:
       STAGING_HISTORY_TABLE: ${STAGING_HISTORY_TABLE:-}
       STAGING_READONLY_ROLE: ${STAGING_READONLY_ROLE:-}
       STAGING_POOL_MAX: ${STAGING_POOL_MAX:-}
+      # Import file feeds (spec 2026-12-01 §5): where each downloaded file is kept, and for how many days (default 30).
+      IMPORT_FILES_DIR: ${IMPORT_FILES_DIR:-/data/import-files}
+      IMPORT_FILE_RETENTION_DAYS: ${IMPORT_FILE_RETENTION_DAYS:-}
+      IMPORT_FILE_MAX_MB: ${IMPORT_FILE_MAX_MB:-}
     volumes:
       - ${INBOX_DIR:-./inbox}:/data/inbox:ro
+      - import-files:/data/import-files
     extra_hosts:
       - "host.docker.internal:host-gateway"
     healthcheck:
@@ -178,3 +188,5 @@ services:
 
 volumes:
   pgdata:
+  # Import file feeds' downloaded files (IMPORT_FILES_DIR), kept IMPORT_FILE_RETENTION_DAYS.
+  import-files:

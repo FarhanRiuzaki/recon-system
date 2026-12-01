@@ -99,6 +99,41 @@
         ],
         "additionalProperties": false
       }
+    },
+    "file": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "minimum": -9007199254740991,
+              "maximum": 9007199254740991
+            },
+            "kept": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "path",
+            "size",
+            "kept"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "note": {
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [
