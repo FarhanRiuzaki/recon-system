@@ -59,9 +59,9 @@ const byText = (sel: string, text: string) => [...document.querySelectorAll<HTML
 const last = () => { const r = reads.at(-1); if (!isReport(r)) throw new Error("no report reading"); return r.format; };
 const nameInput = (i: number) => document.querySelector<HTMLInputElement>(`input[aria-label="Column ${i + 1} name"]`)!;
 /** Types into a controlled input as React sees it. */
-async function type(el: HTMLInputElement, value: string) {
+async function type(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
   await act(async () => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value")!.set!.call(el, value);
     el.dispatchEvent(new Event("input", { bubbles: true }));
   });
   await settle();
@@ -120,8 +120,7 @@ describe("Read the report: the columns after a sample", () => {
 
   it("Enter in Split at character splits the column there and doesn't submit the step", async () => {
     await readSample();
-    await act(async () => byText("button", "Edit code")!.click());
-    const at = document.querySelector<HTMLInputElement>("#t-col-at")!;
+    const at = document.querySelector<HTMLInputElement>("#t-col-0-at")!;
     await type(at, "5");
     await act(async () => { at.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
     await settle();
@@ -161,49 +160,80 @@ describe("Read the report: the columns after a sample", () => {
   });
 });
 
-describe("Read the report: the Columns card, one column per row", () => {
-  const list = () => [...document.querySelectorAll('ol[aria-label="Columns"] > li')];
+describe("Read the report: the Columns card, one row per column with its settings in place", () => {
+  const rows = () => [...document.querySelectorAll('table[aria-label="Columns"] tbody tr')];
+  const colName = (i: number) => document.querySelector<HTMLTextAreaElement>(`#t-col-${i}-name`)!;
+  const labelled = (row: Element) => [...row.querySelectorAll("[aria-label]")].map((x) => x.getAttribute("aria-label"));
 
-  it("lists every column top to bottom: its number, its whole name and what it reads; no settings until one is opened", async () => {
+  it("lists every column top to bottom with its settings shown: no Edit, nothing to open, only what applies to its type", async () => {
     await readSample();
-    expect(list().map((li) => li.querySelector(".font-mono")!.textContent)).toEqual(["Column 1: code", "Column 2: amount"]);
-    expect(list()[0]!.textContent).toContain("Characters 1 to 8 · Text");
-    expect(list()[1]!.textContent).toContain("Characters 10 to the end · Number, decimal point");
-    expect(document.querySelector("#t-col-type")).toBeNull();
+    expect(document.querySelector('table[aria-label="Columns"] [aria-expanded]:not([aria-label^="About"])')).toBeNull();
+    expect([...document.body.querySelectorAll("button")].some((b) => /^Edit\b/.test(b.textContent?.trim() ?? ""))).toBe(false);
+    expect(rows().map((r) => r.querySelector("textarea")!.value)).toEqual(["code", "amount"]);
+    expect(rows()[0]!.textContent).toContain("Characters 1 to 8: AAAA0001");
+    expect(rows()[1]!.textContent).toContain("Characters 10 to the end: 1000.00");
+    // text: read as, fill down, split, merge, remove; no format or rest. A number adds its decimal mark and its rest
+    expect(labelled(rows()[0]!)).toEqual(expect.arrayContaining(["Name of column 1", "How code is read", "Fill down code", "Split code at character", "Remove column code"]));
+    expect(labelled(rows()[0]!)).not.toContain("Decimal mark of code");
+    expect(labelled(rows()[1]!)).toEqual(expect.arrayContaining(["How amount is read", "Decimal mark of amount", "Keep the rest of amount apart", "Name of the rest of amount"]));
+    // a date asks how it is written
+    await pick(document.querySelector<HTMLSelectElement>("#t-col-0-type")!, "date");
+    expect(last().columns[0]).toMatchObject({ type: "date", date: "DD/MM/YYYY" });
+    expect(labelled(rows()[0]!)).toContain("Dates of code written as");
+    expect(labelled(rows()[0]!)).not.toContain("Decimal mark of code");
   });
 
-  it("Edit opens a column's settings under it, stacked; its name renamed there is the name Rows read shows", async () => {
+  it("a name typed in its row is the name Rows read shows, whole: a name never cut, Enter never submits the step", async () => {
     await readSample();
-    await act(async () => byText("button", "Edit amount")!.click());
-    const settings = list()[1]!.querySelector("fieldset")!;
-    expect([...settings.querySelectorAll("label")].map((l) => l.textContent)).toEqual(expect.arrayContaining(["Name", "Read as", "Decimal mark", "Split at character"]));
-    await type(document.querySelector<HTMLInputElement>("#t-col-name")!, "transaction_amount_in_rupiah_as_printed_on_the_report");
-    expect(last().columns.map((c) => c.name)).toEqual(["code", "transaction_amount_in_rupiah_as_printed_on_the_report"]);
-    expect(nameInput(1).value).toBe("transaction_amount_in_rupiah_as_printed_on_the_report");
-    expect(list()[1]!.textContent).toContain("transaction_amount_in_rupiah_as_printed_on_the_report");
-    // Done closes it; one column is open at a time
-    await act(async () => byText("button", "Edit code")!.click());
-    expect(list()[1]!.querySelector("fieldset")).toBeNull();
-    expect(list()[0]!.querySelector("fieldset")).not.toBeNull();
+    const long = "transaction_amount_in_rupiah_as_printed_on_the_report";
+    await type(colName(1), long);
+    expect(last().columns.map((c) => c.name)).toEqual(["code", long]);
+    expect(nameInput(1).value).toBe(long);
+    expect(colName(1).value).toBe(long);
+    expect(colName(1).tagName).toBe("TEXTAREA"); // wraps onto more lines, never wider and never cut
+    await act(async () => { colName(1).dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    expect(submits).toBe(0);
+    // renamed in Rows read's header: the row follows
+    await type(nameInput(0), "kode");
+    expect(colName(0).value).toBe("kode");
   });
 
-  it("a band on the ruler opens its column; a number keeping its rest apart names the rest there too", async () => {
+  it("a band on the ruler marks its column and puts the cursor in its row's name; a number keeping its rest apart names the rest in its row", async () => {
     await readSample();
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Column 2: amount"]')!.click());
-    expect(list()[1]!.querySelector("fieldset")).not.toBeNull();
-    await act(async () => document.querySelector<HTMLButtonElement>("#t-col-split")!.click());
     await settle();
-    expect(document.querySelector<HTMLInputElement>("#t-col-rest")!.value).toBe("amount_rest");
-    await type(document.querySelector<HTMLInputElement>("#t-col-rest")!, "suffix");
+    expect(document.activeElement).toBe(colName(1));
+    expect(rows()[1]!.getAttribute("data-state")).toBe("selected");
+    expect(document.querySelector('button[aria-label="Column 2: amount"]')!.getAttribute("aria-pressed")).toBe("true");
+    const rest = () => document.querySelector<HTMLTextAreaElement>("#t-col-1-rest")!;
+    expect(rest().disabled).toBe(true);
+    await act(async () => document.querySelector<HTMLButtonElement>("#t-col-1-split")!.click());
+    await settle();
+    expect(rest().disabled).toBe(false);
+    expect(rest().value).toBe("amount_rest");
+    await type(rest(), "suffix");
     expect(last().columns[1]!.split).toEqual({ name: "suffix" });
   });
 
-  it("removing a column moves focus to the Edit of the column now in its place", async () => {
+  it("removing a column moves focus to the name of the column now in its place, or the one before when it was the last", async () => {
     await readSample();
     await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Remove column code"]')!.click());
     await settle();
     expect(last().columns.map((c) => c.name)).toEqual(["amount"]);
-    expect(document.activeElement?.textContent?.trim()).toBe("Edit amount");
+    expect(document.activeElement).toBe(colName(0));
+    expect(colName(0).value).toBe("amount");
+  });
+
+  it("merging keeps focus on the row's Merge, now blocked as the last on its line; the split typed in a row stays that row's", async () => {
+    await readSample();
+    await type(document.querySelector<HTMLInputElement>("#t-col-1-at")!, "15");
+    await act(async () => document.querySelector<HTMLButtonElement>("#t-col-0-merge")!.click());
+    await settle();
+    expect(last().columns).toHaveLength(1);
+    expect(last().columns[0]).toMatchObject({ name: "code", start: 0, end: null });
+    expect(document.activeElement).toBe(document.querySelector("#t-col-0-merge"));
+    expect(document.querySelector("#t-col-0-merge")!.getAttribute("aria-disabled")).toBe("true");
+    expect(document.querySelector<HTMLInputElement>("#t-col-0-at")!.value).toBe("");
   });
 });
 

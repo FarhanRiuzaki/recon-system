@@ -9,8 +9,8 @@
 // again in the browser with the run's own engine. Card numbers show in full (owner, 1 Dec: import.manage only).
 // Loaded with next/dynamic (ssr: false) so the engine and this editor stay out of the wizard's first load.
 import dynamic from "next/dynamic";
-import { type KeyboardEvent, type ReactNode, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from "react";
-import { BlockedButton, CategoryChip, EditorRow, EditToggle, Field, Notice, Panel, RadioGroup, Segmented, Switch } from "@starterkit/ui/ds";
+import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { BlockedButton, CategoryChip, Checkbox, Field, focusNew, Notice, Panel, RadioGroup, Segmented, Switch } from "@starterkit/ui/ds";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -21,13 +21,14 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import type { ImportReportColumn, ImportReportDetectDto, ImportReportFormat, ImportReportTotals } from "@starterkit/shared/contracts/import-report";
 import type { ImportFileConnectionTyped, ImportFileLocation, ImportFileRead } from "@starterkit/shared/contracts/imports";
 import { REPORT_DATE_FORMS, REPORT_UNCLASSIFIED_MAX, REPORT_UPLOAD_HEAD, REPORT_UPLOAD_MAX, REPORT_UPLOAD_TAIL, REPORT_VALUE_TYPE_LABEL, REPORT_VALUE_TYPES, type ReportDateForm, type ReportValueType, reportRowNames } from "@starterkit/shared/import-report";
-import { isZipName, resolveMember, rowRef } from "@starterkit/shared/import-files";
+import { isZipName, resolveMember } from "@starterkit/shared/import-files";
 import { HeaderName } from "@/components/file-read/file-read";
+import { Cap, NameField, ROW_CARDS, ROW_TOP, RowHeads, type RowHead, STICK_CELL } from "./column-rows";
 import { api, errorText } from "@/lib/client/api";
 import { feedUrl } from "./feed-api";
 import { invalidNames, lookAt, unclassifiedNote } from "./file-model";
 import {
-  addFigure, codesOf, codesText, columnFacts, dateOptions, isReport, LINE_FILTER_LABEL, LINE_FILTERS, type LineFilter, lineNumber, loadedKind, mergeWithNext, newTotals, nextOnLine, numberColumns, readOf,
+  addFigure, codesOf, codesText, columnPlace, dateOptions, isReport, LINE_FILTER_LABEL, LINE_FILTERS, type LineFilter, lineNumber, loadedKind, mergeWithNext, newTotals, nextOnLine, numberColumns, readOf,
   readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, ROLE_SLOT, rowNameIndex, roleLabel, scopedTotals, scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf,
   totalLines, withKind, withScope,
 } from "./report-model";
@@ -49,7 +50,8 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
   const [busy, setBusy] = useState<"server" | "upload" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ImportReportDetectDto | null>(null);
-  const [selected, setSelected] = useState(0);
+  // the column the ruler marks (a band selected, or its row being worked on); -1 none
+  const [selected, setSelected] = useState(-1);
   // another sample read over a reading: whether that reading was kept (it reads the sample too) or replaced by the sample's proposal
   const [again, setAgain] = useState<"kept" | "replaced" | null>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -74,14 +76,14 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
     const keep = !!was && !!r.format && readsLike(r.sample, was, r.format);
     setFound(r);
     setAgain(was && r.format ? (keep ? "kept" : "replaced") : null);
-    if (!keep) setSelected(0);
+    if (!keep) setSelected(-1);
     if (keep && was) onRead(readOf(withScope(was, r.sample)));
     else if (r.format) onRead(readOf(r.format));
   }
   function takeProposal() {
     if (!found?.format) return;
     setAgain(null);
-    setSelected(0);
+    setSelected(-1);
     onRead(readOf(found.format));
   }
   async function fromServer(member?: string) {
@@ -131,6 +133,13 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
     </div>
   ) : undefined;
   const problems = format ? reportProblems(format) : [];
+  // each column's value in the sample's first row (read with the deferred reading, as Rows read's cells)
+  const examples = useMemo(() => {
+    if (!result || !deferred) return [];
+    const names = reportRowNames(deferred);
+    const first = result.rows[0]?.row;
+    return deferred.columns.map((_, i) => first?.[names[rowNameIndex(deferred, i)] ?? ""]);
+  }, [result, deferred]);
   const invalid = invalidNames(format ? reportRowNames(format) : []);
 
   return (
@@ -165,7 +174,7 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
       {format && found && found.kinds.length > 1 && (
         <Panel title="Record kind" description="The tables this report prints. The feed loads one of them; the lines of the others are known and skipped.">
           <RadioGroup name={id("kind")} legend="The feed loads" variant="cards" value={format.load}
-            onChange={(k) => { if (canChange) { set(withKind(format, found.kinds, k)); setSelected(0); } }}
+            onChange={(k) => { if (canChange) { set(withKind(format, found.kinds, k)); setSelected(-1); } }}
             options={found.kinds.map((k) => ({
               value: k.id, label: k.title,
               description: `${formatNumber(k.rows)} record${k.rows === 1 ? "" : "s"} in the sample; ${k.layout === "labels" ? "label : value blocks" : `${format.kinds.find((x) => x.id === k.id)?.lines.length ?? 1} line${(format.kinds.find((x) => x.id === k.id)?.lines.length ?? 1) === 1 ? "" : "s"} per record`}, ${k.columns.length} columns`,
@@ -175,7 +184,8 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
       )}
 
       {format && found && (
-        <ColumnsPanel format={format} found={found} onChange={set} selected={Math.min(selected, format.columns.length - 1)} onSelect={setSelected} canChange={canChange} invalid={invalid} idPrefix={idPrefix} />
+        <ColumnsPanel format={format} found={found} examples={examples} onChange={set} selected={selected < format.columns.length ? selected : -1} onSelect={setSelected} canChange={canChange}
+          invalid={invalid} idPrefix={idPrefix} />
       )}
 
       {format && found && found.context.length > 0 && (
@@ -289,85 +299,78 @@ function RowsRead({ format, rowsFormat, rows, sample, invalid, canChange, idPref
 }
 
 /**
- * The loaded kind's columns: the record's lines on a ruler (each column a numbered band to select, its name on the band
- * when it fits whole), then one column per row, top to bottom: its number, its whole name (wrapped, never cut) and what
- * it reads in a few words; Edit opens its settings under it, stacked (name, how it is read, its options, split and
- * merge). One column is open at a time; selecting a band opens that column. Nothing grows sideways: the ruler scrolls
- * inside its box, and each setting takes the card's width on a phone.
+ * What each setting of a column is, behind its header's ⓘ (and the card's label below 1280 px), as Sources' Columns.
+ * Fill down and Split at are a columns layout's only; a labels layout leaves them out.
  */
-function ColumnsPanel({ format, found, onChange, selected, onSelect, canChange, invalid, idPrefix }: {
-  format: ImportReportFormat; found: ImportReportDetectDto; onChange: (f: ImportReportFormat) => void; selected: number; onSelect: (i: number) => void; canChange: boolean;
-  invalid: ReadonlySet<number>; idPrefix: string;
+const COLUMN_HEADS: readonly RowHead[] = [
+  ["Column", "The column's name, its place on the record and its value in the sample's first row. The mapping reads it as row.<name>; Rows read below shows the same name in its header.", "xl:w-64 xl:min-w-64"],
+  ["Read as", "How its value is read: text, a number, a date or a time. Dates come out as YYYY-MM-DD and numbers without separators."],
+  ["Format", "How a date or a number is printed: the order of the date's parts (a two-digit year is 20yy below 70), or the number's decimal mark."],
+  ["Rest apart", "For a number with more printed after it (1,185,000.00-360): the number is read, and the rest is kept apart under its own name."],
+  ["Fill down", "A blank takes the value above it: for a value printed once over a group of rows."],
+  ["Split at", "The character where a new column starts, counted from the line's first: type it, or select the column and press that character on the ruler."],
+  ["", "Merge or remove"],
+];
+
+/**
+ * The loaded kind's columns: the record's lines on a ruler (each column a numbered band, its name on the band when it
+ * fits whole), then one row per column with every setting in place, as the Sources wizard lists a source's columns
+ * (column-rows.tsx): its name (never cut), how it is read and its format, the rest of a number kept apart, fill down,
+ * split, merge and remove; a setting that doesn't apply to the column isn't offered. Nothing opens or closes. Selecting
+ * a band scrolls to its row and puts the cursor in its name; a row being worked on marks its band, and pressing a
+ * character inside that band splits the column there. Nothing grows sideways on a phone: each column is a card whose
+ * settings wrap under its name, and the ruler scrolls inside its box.
+ */
+function ColumnsPanel({ format, found, examples, onChange, selected, onSelect, canChange, invalid, idPrefix }: {
+  format: ImportReportFormat; found: ImportReportDetectDto; examples: readonly (string | undefined)[]; onChange: (f: ImportReportFormat) => void; selected: number;
+  onSelect: (i: number) => void; canChange: boolean; invalid: ReadonlySet<number>; idPrefix: string;
 }) {
   const kind = loadedKind(format);
   const proposal = found.kinds.find((k) => k.id === format.load);
   const sampleRow = useMemo(() => recordLines(found, format), [found, format]);
   const c = format.columns[selected];
-  const [open, setOpen] = useState(false);
-  const listRef = useRef<HTMLOListElement>(null);
-  // where focus goes once the list changed (a column removed: the Edit of the one now in its place); a new object each
-  // time, so the same row again counts
-  const [want, focusRow] = useReducer((_: { row: number } | null, next: { row: number }) => next, null);
+  const heads = kind.layout === "columns" ? COLUMN_HEADS : COLUMN_HEADS.filter(([h]) => h !== "Fill down" && h !== "Split at");
+  // where focus goes once the rows changed (a column removed: the name of the one now in its place, or the one before
+  // when it was the last; merged: its Merge, which may have become blocked); a new object each time, so the same again counts
+  const [want, focusTo] = useReducer((_: { ids: string[] } | null, next: { ids: string[] }) => next, null);
   useEffect(() => {
     if (!want) return;
-    const rows = listRef.current?.children;
-    (rows?.[want.row] ?? rows?.[want.row - 1])?.querySelector<HTMLElement>("[data-focus=edit]")?.focus();
+    for (const x of want.ids) { const el = document.getElementById(x); if (el) { el.focus(); return; } }
   }, [want]);
-  const show = (i: number) => {
-    onSelect(i);
-    setOpen(true);
-    listRef.current?.children[i]?.scrollIntoView?.({ block: "nearest" });
-  };
-  const toggle = (i: number) => {
-    if (open && i === selected) setOpen(false);
-    else { onSelect(i); setOpen(true); }
-  };
-  const remove = (i: number) => {
-    onChange(removeColumn(format, i));
-    onSelect(Math.max(0, i - 1));
-    setOpen(false);
-    focusRow({ row: i });
-  };
+  const colId = (i: number, k: string) => `${idPrefix}-col-${i}-${k}`;
+  // a key that stays with the column while others come and go (its place on its line), so a row's typed split stays its own
+  const keys = format.columns.map((x, i) => (kind.layout === "columns" ? `${x.line ?? 0}:${x.start ?? 0}` : `${i}`));
   return (
-    <Panel title="Columns" description={kind.layout === "labels"
-      ? "Each label of a record's block is a column. Edit one to rename it, say how its value is read, or leave it out."
-      : "Each band on the ruler is a column of the record's line, numbered as in the list below it. Edit a column to rename it, say how it is read, split it where a character starts the next, merge it with the next, or leave it out."}>
-      <div className="grid gap-4">
-        {kind.layout === "columns" && kind.lines.map((_, line) => (
+    <Panel flush title="Columns" description={kind.layout === "labels"
+      ? "Each label of a record's block is a column: name it, say how its value is read, or leave it out."
+      : "Each band on the ruler is a column of the record's line, numbered as in the rows below it. Name each column, say how it is read, split it where a character starts the next, merge it with the next, or leave it out."}>
+      {kind.layout === "columns" && (
+        <div className="grid gap-4 p-card">
+        {kind.lines.map((_, line) => (
           <div key={line} className="grid gap-1">
             {kind.lines.length > 1 && <p className="text-label text-fg">Record line {line + 1}</p>}
-            <Ruler text={sampleRow[line] ?? ""} columns={format.columns.map((x, i) => ({ x, i })).filter(({ x }) => (x.line ?? 0) === line)} selected={open ? selected : -1} onSelect={show}
-              onSplit={canChange && open && c && (c.line ?? 0) === line ? (at) => onChange(splitColumn(format, selected, at)) : undefined} />
+            <Ruler text={sampleRow[line] ?? ""} columns={format.columns.map((x, i) => ({ x, i })).filter(({ x }) => (x.line ?? 0) === line)} selected={selected}
+              onSelect={(i) => { onSelect(i); focusNew(colId(i, "name")); }}
+              onSplit={canChange && c && (c.line ?? 0) === line ? (at) => onChange(splitColumn(format, selected, at)) : undefined} />
           </div>
         ))}
-        <ol ref={listRef} aria-label="Columns" className="grid divide-y divide-line border-y border-line">
-          {format.columns.map((x, i) => {
-            const shown = open && i === selected;
-            const facts = columnFacts(format, i);
-            const wrong = invalid.has(rowNameIndex(format, i)) || (!!x.split && invalid.has(rowNameIndex(format, i) + 1));
-            return (
-              <li key={i} className="grid gap-3 py-2.5">
-                <div className="flex items-start gap-3">
-                  <span aria-hidden="true" className="min-w-6 pt-1.5 text-right text-body-sm text-fg-3 tabular">{i + 1}</span>
-                  <div className="grid min-w-0 flex-1 gap-0.5 pt-1">
-                    <span className={`font-mono text-mono break-all ${wrong ? "text-down-ink" : "text-fg"}`}><span className="sr-only">Column {i + 1}: </span>{x.name || <span className="font-sans text-body-sm text-fg-3">Unnamed: give it a name</span>}</span>
-                    <span className="text-body-sm text-fg-2">{facts.join(" · ")}</span>
-                  </div>
-                  <span className="flex shrink-0 items-center gap-1">
-                    <EditToggle open={shown} onToggle={() => toggle(i)} name={x.name} readOnly={!canChange} data-focus={shown ? "done" : "edit"} />
-                    {canChange && (
-                      <BlockedButton type="button" variant="remove" size="icon" aria-label={`Remove column ${x.name}`} reason={format.columns.length <= 1 ? "A row needs one column at least." : null}
-                        onClick={() => remove(i)}><Icon icon={RemoveIcon} /></BlockedButton>
-                    )}
-                  </span>
-                </div>
-                {shown && <ColumnEditor key={i} format={format} index={i} column={x} confirm={proposal?.confirm ?? []} card={proposal?.cards.includes(x.name) ?? false}
-                  onChange={onChange} canChange={canChange} invalid={invalid} idPrefix={idPrefix} />}
-              </li>
-            );
-          })}
-        </ol>
-      </div>
+        </div>
+      )}
+        <fieldset disabled={!canChange} className={`min-w-0 ${kind.layout === "columns" ? "border-t border-line" : ""}`}>
+          <legend className="sr-only">Columns</legend>
+          <Table aria-label="Columns" className={`${ROW_CARDS} ${ROW_TOP}`}>
+            <RowHeads heads={canChange ? heads : heads.slice(0, -1)} />
+            <TableBody>
+              {format.columns.map((x, i) => (
+                <ColumnRow key={keys.indexOf(keys[i]!) === i ? keys[i] : `${keys[i]}-${i}`} format={format} index={i} column={x} example={examples[i]} heads={heads}
+                  confirm={proposal?.confirm ?? []} card={proposal?.cards.includes(x.name) ?? false} selected={i === selected} onSelect={onSelect}
+                  onChange={onChange} canChange={canChange} invalid={invalid} id={(k) => colId(i, k)}
+                  onRemove={() => { onChange(removeColumn(format, i)); focusTo({ ids: [colId(i, "name"), colId(i - 1, "name")] }); }}
+                  onMerge={() => { onChange(mergeWithNext(format, i)); focusTo({ ids: [colId(i, "merge"), colId(i, "name")] }); }} />
+              ))}
+            </TableBody>
+          </Table>
+        </fieldset>
     </Panel>
   );
 }
@@ -426,110 +429,120 @@ function Ruler({ text, columns, selected, onSelect, onSplit }: {
   );
 }
 
-/** One setting of a column: its label in the lead, the control under or beside it (EditorRow: stacked on a phone). */
-function Setting({ id, label, note, children }: { id?: string; label: string; note?: ReactNode; children: ReactNode }) {
-  return (
-    <EditorRow lead={id ? <label htmlFor={id} className="flex min-h-8 items-center text-label text-fg">{label}</label> : <span className="flex min-h-8 items-center text-label text-fg">{label}</span>}>
-      <div className="grid gap-1.5">
-        {children}
-        {note && <span id={id ? `${id}-note` : undefined} className="text-caption text-fg-3">{note}</span>}
-      </div>
-    </EditorRow>
-  );
-}
-
 /**
- * The open column's settings, top to bottom on the EditorRow grid: its name (and the rest's, when a number keeps its
- * rest apart), how it is read (dates written as, decimal mark), its options, and on a columns layout where it sits,
- * split and merge. Its names are the same as in Rows read's header (what the mapping reads as `row.<name>`).
+ * One column's row: every setting in place, only those that apply to it (a date's form, a number's decimal mark and its
+ * rest; fill down on a record's first line; split and merge on a columns layout). Its names are Rows read's header's
+ * (what the mapping reads as `row.<name>`), renamed the same way.
  */
-function ColumnEditor({ format, index, column: c, confirm, card, onChange, canChange, invalid, idPrefix }: {
-  format: ImportReportFormat; index: number; column: ImportReportColumn; confirm: { name: string; options: ReportDateForm[]; why: string }[]; card: boolean;
-  onChange: (f: ImportReportFormat) => void; canChange: boolean; invalid: ReadonlySet<number>; idPrefix: string;
+function ColumnRow({ format, index: i, column: c, example, heads, confirm, card, selected, onSelect, onChange, onRemove, onMerge, canChange, invalid, id }: {
+  format: ImportReportFormat; index: number; column: ImportReportColumn; example: string | undefined; heads: readonly RowHead[];
+  confirm: { name: string; options: ReportDateForm[]; why: string }[]; card: boolean; selected: boolean; onSelect: (i: number) => void;
+  onChange: (f: ImportReportFormat) => void; onRemove: () => void; onMerge: () => void; canChange: boolean; invalid: ReadonlySet<number>; id: (k: string) => string;
 }) {
-  const id = (k: string) => `${idPrefix}-col-${k}`;
   const [splitAt, setSplitAt] = useState("");
-  const asks = confirm.find((x) => x.name === c.name);
-  const next = nextOnLine(format, index);
+  const asks = c.type === "date" ? confirm.find((x) => x.name === c.name) : undefined;
   const kind = loadedKind(format);
-  const layout = kind.layout;
+  const columns = kind.layout === "columns";
+  const next = columns ? nextOnLine(format, i) : -1;
   const at = Number(splitAt) - 1;
-  const canSplit = layout === "columns" && Number.isInteger(at) && at > (c.start ?? 0) && at < (c.end ?? Infinity);
-  const split = () => { onChange(splitColumn(format, index, at)); setSplitAt(""); };
-  const nameAt = rowNameIndex(format, index);
+  const canSplit = columns && splitAt !== "" && at > (c.start ?? 0) && at < (c.end ?? Infinity);
+  const split = () => { onChange(splitColumn(format, i, at)); setSplitAt(""); };
+  const nameAt = rowNameIndex(format, i);
   const rename = (k: number, name: string) => onChange(renameRowName(format, k, name));
-  const nameInput = (k: number, key: string, value: string) => (
-    <Input id={id(key)} value={value} onChange={(e) => rename(k, e.target.value)} aria-invalid={invalid.has(k) || undefined} aria-describedby={`${id(key)}-note`}
-      autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono" />
-  );
+  const called = c.name || `column ${i + 1}`;
+  const where = columnPlace(format, i);
+  // a setting that doesn't apply to this column: a dash on the table, left out of the card
+  const none = <TableCell className="text-fg-3 max-xl:hidden"><span aria-hidden="true">—</span><span className="sr-only">Doesn&apos;t apply</span></TableCell>;
   return (
-    <fieldset disabled={!canChange} className="grid min-w-0 animate-fade gap-3 rounded-md bg-tray p-3">
-      <legend className="sr-only">Settings of column {index + 1}, {c.name}</legend>
-      {asks && c.type === "date" && <Notice tone="warn">{asks.why}</Notice>}
-      {card && <p className="text-caption text-fg-3">Card numbers (they pass the Luhn check): loaded in full, masked in every log line.</p>}
-      <Setting id={id("name")} label="Name" note={<>The mapping reads it as <span className="font-mono">{rowRef(c.name)}</span>; Rows read below shows it in its header.</>}>
-        {nameInput(nameAt, "name", c.name)}
-      </Setting>
-      <Setting id={id("type")} label="Read as">
-        <Select id={id("type")} value={c.type} className="md:max-w-60" onChange={(e) => {
-          const type = e.target.value as ReportValueType;
-          onChange(setColumn(format, index, { type, ...(type === "date" && !c.date ? { date: asks?.options[0] ?? "DD/MM/YYYY" } : {}) }));
-        }}>
-          {REPORT_VALUE_TYPES.map((t) => <option key={t} value={t}>{REPORT_VALUE_TYPE_LABEL[t]}</option>)}
-        </Select>
-      </Setting>
-      {c.type === "date" && (
-        <Setting id={id("date")} label="Dates written as" note="A two-digit year is 20yy below 70.">
-          <Select id={id("date")} value={c.date ?? ""} className="md:max-w-60" aria-describedby={`${id("date")}-note`}
-            onChange={(e) => onChange(setColumn(format, index, { date: e.target.value as ReportDateForm }))}>
-            {dateOptions(confirm, c.name, REPORT_DATE_FORMS).map((d) => <option key={d} value={d}>{d}</option>)}
+    <TableRow data-state={selected ? "selected" : undefined} onFocus={() => onSelect(i)}>
+      <TableCell className={`max-xl:col-span-2 ${STICK_CELL}`}>
+        <span className="flex items-start gap-2">
+          <span aria-hidden="true" className="min-w-5 pt-1.5 text-right text-body-sm text-fg-3 tabular">{i + 1}</span>
+          <span className="grid min-w-0 flex-1 gap-1">
+            <NameField id={id("name")} aria-label={`Name of column ${i + 1}`} value={c.name} onValue={(v) => rename(nameAt, v)} aria-invalid={invalid.has(nameAt) || undefined}
+              aria-describedby={id("where")} />
+            <span id={id("where")} className="text-caption text-fg-3">
+              {where}{example ? <>: <span className="font-mono break-all text-fg-2">{example}</span></> : ""}
+            </span>
+          </span>
+        </span>
+      </TableCell>
+      <TableCell className={c.type === "text" ? "max-xl:col-span-2" : undefined}>
+        <Cap heads={heads}>Read as</Cap>
+        <span className="grid gap-1">
+          <Select id={id("type")} aria-label={`How ${called} is read`} value={c.type} className="w-full min-w-32" onChange={(e) => {
+            const type = e.target.value as ReportValueType;
+            onChange(setColumn(format, i, { type, ...(type === "date" && !c.date ? { date: confirm.find((x) => x.name === c.name)?.options[0] ?? "DD/MM/YYYY" } : {}) }));
+          }}>
+            {REPORT_VALUE_TYPES.map((t) => <option key={t} value={t}>{REPORT_VALUE_TYPE_LABEL[t]}</option>)}
           </Select>
-        </Setting>
-      )}
-      {c.type === "number" && (
-        <Setting id={id("decimal")} label="Decimal mark">
-          <Select id={id("decimal")} value={c.decimal ?? "."} className="md:max-w-60" onChange={(e) => onChange(setColumn(format, index, { decimal: e.target.value as "." | "," }))}>
+          {card && <span className="max-w-56 text-caption text-fg-3">Card numbers (they pass the Luhn check): loaded in full, masked in every log line.</span>}
+        </span>
+      </TableCell>
+      {c.type === "date" ? (
+        <TableCell>
+          <Cap heads={heads}>Format</Cap>
+          <span className="grid gap-1">
+            <Select id={id("date")} aria-label={`Dates of ${called} written as`} value={c.date ?? ""} className="w-full min-w-36" aria-describedby={asks ? id("date-why") : undefined}
+              onChange={(e) => onChange(setColumn(format, i, { date: e.target.value as ReportDateForm }))}>
+              {dateOptions(confirm, c.name, REPORT_DATE_FORMS).map((d) => <option key={d} value={d}>{d}</option>)}
+            </Select>
+            {asks && <span id={id("date-why")} className="max-w-56 text-caption text-degraded-ink">{asks.why}</span>}
+          </span>
+        </TableCell>
+      ) : c.type === "number" ? (
+        <TableCell>
+          <Cap heads={heads}>Format</Cap>
+          <Select id={id("decimal")} aria-label={`Decimal mark of ${called}`} value={c.decimal ?? "."} className="w-full min-w-36" onChange={(e) => onChange(setColumn(format, i, { decimal: e.target.value as "." | "," }))}>
             <option value=".">Point: 1,234.56</option><option value=",">Comma: 1.234,56</option>
           </Select>
-        </Setting>
-      )}
-      {(c.type === "number" || (layout === "columns" && (c.line ?? 0) === 0)) && (
-        <Setting label="Options">
-          <div className="grid gap-1">
-            {c.type === "number" && (
-              <span className="flex min-h-8 items-center gap-2">
-                <Switch id={id("split")} checked={!!c.split} onChange={(e) => onChange(setColumn(format, index, { split: e.target.checked ? { name: `${c.name}_rest` } : undefined }))} />
-                <label htmlFor={id("split")} className="text-body text-fg">The number is followed by more (1,185,000.00-360): keep the rest apart</label>
-              </span>
-            )}
-            {layout === "columns" && (c.line ?? 0) === 0 && (
-              <span className="flex min-h-8 items-center gap-2">
-                <Switch id={id("fill")} checked={!!c.fillDown} onChange={(e) => onChange(setColumn(format, index, { fillDown: e.target.checked }))} />
-                <label htmlFor={id("fill")} className="text-body text-fg">Fill down: a blank takes the value above it</label>
-              </span>
-            )}
-          </div>
-        </Setting>
-      )}
-      {c.split && (
-        <Setting id={id("rest")} label="Name of the rest" note={<>The mapping reads it as <span className="font-mono">{rowRef(c.split.name)}</span>.</>}>
-          {nameInput(nameAt + 1, "rest", c.split.name)}
-        </Setting>
-      )}
-      {layout === "columns" && (
-        <Setting id={id("at")} label="Split at character"
-          note={`Characters ${(c.start ?? 0) + 1} to ${c.end ?? "the end of the line"}${kind.lines.length > 1 ? ` of record line ${(c.line ?? 0) + 1}` : ""}. Type where the new column starts, or press that character on the ruler.`}>
-          <div className="flex flex-wrap items-center gap-2">
+        </TableCell>
+      ) : none}
+      {c.type === "number" ? (
+        <TableCell className="max-xl:col-span-2">
+          <Cap heads={heads}>Rest apart</Cap>
+          <span className="flex items-start gap-2">
+            <span className="pt-0.5"><Checkbox id={id("split")} label={`Keep the rest of ${called} apart`} checked={!!c.split} readOnly={!canChange}
+              onToggle={() => onChange(setColumn(format, i, { split: c.split ? undefined : { name: `${c.name}_rest` } }))} /></span>
+            <NameField id={id("rest")} aria-label={`Name of the rest of ${called}`} value={c.split?.name ?? ""} placeholder="Not kept apart" disabled={!c.split}
+              onValue={(v) => { if (c.split) rename(nameAt + 1, v); }} aria-invalid={(!!c.split && invalid.has(nameAt + 1)) || undefined} className="xl:min-w-40" />
+          </span>
+        </TableCell>
+      ) : none}
+      {columns && ((c.line ?? 0) === 0 ? (
+        <TableCell>
+          <span className="inline-flex min-h-8 items-center gap-2">
+            <Checkbox id={id("fill")} label={`Fill down ${called}`} checked={!!c.fillDown} readOnly={!canChange} onToggle={() => onChange(setColumn(format, i, { fillDown: !c.fillDown }))} />
+            <Cap heads={heads} inline>Fill down</Cap>
+          </span>
+        </TableCell>
+      ) : none)}
+      {columns && (
+        <TableCell className="max-xl:col-span-2">
+          <Cap heads={heads}>Split at</Cap>
+          <span className="flex items-center gap-2">
             {/* Enter splits here: in a form (the New feed wizard's) it would otherwise submit the step */}
-            <Input id={id("at")} inputMode="numeric" value={splitAt} onChange={(e) => setSplitAt(e.target.value.replace(/\D/g, ""))} className="h-8 w-28" aria-describedby={`${id("at")}-note`}
+            <Input id={id("at")} aria-label={`Split ${called} at character`} inputMode="numeric" value={splitAt} className="w-20" autoComplete="off"
+              onChange={(e) => setSplitAt(e.target.value.replace(/\D/g, ""))}
               onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") { e.preventDefault(); if (canSplit) split(); } }} />
-            <BlockedButton type="button" variant="secondary" size="sm" reason={canSplit ? null : `Type a character from ${(c.start ?? 0) + 2} to ${c.end ?? "the line's end"}.`}
-              onClick={split}>Split column</BlockedButton>
-            <BlockedButton type="button" variant="secondary" size="sm" reason={next < 0 ? "It is the last column on its line." : null} onClick={() => onChange(mergeWithNext(format, index))}>Merge with the next column</BlockedButton>
-          </div>
-        </Setting>
+            <BlockedButton type="button" variant="secondary" size="sm" caption={false} reason={canSplit ? null : `Type a character from ${(c.start ?? 0) + 2} to ${c.end ?? "the line's end"}.`}
+              onClick={split}>Split<span className="sr-only"> {called}</span></BlockedButton>
+          </span>
+        </TableCell>
       )}
-    </fieldset>
+      {canChange && (
+        <TableCell className="max-xl:col-span-2 xl:w-0">
+          <span className="flex items-center justify-end gap-1 whitespace-nowrap">
+            {columns && (
+              <BlockedButton id={id("merge")} type="button" variant="secondary" size="sm" caption={false} reason={next < 0 ? "It is the last column on its line." : null}
+                onClick={onMerge}>Merge with next<span className="sr-only">: {called} and the column after it</span></BlockedButton>
+            )}
+            <BlockedButton id={id("remove")} type="button" variant="remove" size="icon" caption={false} aria-label={`Remove column ${c.name}`}
+              reason={format.columns.length <= 1 ? "A row needs one column at least." : null} onClick={onRemove}><Icon icon={RemoveIcon} /></BlockedButton>
+          </span>
+        </TableCell>
+      )}
+    </TableRow>
   );
 }
 

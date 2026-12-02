@@ -4,7 +4,7 @@ import { shapeOf } from "@starterkit/shared/import-report";
 import { readProblems, readSummary, reportCheckText, totalsState, unclassifiedNote } from "./file-model";
 import { totalsShort } from "./import-model";
 import {
-  addFigure, codesOf, codesText, columnFacts, freeName, lineNumber, mergeWithNext, readOf, readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, roleLabel, scopedTotals,
+  addFigure, codesOf, codesText, columnPlace, freeName, lineNumber, mergeWithNext, readOf, readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, roleLabel, scopedTotals,
   rowNameIndex, scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind, withScope,
 } from "./report-model";
 
@@ -139,16 +139,18 @@ describe("what the total line totals (owner 2 Dec: no choice, it follows from wh
   });
 });
 
-describe("the Columns card's lines", () => {
-  it("each column in a few words: where it is, how it is read, what else happens to it", () => {
+describe("the Columns card's rows", () => {
+  it("where each column sits on the record: its characters, its record line when there are more, or its label", () => {
     const f = format({ columns: [
       { name: "code", line: 0, start: 0, end: 8, type: "text", fillDown: true },
       { name: "amount", line: 0, start: 9, end: null, type: "number", decimal: ",", split: { name: "amount_rest" } },
       { name: "day", line: 0, start: 20, end: 30, type: "date", date: "DD/MM/YYYY" },
     ] });
-    expect([0, 1, 2, 3].map((i) => columnFacts(f, i))).toEqual([
-      ["Characters 1 to 8", "Text", "fill down"], ["Characters 10 to the end", "Number, decimal comma", "the rest in amount_rest"], ["Characters 21 to 30", "Date DD/MM/YYYY"], [],
-    ]);
+    expect([0, 1, 2, 3].map((i) => columnPlace(f, i))).toEqual(["Characters 1 to 8", "Characters 10 to the end", "Characters 21 to 30", ""]);
+    const two = { ...f, kinds: [{ ...f.kinds[0]!, lines: [...f.kinds[0]!.lines, ...f.kinds[0]!.lines] }], columns: [{ ...f.columns[0]!, line: 1 }] };
+    expect(columnPlace(two, 0)).toBe("Characters 1 to 8 of record line 2");
+    const labels = { ...f, kinds: [{ ...f.kinds[0]!, layout: "labels" as const }], columns: [{ name: "merchant", label: "MERCHANT NAME", type: "text" as const }] };
+    expect(columnPlace(labels, 0)).toBe("Label MERCHANT NAME");
   });
 
   it("a column's place among the row's names counts the split rests before it", () => {
