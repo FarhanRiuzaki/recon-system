@@ -5,14 +5,13 @@ import type { Section } from "@/components/route-skeleton";
 
 /**
  * /imports/monitoring: the header, the date summary beside Needs attention, the recons table, the
- * two sections of feeds outside it, today's arrivals and, last, the connections.
+ * two sections of feeds outside it and, last, the connections.
  */
 export const MONITORING_SHAPE: readonly Section[] = [
   { kind: "header", h: 50 },
   { kind: "panels", panels: [[6, 340], [6, 340]] },
   { kind: "table", chrome: 144, rows: "page", rowHeight: 60 },
   { kind: "panels", panels: [[6, 180], [6, 180]] },
-  { kind: "panels", panels: [[12, 320]] },
   { kind: "panels", panels: [[12, 300]] },
 ];
 /** /imports/monitoring/[feedId]: the header, the month calendar, punctuality beside the recons, then the logs table. */

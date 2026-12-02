@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { ImportAttentionDto, ImportCalendarDayDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
+import type { ImportAttentionDto, ImportCalendarDayDto } from "@starterkit/shared/contracts/imports";
 import { appDayStart } from "@starterkit/ui/lib/format";
 import { batchDateTerm } from "@starterkit/shared/import-files";
 import { readyText, reconGroup } from "./monitor-recons";
-import { attentionHref, clockText, datesLabel, dueAfter, MIXED_TERM, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText, timelineLayout } from "./monitoring-model";
+import { arrivalText, attentionHref, clockText, datesLabel, dueAfter, MIXED_TERM, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText } from "./monitoring-model";
 
 const F = { id: "f1", name: "GL balances" };
 const item = (a: Partial<ImportAttentionDto>): ImportAttentionDto => ({
@@ -97,35 +97,14 @@ describe("punctuality: minutes after 00:00 on the day after the MIS date", () =>
   });
 });
 
-describe("timelineLayout: 06:00 to 17:00 today (WIB)", () => {
-  // D-1 = 29 Nov; today = 30 Nov; 00:00 WIB of 30 Nov = 29 Nov 17:00 UTC
-  const at = (hhmm: string, d = "2026-11-30") => new Date(appDayStart(d) + (Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3))) * 60_000).toISOString();
-  const t = (feeds: ImportTimelineDto["feeds"], now = at("12:00")): ImportTimelineDto => ({ now, date: "2026-11-29", feeds });
-  it("an hour tick each hour, 06:00 at 0 and 17:00 at 1; the now line where it falls", () => {
-    const l = timelineLayout(t([]));
-    expect(l.hours).toHaveLength(12);
-    expect([l.hours[0], l.hours.at(-1)]).toEqual([{ label: "06:00", at: 0 }, { label: "17:00", at: 1 }]);
-    expect(l.now).toBeCloseTo(6 / 11);
-    expect(timelineLayout(t([], at("05:00"))).now).toBeNull();
-  });
-  it("due and arrival marks; late = arrived after due, or not arrived and past due", () => {
-    const l = timelineLayout(t([
-      { id: "a", name: "A", state: "imported", due: at("08:00"), arrivedAt: at("07:00") },
-      { id: "b", name: "B", state: "late", due: at("08:00"), arrivedAt: at("09:30") },
-      { id: "c", name: "C", state: "missing", due: at("09:00"), arrivedAt: null },
-      { id: "d", name: "D", state: "waiting", due: at("14:00"), arrivedAt: null },
-    ]));
-    expect(l.rows.map((r) => [r.id, r.late])).toEqual([["a", false], ["b", true], ["c", true], ["d", false]]);
-    expect(l.rows[0]!.due).toEqual({ at: 2 / 11, clamp: null, time: "08:00" });
-    expect(l.rows[0]!.arrival).toEqual({ at: 1 / 11, clamp: null, time: "07:00" });
-    expect(l.rows[2]!.text).toBe("C: due 09:00, not arrived yet. Missing.");
-    expect(l.rows[1]!.text).toBe("B: due 08:00, arrived 09:30. Late.");
-  });
-  it("a time off the axis sits at its end, marked; one on another day shows its date", () => {
-    const l = timelineLayout(t([{ id: "a", name: "A", state: "imported", due: at("05:00"), arrivedAt: at("23:00", "2026-11-29") }, { id: "b", name: "B", state: "late", due: at("16:00"), arrivedAt: at("18:30") }]));
-    expect(l.rows[0]!.due).toMatchObject({ at: 0, clamp: "before", time: "05:00" });
-    expect(l.rows[0]!.arrival).toMatchObject({ at: 0, clamp: "before", time: "29 Nov, 23:00" });
-    expect(l.rows[1]!.arrival).toMatchObject({ at: 1, clamp: "after", time: "18:30" });
+describe("arrivalText: a feed's last arrival as a clock time (WIB)", () => {
+  // 00:00 WIB of 2 Dec = 1 Dec 17:00 UTC
+  it("today: the time only; another day: the short date before it; today unknown: always with the date", () => {
+    expect(arrivalText("2026-12-02T02:42:00.000Z", "2026-12-02")).toBe("09:42");
+    expect(arrivalText("2026-12-01T17:00:00.000Z", "2026-12-02")).toBe("00:00");
+    expect(arrivalText("2026-12-01T16:59:00.000Z", "2026-12-02")).toBe("1 Dec, 23:59");
+    expect(arrivalText("2026-12-01T02:42:00.000Z", "2026-12-02")).toBe("1 Dec, 09:42");
+    expect(arrivalText("2026-12-02T02:42:00.000Z", null)).toBe("2 Dec, 09:42");
   });
 });
 

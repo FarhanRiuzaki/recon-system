@@ -1,8 +1,8 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import type { ImportDateDto, ImportFeedDto, ImportFeedMonitorDto, ImportMonitoringDto, ImportMonitorSectionsDto, ImportTableStatusDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
+import type { ImportDateDto, ImportFeedDto, ImportFeedMonitorDto, ImportMonitoringDto, ImportMonitorSectionsDto, ImportTableStatusDto } from "@starterkit/shared/contracts/imports";
 import { api, ApiError, retryUnlessNotFound } from "@/lib/client/api";
 import { IMPORTS_KEY } from "@/lib/shared/queries";
-import { importDate, importFeed, importFeedMonitor, importMonitoring, importMonitorSections, importTableStatus, importTimeline } from "@/lib/shared/queries-imports";
+import { importDate, importFeed, importFeedMonitor, importMonitoring, importMonitorSections, importTableStatus } from "@/lib/shared/queries-imports";
 
 export { IMPORTS_KEY };
 
@@ -24,11 +24,6 @@ export function useMonitoring() {
 export function useMonitorSections(sp: URLSearchParams) {
   const { key, url } = importMonitorSections(sp);
   return useQuery({ queryKey: key, queryFn: () => api<ImportMonitorSectionsDto>(url), placeholderData: keepPreviousData, ...live });
-}
-
-/** Today's arrivals of D-1 (the timeline). */
-export function useTimeline() {
-  return useQuery({ queryKey: importTimeline.key, queryFn: () => api<ImportTimelineDto>(importTimeline.url), ...live });
 }
 
 /** A feed's page under Monitoring at `month` ("" = D-1's); a 404 is final; the previous month stays while the next loads. */

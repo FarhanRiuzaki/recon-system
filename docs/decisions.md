@@ -967,4 +967,5 @@ Recon, Sources, Operation result dan Import. Import tidak menyimpan nama rekon: 
 feed → source yang membacanya → rekon yang memakai source itu, dibaca hanya dalam space milik viewer (akses space tidak
 melebar). Monitoring Import didesain ulang: ringkasan MIS date D-1, Needs attention, tabel rekon per kategori dengan
 strip 14 hari, halaman feed sendiri (kalender, runs, checks, history), ketepatan waktu dan timeline hari ini.
+Timeline hari ini dihapus (pemilik, 2 Des): jam arrival ada di kolom Last arrival tabel feed.
 Spec: `docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md`.

@@ -1,6 +1,6 @@
 // Import Monitoring by exception (DEC-067, spec 2026-11-30 §6): D-1 at a glance, Needs attention worst first and the
 // badge, the recons table grouped by Recon category (derived: feed table → published source → recon, only in the
-// caller's spaces), its two sections, a feed's page, today's timeline and the Connections panel.
+// caller's spaces), its two sections, a feed's page and the Connections panel.
 import { beforeEach, describe, expect, it } from "bun:test";
 import type { Page } from "@starterkit/shared/contracts/common";
 import {
@@ -19,7 +19,7 @@ import { sources, sourceVersions } from "../../../sources";
 import { spaceMembers, spaces } from "../../../spaces";
 import { users } from "../../../users";
 import type { Ctx } from "../../../auth";
-import { connectionHealth, feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections as sectionsOf, timeline } from "../../monitoring";
+import { connectionHealth, feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections as sectionsOf } from "../../monitoring";
 import { jakartaAt } from "../../rules";
 import { importConnections, importFeeds, importHeartbeat, importRuns } from "../../schema";
 
@@ -268,7 +268,7 @@ describe("GET /v1/imports/monitoring/feeds (the sections)", () => {
   });
 });
 
-describe("GET /v1/imports/monitoring/feeds/{id} and the timeline", () => {
+describe("GET /v1/imports/monitoring/feeds/{id}", () => {
   const feedPage = (token: string, id: string, qs = "") => call("GET", `/v1/imports/monitoring/feeds/${id}?${qs}`, { token });
   const feedAt = (who: keyof typeof as, id: string, q: object = {}) => feedMonitor(as[who], id, ImportFeedMonitorQuery.parse(q), NOW);
 
@@ -292,15 +292,6 @@ describe("GET /v1/imports/monitoring/feeds/{id} and the timeline", () => {
     expect((await feedPage(sa, "x")).status).toBe(404);
     expect((await feedPage(sa, Bun.randomUUIDv7())).status).toBe(404);
     expect((await feedPage(await signIn("viewer"), feed.kai)).status).toBe(403);
-  });
-
-  it("the timeline: D-1 of every feed against its due time, by due then name", async () => {
-    expect((await call("GET", "/v1/imports/monitoring/timeline", { token: sa })).status).toBe(200);
-    const t = await timeline(NOW);
-    expect(t.feeds.map((f) => [f.name, f.state, f.arrivedAt])).toEqual([
-      ["Garuda host", "late", "2026-11-05T01:30:00.000Z"], ["Indovision host", "failed", null], ["KAI host", "imported", "2026-11-04T23:00:00.000Z"],
-      ["Notable host", "missing", null], ["Orphan host", "missing", null],
-    ]);
   });
 });
 

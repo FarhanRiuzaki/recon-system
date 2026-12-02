@@ -9,7 +9,7 @@ import { release, rerunDate, retryDate, runNow, runPlan, setScheduler } from "./
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { detectFile, detectReportFile, feedConnection, listMembers, saveFeedConnection, testFileServer } from "./file-connections";
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
-import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, timeline } from "./monitoring";
+import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections } from "./monitoring";
 import { preview } from "./preview";
 import { detectReportUpload } from "./report-sample";
 import {
@@ -40,8 +40,6 @@ export const importsController = () =>
     .get("/v1/imports/monitoring/by-feed/facets", ({ ctx, query }) => feedListFacets(ctx, query), { query: ImportMonitorFeedQuery, guard: "import.view" })
     /** The feeds outside those recons: Not in a recon you can see, No source reads it yet. */
     .get("/v1/imports/monitoring/feeds", ({ ctx, query }) => sections(ctx, query), { query: ImportMonitorSectionQuery, guard: "import.view" })
-    /** D-1's arrivals against their due times. */
-    .get("/v1/imports/monitoring/timeline", () => timeline(), { guard: "import.view" })
     /** One feed's page: its month calendar, punctuality and recons. */
     .get("/v1/imports/monitoring/feeds/:id", ({ ctx, params, query }) => feedMonitor(ctx, idParam(params.id, "import feed"), query), { query: ImportFeedMonitorQuery, guard: "import.view" })
     /** The Monitoring badge: how many Needs attention items there are. */

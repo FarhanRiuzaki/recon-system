@@ -24,7 +24,7 @@ import { SpaceMemberListQuery } from "@starterkit/shared/contracts/spaces";
 import { PermissionListQuery, RoleListQuery } from "@starterkit/shared/contracts/rbac";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
 import { ACTION_RUNS, ACTIVITY, AUTH_LOG, activityEntry, CONNECTOR_CALLS, CONNECTOR_OPTIONS, connectorDetail, CONNECTORS, dashboardRead, ME_KEY, reconDashboardRead, MY_DEVICES, MY_SESSIONS, PERMISSIONS_TABLE, POSTING_GROUPS, postingGroup, projectDetail, PROJECTS, SPACE_MEMBERS, spaceDetail, spaceOptions, roleKey, roleOptions, reconCategoryOptions, roleUrl, ROLES, SUPERADMINS, sideSourceOptions, sourceActivity, sourceDetail, sourceFiles, sourcePullsFirst, sourceQuarantine, sourceRecords, SOURCES, sourceSnapshots, sourceSummary, sourceVersion, sourceVersions, type TableDef, userDetail as userDetailQuery, userDevices as userDevicesQuery, USERS, userSessions as userSessionsTable, userSpaces as userSpacesQuery, INBOX_FILES, inboxFolders, REPORT_FILES, REPORT_TEMPLATES, reportTemplate, reportVersions } from "@/lib/shared/queries";
-import { hostConnection, IMPORT_FEEDS, IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, monitorViewOf, importChecks, importFeed, importFeedMonitor, importHistory, type ImportLog, importLogOf, importMonitoring, importMonitorSections, importRuns, importTimeline, monthOf } from "@/lib/shared/queries-imports";
+import { hostConnection, IMPORT_FEEDS, IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, monitorViewOf, importChecks, importFeed, importFeedMonitor, importHistory, type ImportLog, importLogOf, importMonitoring, importMonitorSections, importRuns, monthOf } from "@/lib/shared/queries-imports";
 import { APPROVALS, BREAKS, breakActivity, breakSummaryUrl, myApprovals, reconOpenSummary, reconReasons, breakCandidates, breakDetail, draftSimulations, reconActivity, reconDetail, reconRun, reconLastTick, reconLive, reconRunItems, reconRunsFirst, reconSignoffs, reconTrend, RECONS, spaceWorkflow, WORKFLOWS, reconVersion, reconVersions, spaceToday, RESULTS, resultColumns, resultCountsUrl, reconOptions, RECON_CATEGORIES } from "@/lib/shared/queries-recon";
 import { facetsRequest, readTable, tableRequest } from "@/lib/shared/table-state";
 import { backendJson, v1Path } from "./backend";
@@ -94,7 +94,6 @@ export const reads = {
   importMonitorFeeds: (sp: URLSearchParams) => table(IMPORT_MONITOR_FEEDS, sp, ImportMonitorFeedQuery),
   /** The feeds outside the recons table, under the table's search and filters. */
   importMonitorSections: (sp: URLSearchParams): Read => ({ key: importMonitorSections(sp).key, path: importMonitorSections(sp).url }),
-  importTimeline: (): Read => ({ key: importTimeline.key, path: importTimeline.url }),
   /** A feed's page under Monitoring: the feed and the calendar of the URL's month. */
   importFeedMonitor: (id: string, sp: URLSearchParams): Read => {
     const r = importFeedMonitor(id, monthOf(sp.get("month")));
@@ -210,12 +209,12 @@ export async function reconRunReads(spaceId: string, configId: string, runId: st
  */
 /**
  * /imports/monitoring: the overview, the table of the URL's view (by recon: its first page and counts, and the two
- * sections; by feed: every feed's first page and counts), the timeline and the category names.
+ * sections; by feed: every feed's first page and counts) and the category names.
  */
 export const importMonitoringReads = (sp: URLSearchParams): Read[] => [
   reads.importMonitoring(),
   ...(monitorViewOf(sp.get("view")) === "feed" ? [reads.importMonitorFeeds(sp)] : [reads.importMonitorRecons(sp), reads.importMonitorSections(sp)]),
-  reads.importTimeline(), reads.reconCategoryOptions(),
+  reads.reconCategoryOptions(),
 ];
 
 /** /imports/monitoring/[feedId]: the feed and its month, and the log the URL names at its sort and page. */

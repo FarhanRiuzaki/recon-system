@@ -12,12 +12,10 @@
 // - GET /v1/imports/monitoring/feeds: the two sections outside the table ("Not in a recon you can see", "No source reads
 //   it yet"); feeds are few, so it answers both whole.
 // - GET /v1/imports/monitoring/feeds/:id: one feed's page (its month calendar, punctuality, recons).
-// - GET /v1/imports/monitoring/timeline: D-1's arrivals against their due times.
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type {
   ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportFeedSpec, ImportIssuesDto,
   ImportMonitorFeedDto, ImportMonitorFeedQuery, ImportMonitorFeedRowDto, ImportMonitorReconDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportMonitorSectionsDto, ImportMonitoringDto,
-  ImportTimelineDto,
 } from "@starterkit/shared/contracts/imports";
 import { UNCATEGORIZED } from "@starterkit/shared/contracts/recon-categories";
 import { ARRIVED_STATES, BAD_SCHEDULER_STATES, DATE_STATES, type DateState, MONITOR_DAYS, PUNCTUALITY_DAYS, type SchedulerState } from "@starterkit/shared/imports";
@@ -388,15 +386,5 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
     recons: recons.map((r) => ({ id: r.id, name: r.name, space: r.space, category: r.category })),
     hidden: !recons.length && !!f.table && derived.readAnywhere.has(f.table), runBlocked: row ? await runBlocked(db, row) : null, month, days,
   };
-}
-
-/** GET /v1/imports/monitoring/timeline: D-1 of every feed that had started by then, by due time, then name. */
-export async function timeline(now = new Date()): Promise<ImportTimelineDto> {
-  const snap = await snapshot(now, { days: 1 });
-  const feeds = snap.feeds.flatMap((f) => {
-    const d = at(f, snap.to);
-    return d ? [{ id: f.id, name: f.name, state: d.state, due: d.due.toISOString(), arrivedAt: d.arrival?.toISOString() ?? null }] : [];
-  }).sort((a, b) => (a.due < b.due ? -1 : a.due > b.due ? 1 : a.name.toLowerCase().localeCompare(b.name.toLowerCase())));
-  return { now: now.toISOString(), date: snap.to, feeds };
 }
 

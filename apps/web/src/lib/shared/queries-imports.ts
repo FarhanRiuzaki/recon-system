@@ -10,8 +10,6 @@ import { isoDate, multiChoice, oneOf, readTable, tableRequest, text } from "./ta
 
 /** Monitoring's overview: D-1 at a glance, Needs attention and the connections (GET /api/imports/monitoring). */
 export const importMonitoring = { key: [...IMPORTS_KEY, "monitoring"] as const, url: "/api/imports/monitoring" };
-/** Today's arrivals of D-1, every feed, by due time. */
-export const importTimeline = { key: [...IMPORTS_KEY, "monitoring", "timeline"] as const, url: "/api/imports/monitoring/timeline" };
 
 /** The recons table's URL filters: search, D-1 state, scheduler state and recon category (ids and "none"). */
 export type ImportMonitorFilters = { q: string; state: string; scheduler: string; category: string };

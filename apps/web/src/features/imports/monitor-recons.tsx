@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { type ReactNode, useMemo } from "react";
-import { type Column, ColumnsMenu, DataTable, Failure, FilterChecks, FilterLayout, FilterSearch, Notice, Panel, RelativeTime, Segmented, StatusChip, Toolbar, Truncate } from "@starterkit/ui/ds";
+import { type Column, ColumnsMenu, DataTable, Failure, FilterChecks, FilterLayout, FilterSearch, Notice, Panel, Segmented, StatusChip, Toolbar, Truncate } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatNumber } from "@starterkit/ui/lib/format";
 import { CELL_TRUNCATE } from "@starterkit/ui/ui/table";
 import { NetworkIcon, UploadIcon } from "@starterkit/ui/ui/icons";
@@ -19,7 +19,7 @@ import { categoryFilterOptions, categoryValueLabel, UNCATEGORIZED_LABEL } from "
 import { withCounts } from "@/lib/shared/table-state";
 import { FeedStrip, Punctuality, StripHelp, StripKey } from "./feed-strip";
 import { DATE_LEGEND, dateChip, SCHEDULER_DESCRIPTION, schedulerChip } from "./import-model";
-import { monitorFeedHref } from "./monitoring-model";
+import { arrivalText, monitorFeedHref } from "./monitoring-model";
 import { MONITOR_POLL_MS, useMonitorSections } from "./use-imports";
 
 const poll = () => MONITOR_POLL_MS;
@@ -63,7 +63,10 @@ export function readyText(r: Pick<ImportMonitorReconDto, "ready" | "feeds">): st
 /** A feed's scheduler chip, its meaning in the tooltip. */
 const Scheduler = ({ f }: { f: ImportMonitorFeedDto }) => <StatusChip {...schedulerChip(f.scheduler.state)} description={SCHEDULER_DESCRIPTION[f.scheduler.state]} />;
 const FeedState = ({ f }: { f: ImportMonitorFeedDto }) => (f.current.state ? <StatusChip {...dateChip(f.current.state)} /> : <span className="text-caption text-fg-3">Not started</span>);
-const Arrived = ({ f }: { f: ImportMonitorFeedDto }) => (f.lastArrivalAt ? <RelativeTime at={Date.parse(f.lastArrivalAt)} /> : <span className="text-fg-3">None yet</span>);
+/** A feed's last arrival: its clock time, with the date when it isn't `today` (WIB). */
+const Arrived = ({ f, today }: { f: ImportMonitorFeedDto; today: string | null }) => (f.lastArrivalAt
+  ? <time dateTime={f.lastArrivalAt} className="tabular">{arrivalText(f.lastArrivalAt, today)}</time>
+  : <span className="text-fg-3">None yet</span>);
 
 /** One cell per feed column: a line per feed, in the recon's feed order. */
 const lines = (render: (f: ImportMonitorFeedDto) => ReactNode) => function FeedLines(r: ImportMonitorReconDto) {
@@ -71,7 +74,7 @@ const lines = (render: (f: ImportMonitorFeedDto) => ReactNode) => function FeedL
 };
 
 /** The feed column: its name on a line; on a phone the whole feed (its state, strip, scheduler, last arrival, punctuality). */
-function FeedNames({ r }: { r: ImportMonitorReconDto }) {
+function FeedNames({ r, today }: { r: ImportMonitorReconDto; today: string | null }) {
   return (
     <ul className="grid max-md:gap-2">
       {r.feeds.map((f) => (
@@ -81,7 +84,7 @@ function FeedNames({ r }: { r: ImportMonitorReconDto }) {
             <FeedState f={f} /><FeedStrip strip={f.strip} kind={f.kind} /><Scheduler f={f} />
           </span>
           <span className="flex flex-wrap gap-x-3 text-caption text-fg-3 md:hidden">
-            <span>Last arrival <Arrived f={f} /></span>
+            <span>Last arrival <Arrived f={f} today={today} /></span>
             <Punctuality p={f.punctuality} kind={f.kind} inline />
           </span>
         </li>
@@ -90,7 +93,7 @@ function FeedNames({ r }: { r: ImportMonitorReconDto }) {
   );
 }
 
-function columns(date: string | null): Column<ImportMonitorReconDto>[] {
+function columns(date: string | null, today: string | null): Column<ImportMonitorReconDto>[] {
   return [
     { key: "name", header: "Recon", sortable: true, mobile: "title", className: `${TOP} min-w-48`, cell: (r) => (
       <span className="grid min-w-0 max-w-80">
@@ -106,10 +109,10 @@ function columns(date: string | null): Column<ImportMonitorReconDto>[] {
           <span className={r.ready ? "text-caption text-healthy-ink" : "text-caption text-fg-3"}>{readyText(r)}</span>
         </span>
       ) },
-    { key: "feeds", header: "Feeds", hideable: false, mobile: "meta", className: `${TOP} min-w-40 max-md:w-full ${CELL_TRUNCATE}`, cell: (r) => <FeedNames r={r} /> },
+    { key: "feeds", header: "Feeds", hideable: false, mobile: "meta", className: `${TOP} min-w-40 max-md:w-full ${CELL_TRUNCATE}`, cell: (r) => <FeedNames r={r} today={today} /> },
     { key: "feedState", header: "Feed state", mobile: "hidden", className: TOP, help: `Each feed's ${misName(date)}.`, cell: lines((f) => <FeedState f={f} />) },
     { key: "strip", header: "Last 14 dates", mobile: "hidden", className: TOP, help: <StripKey />, cell: lines((f) => <FeedStrip strip={f.strip} kind={f.kind} />) },
-    { key: "arrival", header: "Last arrival", mobile: "hidden", className: `${TOP} whitespace-nowrap`, cell: lines((f) => <Arrived f={f} />) },
+    { key: "arrival", header: "Last arrival", mobile: "hidden", className: `${TOP} whitespace-nowrap`, cell: lines((f) => <Arrived f={f} today={today} />) },
     { key: "scheduler", header: "Scheduler", mobile: "hidden", className: TOP, cell: lines((f) => <Scheduler f={f} />) },
     { key: "nextRun", header: "Next run", mobile: "hidden", defaultHidden: true, className: `${TOP} whitespace-nowrap`, cell: lines((f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE)) },
     { key: "punctuality", header: "On time", mobile: "hidden", className: `${TOP} whitespace-nowrap`,
@@ -122,9 +125,10 @@ function columns(date: string | null): Column<ImportMonitorReconDto>[] {
  * Monitoring's recons table (spec §6.3) and the two sections beside it, under one set of filters: one row per recon
  * that reads a feed, grouped by Recon category (a header row on each change: the API sorts grouped), worst first; its
  * feeds as lines across the feed columns (one block per feed on a phone). Then the feeds outside the table: those no
- * recon the viewer sees reads, and those no source reads yet. `t` is the page's table query (the summary card filters it too).
+ * recon the viewer sees reads, and those no source reads yet. `t` is the page's table query (the summary card filters it too);
+ * `today` = today's date (WIB) from the overview, for the last arrival's time.
  */
-export function MonitorRecons({ tables, date }: { tables: MonitorTables; date: string | null }) {
+export function MonitorRecons({ tables, date, today }: { tables: MonitorTables; date: string | null; today: string | null }) {
   const { view, recons, feeds } = tables;
   const t = tables.shown;
   const f = t.state;
@@ -138,8 +142,8 @@ export function MonitorRecons({ tables, date }: { tables: MonitorTables; date: s
     { key: "scheduler", label: "Scheduler", multiple: true, format: schedulerLabel },
     { key: "category", label: "Category", multiple: true, format: (v: string) => categoryValueLabel(categories, v) },
   ] as const, [categories]);
-  const reconCols = useMemo(() => columns(date), [date]);
-  const feedCols = useMemo(() => feedColumns(date), [date]);
+  const reconCols = useMemo(() => columns(date, today), [date, today]);
+  const feedCols = useMemo(() => feedColumns(date, today), [date, today]);
   const filtered = f.q !== "" || f.state !== "" || f.scheduler !== "" || f.category !== "";
   /** Another view: the same filters and sort, from its first page (a history entry, as a filter: Back undoes it). */
   const show = (next: MonitorView) => {
@@ -193,7 +197,7 @@ export function MonitorRecons({ tables, date }: { tables: MonitorTables; date: s
               )}
             </section>
             {/* by feed, every feed is in the table: the sections would repeat it */}
-            {view === "recon" && <MonitorSections filtered={f.q !== "" || f.state !== "" || f.scheduler !== ""} />}
+            {view === "recon" && <MonitorSections today={today} filtered={f.q !== "" || f.state !== "" || f.scheduler !== ""} />}
           </div>
         )}
       </FilterLayout>
@@ -219,7 +223,7 @@ function ReconsOf({ f }: { f: ImportMonitorFeedRowDto }) {
 }
 
 /** Monitoring by feed: one row per feed, its name the way to its page. */
-function feedColumns(date: string | null): Column<ImportMonitorFeedRowDto>[] {
+function feedColumns(date: string | null, today: string | null): Column<ImportMonitorFeedRowDto>[] {
   return [
     { key: "name", header: "Feed", sortable: true, mobile: "title", className: "min-w-48", cell: (f) => (
       <span className="grid min-w-0 max-w-80">
@@ -230,7 +234,7 @@ function feedColumns(date: string | null): Column<ImportMonitorFeedRowDto>[] {
     { key: "recons", header: "Recons", mobile: "meta", className: "min-w-48 max-w-80", cell: (f) => <ReconsOf f={f} /> },
     { key: "worst", header: "State", sortable: true, mobile: "meta", help: `The feed's ${misName(date)}.`, cell: (f) => <FeedState f={f} /> },
     { key: "strip", header: "Last 14 dates", mobile: "hidden", help: <StripKey />, cell: (f) => <FeedStrip strip={f.strip} kind={f.kind} /> },
-    { key: "arrival", header: "Last arrival", mobile: "hidden", className: "whitespace-nowrap", cell: (f) => <Arrived f={f} /> },
+    { key: "arrival", header: "Last arrival", mobile: "hidden", className: "whitespace-nowrap", cell: (f) => <Arrived f={f} today={today} /> },
     { key: "scheduler", header: "Scheduler", mobile: "meta", cell: (f) => <Scheduler f={f} /> },
     { key: "nextRun", header: "Next run", mobile: "hidden", defaultHidden: true, className: "whitespace-nowrap", cell: (f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE) },
     { key: "punctuality", header: "On time", mobile: "meta", className: "whitespace-nowrap",
@@ -244,7 +248,7 @@ function feedColumns(date: string | null): Column<ImportMonitorFeedRowDto>[] {
  * table's search, state and scheduler (no category: their feeds are in no recon the viewer sees). One request for
  * both: one failure, one notice.
  */
-function MonitorSections({ filtered }: { filtered: boolean }) {
+function MonitorSections({ filtered, today }: { filtered: boolean; today: string | null }) {
   const sp = useSearchParams();
   const q = useMonitorSections(useMemo(() => new URLSearchParams(sp.toString()), [sp]));
   const s: ImportMonitorSectionsDto | undefined = q.data;
@@ -253,10 +257,10 @@ function MonitorSections({ filtered }: { filtered: boolean }) {
     <div className="grid gap-section">
       {q.error && s ? <Notice tone="warn" live>Couldn&apos;t refresh the feeds outside the recons; showing the ones loaded before. {errorText(q.error)}</Notice> : null}
       <div className="grid gap-section md:grid-cols-2">
-        <FeedSection title="Not in a recon you can see" feeds={s?.hidden} loading={!s}
+        <FeedSection title="Not in a recon you can see" feeds={s?.hidden} loading={!s} today={today}
           description="A published source reads these feeds, but no recon in a space you can open uses it."
           empty={filtered ? "No feed here matches the search, state or scheduler." : "Every feed a source reads is in a recon you can see."} />
-        <FeedSection title="No source reads it yet" feeds={s?.unread} loading={!s}
+        <FeedSection title="No source reads it yet" feeds={s?.unread} loading={!s} today={today}
           description="No published source of any space reads these feeds' tables yet, so no recon waits for them."
           empty={filtered ? "No feed here matches the search, state or scheduler." : "A source reads every feed. A new feed appears here until one does."} />
       </div>
@@ -264,8 +268,8 @@ function MonitorSections({ filtered }: { filtered: boolean }) {
   );
 }
 
-function FeedSection({ title, description, feeds, empty, loading }: {
-  title: string; description: string; feeds: readonly ImportMonitorFeedDto[] | undefined; empty: string; loading: boolean;
+function FeedSection({ title, description, feeds, empty, loading, today }: {
+  title: string; description: string; feeds: readonly ImportMonitorFeedDto[] | undefined; empty: string; loading: boolean; today: string | null;
 }) {
   return (
     <section aria-label={title} className="grid min-w-0">
@@ -281,7 +285,7 @@ function FeedSection({ title, description, feeds, empty, loading }: {
                       <FeedState f={f} />
                     </span>
                     <span className="flex flex-wrap items-center gap-x-3 gap-y-1 text-caption text-fg-3">
-                      <FeedStrip strip={f.strip} kind={f.kind} /><Scheduler f={f} /><span>Last arrival <Arrived f={f} /></span>
+                      <FeedStrip strip={f.strip} kind={f.kind} /><Scheduler f={f} /><span>Last arrival <Arrived f={f} today={today} /></span>
                     </span>
                   </li>
                 ))}

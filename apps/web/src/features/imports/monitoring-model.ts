@@ -1,9 +1,9 @@
 // Monitoring by exception (DEC-067, spec 2026-11-30 §6), the screen's pure parts: what a Needs attention item offers,
-// a feed's path and strip in words, punctuality, today's timeline and a feed's month calendar. No React: the screens
+// a feed's path and strip in words, punctuality, a feed's last arrival and a feed's month calendar. No React: the screens
 // and their tests read it.
-import type { ImportAttentionDto, ImportCalendarDayDto, ImportFeedPath, ImportMonitorFeedDto, ImportPunctualityDto, ImportTimelineDto } from "@starterkit/shared/contracts/imports";
+import type { ImportAttentionDto, ImportCalendarDayDto, ImportFeedPath, ImportMonitorFeedDto, ImportPunctualityDto } from "@starterkit/shared/contracts/imports";
 import { DATE_STATES, type DateState, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
-import { appDate, appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural, shiftDate } from "@starterkit/ui/lib/format";
+import { appDate, appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural } from "@starterkit/ui/lib/format";
 import { dateChip } from "./import-model";
 import { batchDateTerm, type BatchDateTerm } from "@starterkit/shared/import-files";
 
@@ -118,52 +118,19 @@ export function punctualityText(p: ImportPunctualityDto, term: BatchDateTerm = H
   };
 }
 
+/**
+ * A feed's last arrival as a clock time ("09:42", WIB), with the short date before it when it isn't `today`
+ * ("1 Dec, 09:42") so it is never ambiguous; `today` unknown (null) = always with the date.
+ */
+export function arrivalText(iso: string, today: string | null): string {
+  const ms = Date.parse(iso);
+  return today !== null && appDate(ms) === today ? formatTime(ms) : formatDateTime(ms);
+}
+
 /** When a date is due, from the date and its due instant: "the day after the MIS date", "on the File date", "2 days after the File date". */
 export function dueAfter(date: string, due: string, term: BatchDateTerm = HOST_TERM): string {
   const days = Math.round((appDayStart(appDate(Date.parse(due))) - appDayStart(date)) / 86_400_000);
   return days <= 0 ? `on the ${term.lower}` : days === 1 ? `the day after the ${term.lower}` : `${days} days after the ${term.lower}`;
-}
-
-// ---- Today's timeline: 06:00 to 17:00 (WIB) of today, the day D-1's data is due.
-
-export const TIMELINE_FROM = 6 * 60;
-export const TIMELINE_TO = 17 * 60;
-/** A point on the axis: `at` 0…1 from 06:00 to 17:00; `clamp` = the time is before or after the axis (drawn at its end). */
-export type TimelineMark = { at: number; clamp: "before" | "after" | null; time: string };
-export type TimelineRow = { id: string; name: string; state: DateState; due: TimelineMark; arrival: TimelineMark | null; late: boolean; text: string };
-
-/** Where `iso` falls on today's axis; `base` = 00:00 WIB today. A time on another day shows its date. */
-function mark(iso: string, base: number): TimelineMark {
-  const ms = Date.parse(iso);
-  const m = (ms - base) / 60_000;
-  const clamp = m < TIMELINE_FROM ? "before" : m > TIMELINE_TO ? "after" : null;
-  const at = Math.min(1, Math.max(0, (m - TIMELINE_FROM) / (TIMELINE_TO - TIMELINE_FROM)));
-  return { at, clamp, time: m >= 0 && m < 1440 ? formatTime(ms) : formatDateTime(ms) };
-}
-
-/**
- * The timeline's layout: an hour tick each hour, the now line (null outside the axis; `nowAt` held to it), and per feed its due line and
- * arrival mark; `late` = arrived after its due time, or not arrived and past it. `text` = the row in words (the
- * timeline's text alternative).
- */
-export function timelineLayout(t: ImportTimelineDto): { hours: { label: string; at: number }[]; now: number | null; nowAt: number; rows: TimelineRow[] } {
-  const base = appDayStart(shiftDate(t.date, 1));
-  const hours = Array.from({ length: (TIMELINE_TO - TIMELINE_FROM) / 60 + 1 }, (_, i) => {
-    const h = TIMELINE_FROM / 60 + i;
-    return { label: `${String(h).padStart(2, "0")}:00`, at: (h * 60 - TIMELINE_FROM) / (TIMELINE_TO - TIMELINE_FROM) };
-  });
-  const nowMark = mark(t.now, base);
-  const now = Date.parse(t.now);
-  const rows = t.feeds.map((f): TimelineRow => {
-    const due = mark(f.due, base);
-    const arrival = f.arrivedAt ? mark(f.arrivedAt, base) : null;
-    const late = f.arrivedAt ? Date.parse(f.arrivedAt) > Date.parse(f.due) : now > Date.parse(f.due);
-    const label = dateChip(f.state).label;
-    const text = `${f.name}: due ${due.time}, ${arrival ? `arrived ${arrival.time}` : "not arrived yet"}. ${label}.`;
-    return { id: f.id, name: f.name, state: f.state, due, arrival, late, text };
-  });
-  // `now` = the now line (null off the axis); `nowAt` = now held to the axis, where an overdue stretch ends
-  return { hours, now: nowMark.clamp ? null : nowMark.at, nowAt: nowMark.at, rows };
 }
 
 // ---- A feed's month calendar.

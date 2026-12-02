@@ -541,22 +541,6 @@ export const ImportFeedMonitorDto = z.object({
 });
 export type ImportFeedMonitorDto = z.infer<typeof ImportFeedMonitorDto>;
 
-/** GET /api/imports/monitoring/timeline: today's arrivals of D-1, every feed that had started by D-1, by due time then name. */
-export const ImportTimelineDto = z.object({
-  now: z.string(),
-  date: z.string(),
-  feeds: z.array(z.object({
-    id: z.string(),
-    name: z.string(),
-    state: ImportDateState,
-    /** D-1's due time (D at its due time plus the grace, Asia/Jakarta). */
-    due: z.string(),
-    /** When D-1 first arrived; null when it hasn't. */
-    arrivedAt: z.string().nullable(),
-  })),
-});
-export type ImportTimelineDto = z.infer<typeof ImportTimelineDto>;
-
 /** GET /api/imports/feeds/{feedId}/dates/{date}: one cell opened. */
 export const ImportDateDto = z.object({
   date: z.string(),

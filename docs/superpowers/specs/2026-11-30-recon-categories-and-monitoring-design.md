@@ -78,6 +78,8 @@ Management by exception: the first screen answers "is there anything to do?".
    its runs, checks and history (moved here from the bottom of Monitoring), per-date actions.
 5. **Punctuality** per feed (feed page, and a column): median arrival time and % on time over the last 30 MIS dates.
 6. **Today's timeline**: 06:00–17:00 axis, a mark for when each feed's D-1 arrived, its due line; late ones stand out.
+   Removed (owner, 2 Dec): arrival time lives in the feeds table's Last arrival column (the clock time, with the date
+   when it isn't today).
 
 7. **Failed runs are issues** (owner, 30 Nov): a scheduler is **Connection failing** when its latest run failed because
    the DWH *or the staging database* couldn't be reached (today only a failed date check counts, so a staging refusal

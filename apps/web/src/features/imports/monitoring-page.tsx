@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { BlockedButton, EmptyState, Failure, FilterSurface, Notice, Panel } from "@starterkit/ui/ds";
 import { BreakdownCard } from "@starterkit/ui/charts";
-import { appDayStart, formatDate, formatTime } from "@starterkit/ui/lib/format";
+import { appDate, appDayStart, formatDate, formatTime } from "@starterkit/ui/lib/format";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -16,7 +16,6 @@ import { LoadingShape } from "@/components/route-skeleton";
 import { PageHeader } from "@/components/shell/page-header";
 import { errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
-import { ArrivalsTimeline } from "./arrivals-timeline";
 import { AttentionPanel } from "./attention-panel";
 import { ConnectionsPanel } from "./connections-panel";
 import { dateChip, markColor, NEW_FEED_REASON } from "./import-model";
@@ -33,8 +32,8 @@ const day = (d: string) => formatDate(appDayStart(d));
 
 /**
  * /imports/monitoring, by exception (DEC-067, spec 2026-11-30 §6): yesterday's MIS date at a glance (its parts filter
- * the recons table), Needs attention, the connections, the recons table by category with the feeds outside it, and
- * today's arrivals. Every first read comes from the server (page.tsx); each region reads again every minute and on
+ * the recons table), Needs attention, the recons table by category with the feeds outside it and, last, the
+ * connections. Every first read comes from the server (page.tsx); each region reads again every minute and on
  * the top bar's refresh (refreshScope: the imports module).
  */
 export function MonitoringPage() {
@@ -63,9 +62,8 @@ export function MonitoringPage() {
         <Panel><Failure title="Couldn't load monitoring" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel>
       )}
       <FilterSurface>
-        <MonitorRecons tables={tables} date={m?.date ?? null} />
+        <MonitorRecons tables={tables} date={m?.date ?? null} today={m ? appDate(Date.parse(m.now)) : null} />
       </FilterSurface>
-      <ArrivalsTimeline />
       {/* the database connections last (owner, 2 Dec): the feeds come straight after the summary */}
       {m ? <ConnectionsPanel connections={m.connections} /> : null}
       <RunWatchers />

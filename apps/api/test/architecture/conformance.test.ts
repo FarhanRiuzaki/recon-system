@@ -267,7 +267,6 @@ const NON_LIST_GETS: Record<string, string> = {
   "GET /v1/imports/monitoring/feeds": "the import feeds (few) outside the caller's recons, in two sections",
   "GET /v1/imports/feeds/:id/run-plan": "one plan per MIS date asked (at most 62, the query's own bound)",
   "GET /v1/imports/monitoring/by-feed": "every import feed (few) with its recons derived across modules and the staging database (no one table to page in SQL), paged in memory with the standard page, pageSize, q, sort and filters",
-  "GET /v1/imports/monitoring/timeline": "every import feed (few), one MIS date",
   "GET /v1/imports/feeds/:id/table/ddl": "one feed's create statements as text",
   "GET /v1/imports/feeds/:id/table/status": "one feed's staging table: whether it exists and has deleted_at",
   "GET /v1/imports/connections/host": "the one host connection (at most one row, a partial unique index)",

@@ -17,7 +17,7 @@ import type { QueryKey } from "@tanstack/react-query";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
 import { readTable, tableRequest, text } from "@/lib/shared/table-state";
 import { ACTIVITY, AUTH_LOG, DASHBOARD_KEY, ME_KEY, MY_SESSIONS, PERMISSIONS_TABLE, roleKey, roleOptions, ROLES, SPACE_MEMBERS, spaceDetail, spaceOptions, SUPERADMINS, type TableDef, userDetail, USERS, userSessions, userSpaces } from "@/lib/shared/queries";
-import { IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, importChecks, importFeedMonitor, importHistory, importMonitoring, importMonitorSections, importRuns, importTimeline } from "@/lib/shared/queries-imports";
+import { IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, importChecks, importFeedMonitor, importHistory, importMonitoring, importMonitorSections, importRuns } from "@/lib/shared/queries-imports";
 import { fakeApi, pathOf, sealCookie, TEST_TOKEN } from "@/test/session";
 import { importFeedMonitorReads, importMonitoringReads, Prefetch, prefetchState, reads, type Read, table, toSearch } from "./prefetch";
 
@@ -119,11 +119,11 @@ describe("server prefetch = the API's answer to the browser hook's own URL, unde
     expect(await dataAt(rs, members.key)).toEqual(v1(members.url));
   });
 
-  it("monitoring: the overview, the recons table and its counts at the URL's filters, the sections under the same filters, the timeline and the category names", () => {
+  it("monitoring: the overview, the recons table and its counts at the URL's filters, the sections under the same filters and the category names", () => {
     const url = toSearch({ state: ["missing", "failed"], q: "nostro", category: "none", page: "2" });
     const recons = tableKey(IMPORT_MONITOR_RECONS, "state=missing&state=failed&q=nostro&category=none&page=2");
     const list = importMonitoringReads(url);
-    expect(list.map((r) => r.key)).toEqual([importMonitoring.key, recons.key, importMonitorSections(url).key, importTimeline.key, reads.reconCategoryOptions().key]);
+    expect(list.map((r) => r.key)).toEqual([importMonitoring.key, recons.key, importMonitorSections(url).key, reads.reconCategoryOptions().key]);
     expect(list[1]).toEqual(expect.objectContaining({ path: recons.url, also: [expect.objectContaining({ path: expect.stringMatching(/^\/api\/imports\/monitoring\/recons\/facets\?/) })] }));
     // the sections take the table's search, state and scheduler, never its page or category
     expect(list[2]!.path).toBe("/api/imports/monitoring/feeds?q=nostro&state=failed&state=missing");
@@ -133,7 +133,7 @@ describe("server prefetch = the API's answer to the browser hook's own URL, unde
     // by feed: that table and its counts at the same filters; no sections (every feed is in the table)
     const feeds = tableKey(IMPORT_MONITOR_FEEDS, "view=feed&state=missing&sort=name");
     const byFeed = importMonitoringReads(sp("view=feed&state=missing&sort=name"));
-    expect(byFeed.map((r) => r.key)).toEqual([importMonitoring.key, feeds.key, importTimeline.key, reads.reconCategoryOptions().key]);
+    expect(byFeed.map((r) => r.key)).toEqual([importMonitoring.key, feeds.key, reads.reconCategoryOptions().key]);
     expect(byFeed[1]).toEqual(expect.objectContaining({ path: "/api/imports/monitoring/by-feed?state=missing&page=1&pageSize=15&sort=name", also: [expect.objectContaining({ path: "/api/imports/monitoring/by-feed/facets?state=missing" })] }));
   });
 

@@ -4,8 +4,8 @@ import dynamic from "next/dynamic";
 import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
-import { BlockedButton, EmptyState, Facts, Failure, Notice, Panel, RelativeTime, StatusChip } from "@starterkit/ui/ds";
-import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatTime, plural } from "@starterkit/ui/lib/format";
+import { BlockedButton, EmptyState, Facts, Failure, Notice, Panel, StatusChip } from "@starterkit/ui/ds";
+import { APP_TIME_ZONE_LABEL, appDate, appDayStart, formatDate, formatDateTime, formatTime, plural } from "@starterkit/ui/lib/format";
 import { cn } from "@starterkit/ui/lib/cn";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
@@ -25,7 +25,7 @@ import { PathLine } from "./attention-panel";
 import { FeedLogs } from "./feed-logs";
 import { FeedStrip, Punctuality, StripHelp } from "./feed-strip";
 import { DATE_LEGEND, dateChip, feedHref, SCHEDULER_DESCRIPTION, schedulerChip } from "./import-model";
-import { clockText, DATES_PARAM, dueAfter, datesLabel, datesOf, dayBlock, dayNote, MANAGE_REASON, monthLabel, monthNav, monthWeeks, pathParts, pickDays } from "./monitoring-model";
+import { arrivalText, clockText, DATES_PARAM, dueAfter, datesLabel, datesOf, dayBlock, dayNote, MANAGE_REASON, monthLabel, monthNav, monthWeeks, pathParts, pickDays } from "./monitoring-model";
 import { RUN_UNDER_WAY, RunWatchers, useRunPhase } from "./run-watch";
 import { FEED_MONITOR_SHAPE } from "./shapes";
 import { NOT_SET_UP_NOTE, notSetUp, useFeedMonitor } from "./use-imports";
@@ -81,7 +81,7 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
             { label: "On time", value: <Punctuality p={f.punctuality} kind={f.kind} /> },
             { label: "Median arrival", value: f.punctuality.medianMinutes === null ? "No arrival yet" : `${clockText(f.punctuality.medianMinutes, term)} (${APP_TIME_ZONE_LABEL}), the day after the ${term.lower}` },
             { label: "Due", value: `${formatTime(Date.parse(f.current.due))} (${APP_TIME_ZONE_LABEL}), ${dueAfter(f.current.date, f.current.due, term)}` },
-            { label: "Last arrival", value: f.lastArrivalAt ? <RelativeTime at={Date.parse(f.lastArrivalAt)} /> : `None in the last 30 ${term.plural}` },
+            { label: "Last arrival", value: f.lastArrivalAt ? <time dateTime={f.lastArrivalAt} className="tabular">{arrivalText(f.lastArrivalAt, appDate(Date.parse(d.now)))}</time> : `None in the last 30 ${term.plural}` },
             { label: `Last 14 ${term.plural}`, value: <span className="inline-flex items-center gap-1"><FeedStrip strip={f.strip} kind={f.kind} /><StripHelp label={`Last 14 ${term.plural}`} /></span> },
             { label: "Scheduler", value: (
               <span className="grid justify-items-start gap-1">
