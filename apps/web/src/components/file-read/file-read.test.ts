@@ -71,4 +71,13 @@ describe("FileRead", () => {
     const ruler = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label*="character"]')].map((b) => b.textContent).join("");
     expect(ruler).toBe("A1|B1");
   });
+
+  it("a column's name in the header is as wide as the whole name, however long: never cut, never scrolled inside its input", async () => {
+    const long = "transaction_reference_number_as_printed_by_the_biller_on_the_settlement";
+    await mount({ result: result(), format: FORMAT, names: { values: ["a", long], note: "Names", idPrefix: "t" } });
+    const inputs = [...document.querySelectorAll<HTMLInputElement>('thead input[aria-label$=" name"]')];
+    expect(inputs.map((x) => x.style.width)).toEqual(["calc(8ch + 1rem)", `calc(${long.length + 1}ch + 1rem)`]);
+    expect(long.length).toBeGreaterThan(48);
+  });
 });
+

@@ -9,7 +9,8 @@ import type {
 import type { ImportFileRead } from "@starterkit/shared/contracts/imports";
 import { FILE_COLUMN_NAME } from "@starterkit/shared/import-files";
 import {
-  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_CODES_MAX, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, type ReportDateForm, ReportReader, type ReportLineRole, reportRowNames,
+  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_CODES_MAX, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, REPORT_VALUE_TYPE_LABEL, type ReportDateForm, ReportReader,
+  type ReportLineRole, reportRowNames,
   totalsScope, unclassifiedAllowed,
 } from "@starterkit/shared/import-report";
 import type { CategorySlot } from "@starterkit/ui/ds";
@@ -105,6 +106,27 @@ function dropColumn(t: ImportReportTotals | null, name: string): ImportReportTot
   if (!t) return t;
   const figures = t.figures.filter((g) => g.column !== name && g.where?.column !== name);
   return figures.length ? { ...t, figures } : null;
+}
+
+/** Where column `ci` sits among the row's names (reportRowNames' order: a split column's rest right after it). */
+export function rowNameIndex(f: Pick<ImportReportFormat, "columns">, ci: number): number {
+  let k = 0;
+  for (const c of f.columns.slice(0, ci)) k += c.split ? 2 : 1;
+  return k;
+}
+
+/**
+ * Column `ci` read back in a few words, for its line in the Columns card: where it is on the record (characters, or its
+ * label), how its value is read, and what else happens to it (the rest of a number kept apart, fill down).
+ */
+export function columnFacts(f: ImportReportFormat, ci: number): string[] {
+  const c = f.columns[ci];
+  if (!c) return [];
+  const kind = loadedKind(f);
+  const where = kind.layout === "labels" ? `Label ${c.label ?? c.name}`
+    : `Characters ${(c.start ?? 0) + 1} to ${c.end ?? "the end"}${kind.lines.length > 1 ? ` of record line ${(c.line ?? 0) + 1}` : ""}`;
+  const read = c.type === "date" ? `Date ${c.date ?? ""}`.trim() : c.type === "number" ? `Number, decimal ${c.decimal === "," ? "comma" : "point"}` : REPORT_VALUE_TYPE_LABEL[c.type];
+  return [where, read, ...(c.split ? [`the rest in ${c.split.name}`] : []), ...(c.fillDown ? ["fill down"] : [])];
 }
 
 /**

@@ -120,6 +120,7 @@ describe("Read the report: the columns after a sample", () => {
 
   it("Enter in Split at character splits the column there and doesn't submit the step", async () => {
     await readSample();
+    await act(async () => byText("button", "Edit code")!.click());
     const at = document.querySelector<HTMLInputElement>("#t-col-at")!;
     await type(at, "5");
     await act(async () => { at.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
@@ -156,7 +157,53 @@ describe("Read the report: the columns after a sample", () => {
     await settle();
     expect(nameInput(0).value).toBe("kode");
     expect(rowCells()[0]).toEqual(["AAAA0001", "1000.00"]);
-    expect(document.body.textContent).toContain("Each band is a column on the record's line.");
+    expect(document.body.textContent).toContain("Each band on the ruler is a column of the record's line");
+  });
+});
+
+describe("Read the report: the Columns card, one column per row", () => {
+  const list = () => [...document.querySelectorAll('ol[aria-label="Columns"] > li')];
+
+  it("lists every column top to bottom: its number, its whole name and what it reads; no settings until one is opened", async () => {
+    await readSample();
+    expect(list().map((li) => li.querySelector(".font-mono")!.textContent)).toEqual(["Column 1: code", "Column 2: amount"]);
+    expect(list()[0]!.textContent).toContain("Characters 1 to 8 · Text");
+    expect(list()[1]!.textContent).toContain("Characters 10 to the end · Number, decimal point");
+    expect(document.querySelector("#t-col-type")).toBeNull();
+  });
+
+  it("Edit opens a column's settings under it, stacked; its name renamed there is the name Rows read shows", async () => {
+    await readSample();
+    await act(async () => byText("button", "Edit amount")!.click());
+    const settings = list()[1]!.querySelector("fieldset")!;
+    expect([...settings.querySelectorAll("label")].map((l) => l.textContent)).toEqual(expect.arrayContaining(["Name", "Read as", "Decimal mark", "Split at character"]));
+    await type(document.querySelector<HTMLInputElement>("#t-col-name")!, "transaction_amount_in_rupiah_as_printed_on_the_report");
+    expect(last().columns.map((c) => c.name)).toEqual(["code", "transaction_amount_in_rupiah_as_printed_on_the_report"]);
+    expect(nameInput(1).value).toBe("transaction_amount_in_rupiah_as_printed_on_the_report");
+    expect(list()[1]!.textContent).toContain("transaction_amount_in_rupiah_as_printed_on_the_report");
+    // Done closes it; one column is open at a time
+    await act(async () => byText("button", "Edit code")!.click());
+    expect(list()[1]!.querySelector("fieldset")).toBeNull();
+    expect(list()[0]!.querySelector("fieldset")).not.toBeNull();
+  });
+
+  it("a band on the ruler opens its column; a number keeping its rest apart names the rest there too", async () => {
+    await readSample();
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Column 2: amount"]')!.click());
+    expect(list()[1]!.querySelector("fieldset")).not.toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>("#t-col-split")!.click());
+    await settle();
+    expect(document.querySelector<HTMLInputElement>("#t-col-rest")!.value).toBe("amount_rest");
+    await type(document.querySelector<HTMLInputElement>("#t-col-rest")!, "suffix");
+    expect(last().columns[1]!.split).toEqual({ name: "suffix" });
+  });
+
+  it("removing a column moves focus to the Edit of the column now in its place", async () => {
+    await readSample();
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Remove column code"]')!.click());
+    await settle();
+    expect(last().columns.map((c) => c.name)).toEqual(["amount"]);
+    expect(document.activeElement?.textContent?.trim()).toBe("Edit amount");
   });
 });
 

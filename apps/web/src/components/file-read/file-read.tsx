@@ -203,15 +203,16 @@ function Ruler({ line, columns, onChange }: { line: string; columns: { start: nu
 
 /**
  * A column's name in the sample table's header, renamed in place: an input that reads as the header's text until it is
- * focused (click or Tab), with the focus ring; read-only without `onChange`. As wide as its name (8 to 48 characters),
- * so a long name shows whole and widens its column rather than scrolling inside the box. An Import file feed's report
- * reading (Rows read) uses it too.
+ * focused (click or Tab), with the focus ring; read-only without `onChange`. As wide as its whole name (at least 8
+ * characters, no upper bound: the name is never cut or scrolled inside the input), so a long name widens its column and
+ * the table scrolls sideways inside its own box, never the page. Mono type, so a character is 1ch whatever the size (16
+ * px on touch). An Import file feed's report reading (Rows read) uses it too.
  */
 export function HeaderName({ id, index, value, invalid, onChange }: { id: string; index: number; value: string; invalid: boolean; onChange?: (i: number, name: string) => void }) {
   return (
     <Input id={id} aria-label={`Column ${index + 1} name`} aria-invalid={invalid || undefined} value={value} readOnly={!onChange} title={onChange ? "Rename this column" : undefined}
       onChange={(e) => onChange?.(index, e.target.value)} autoComplete="off" spellCheck={false}
-      style={{ width: `calc(${Math.min(48, Math.max(8, value.length + 1))}ch + 1rem)` }}
+      style={{ width: `calc(${Math.max(8, [...value].length + 1)}ch + 1rem)` }}
       className={`h-7 border-transparent bg-transparent px-1.5 font-mono text-label shadow-none hover:border-line focus-visible:border-control-border focus-visible:bg-card ${invalid ? "border-down-ink text-down-ink" : ""}`} />
   );
 }

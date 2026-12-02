@@ -4,8 +4,8 @@ import { shapeOf } from "@starterkit/shared/import-report";
 import { readProblems, readSummary, reportCheckText, totalsState, unclassifiedNote } from "./file-model";
 import { totalsShort } from "./import-model";
 import {
-  addFigure, codesOf, codesText, freeName, lineNumber, mergeWithNext, readOf, readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, roleLabel, scopedTotals,
-  scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind, withScope,
+  addFigure, codesOf, codesText, columnFacts, freeName, lineNumber, mergeWithNext, readOf, readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, roleLabel, scopedTotals,
+  rowNameIndex, scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind, withScope,
 } from "./report-model";
 
 /** A one-page report: a title, a ruler, rows of a code and an amount, a TOTAL line. */
@@ -136,6 +136,26 @@ describe("what the total line totals (owner 2 Dec: no choice, it follows from wh
     expect(scopedTotals({ ...t, match: "GRAND TOTAL" }, totalLines(sections, format()))).toEqual({ ...t, match: "GRAND TOTAL" });
     expect(scopeNote(undefined, "file")).toBe("It isn't printed on this kind's pages in the sample, so it keeps totalling the whole file. Read a sample that prints it to check.");
     expect(withScope(format({ totals: { ...t, scope: "section" } }), sample).totals!.scope).toBe("file");
+  });
+});
+
+describe("the Columns card's lines", () => {
+  it("each column in a few words: where it is, how it is read, what else happens to it", () => {
+    const f = format({ columns: [
+      { name: "code", line: 0, start: 0, end: 8, type: "text", fillDown: true },
+      { name: "amount", line: 0, start: 9, end: null, type: "number", decimal: ",", split: { name: "amount_rest" } },
+      { name: "day", line: 0, start: 20, end: 30, type: "date", date: "DD/MM/YYYY" },
+    ] });
+    expect([0, 1, 2, 3].map((i) => columnFacts(f, i))).toEqual([
+      ["Characters 1 to 8", "Text", "fill down"], ["Characters 10 to the end", "Number, decimal comma", "the rest in amount_rest"], ["Characters 21 to 30", "Date DD/MM/YYYY"], [],
+    ]);
+  });
+
+  it("a column's place among the row's names counts the split rests before it", () => {
+    const f = format({ columns: [
+      { name: "a", line: 0, start: 0, end: 4, type: "number", split: { name: "a_rest" } }, { name: "b", line: 0, start: 4, end: 8, type: "text" }, { name: "c", line: 0, start: 8, end: null, type: "text" },
+    ] });
+    expect([0, 1, 2].map((i) => rowNameIndex(f, i))).toEqual([0, 2, 3]);
   });
 });
 
