@@ -97,14 +97,13 @@ describe("punctuality: minutes after 00:00 on the day after the MIS date", () =>
   });
 });
 
-describe("arrivalText: a feed's last arrival as a clock time (WIB)", () => {
+describe("arrivalText: a feed's last arrival as the date and clock time (WIB)", () => {
   // 00:00 WIB of 2 Dec = 1 Dec 17:00 UTC
-  it("today: the time only; another day: the short date before it; today unknown: always with the date", () => {
-    expect(arrivalText("2026-12-02T02:42:00.000Z", "2026-12-02")).toBe("09:42");
-    expect(arrivalText("2026-12-01T17:00:00.000Z", "2026-12-02")).toBe("00:00");
-    expect(arrivalText("2026-12-01T16:59:00.000Z", "2026-12-02")).toBe("1 Dec, 23:59");
-    expect(arrivalText("2026-12-01T02:42:00.000Z", "2026-12-02")).toBe("1 Dec, 09:42");
-    expect(arrivalText("2026-12-02T02:42:00.000Z", null)).toBe("2 Dec, 09:42");
+  it("always the short date with the time, today too; the date is WIB's", () => {
+    expect(arrivalText("2026-12-02T02:42:00.000Z")).toBe("2 Dec, 09:42");
+    expect(arrivalText("2026-12-01T17:00:00.000Z")).toBe("2 Dec, 00:00");
+    expect(arrivalText("2026-12-01T16:59:00.000Z")).toBe("1 Dec, 23:59");
+    expect(arrivalText("2026-12-01T02:42:00.000Z")).toBe("1 Dec, 09:42");
   });
 });
 

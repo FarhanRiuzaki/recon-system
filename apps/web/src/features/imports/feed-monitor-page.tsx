@@ -5,7 +5,7 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { BlockedButton, EmptyState, Facts, Failure, Notice, Panel, StatusChip } from "@starterkit/ui/ds";
-import { APP_TIME_ZONE_LABEL, appDate, appDayStart, formatDate, formatDateTime, formatTime, plural } from "@starterkit/ui/lib/format";
+import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatTime, plural } from "@starterkit/ui/lib/format";
 import { cn } from "@starterkit/ui/lib/cn";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
@@ -81,7 +81,7 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
             { label: "On time", value: <Punctuality p={f.punctuality} kind={f.kind} /> },
             { label: "Median arrival", value: f.punctuality.medianMinutes === null ? "No arrival yet" : `${clockText(f.punctuality.medianMinutes, term)} (${APP_TIME_ZONE_LABEL}), the day after the ${term.lower}` },
             { label: "Due", value: `${formatTime(Date.parse(f.current.due))} (${APP_TIME_ZONE_LABEL}), ${dueAfter(f.current.date, f.current.due, term)}` },
-            { label: "Last arrival", value: f.lastArrivalAt ? <time dateTime={f.lastArrivalAt} className="tabular">{arrivalText(f.lastArrivalAt, appDate(Date.parse(d.now)))}</time> : `None in the last 30 ${term.plural}` },
+            { label: "Last arrival", value: f.lastArrivalAt ? <time dateTime={f.lastArrivalAt} className="tabular">{arrivalText(f.lastArrivalAt)}</time> : `None in the last 30 ${term.plural}` },
             { label: `Last 14 ${term.plural}`, value: <span className="inline-flex items-center gap-1"><FeedStrip strip={f.strip} kind={f.kind} /><StripHelp label={`Last 14 ${term.plural}`} /></span> },
             { label: "Scheduler", value: (
               <span className="grid justify-items-start gap-1">

@@ -118,13 +118,9 @@ export function punctualityText(p: ImportPunctualityDto, term: BatchDateTerm = H
   };
 }
 
-/**
- * A feed's last arrival as a clock time ("09:42", WIB), with the short date before it when it isn't `today`
- * ("1 Dec, 09:42") so it is never ambiguous; `today` unknown (null) = always with the date.
- */
-export function arrivalText(iso: string, today: string | null): string {
-  const ms = Date.parse(iso);
-  return today !== null && appDate(ms) === today ? formatTime(ms) : formatDateTime(ms);
+/** A feed's last arrival as the short date and clock time ("2 Dec, 09:42", WIB), also when it is today. */
+export function arrivalText(iso: string): string {
+  return formatDateTime(Date.parse(iso));
 }
 
 /** When a date is due, from the date and its due instant: "the day after the MIS date", "on the File date", "2 days after the File date". */

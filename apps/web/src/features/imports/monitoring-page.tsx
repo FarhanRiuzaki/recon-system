@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { BlockedButton, EmptyState, Failure, FilterSurface, Notice, Panel } from "@starterkit/ui/ds";
 import { BreakdownCard } from "@starterkit/ui/charts";
-import { appDate, appDayStart, formatDate, formatTime } from "@starterkit/ui/lib/format";
+import { appDayStart, formatDate, formatTime } from "@starterkit/ui/lib/format";
 import { useDelayedFlag } from "@starterkit/ui/motion";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -62,7 +62,7 @@ export function MonitoringPage() {
         <Panel><Failure title="Couldn't load monitoring" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel>
       )}
       <FilterSurface>
-        <MonitorRecons tables={tables} date={m?.date ?? null} today={m ? appDate(Date.parse(m.now)) : null} />
+        <MonitorRecons tables={tables} date={m?.date ?? null} />
       </FilterSurface>
       {/* the database connections last (owner, 2 Dec): the feeds come straight after the summary */}
       {m ? <ConnectionsPanel connections={m.connections} /> : null}
