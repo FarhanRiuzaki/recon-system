@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { ROLE_LABEL, summaryOf, toggleBoundary } from "./file-read-model";
+import { cutFixed, ROLE_LABEL, sampleLine, summaryOf, toggleBoundary } from "./file-read-model";
 
 describe("summaryOf", () => {
   it("says how the file is read in one line", () => {
@@ -28,5 +28,16 @@ describe("toggleBoundary", () => {
 describe("ROLE_LABEL", () => {
   it("names each row role", () => {
     expect(ROLE_LABEL).toEqual({ skipped: "Skipped", header: "Header", detail: "Row", record_header: "Record header", trailer: "Trailer", quarantined: "Can't be read" });
+  });
+});
+
+describe("the sample re-cut as the format stands", () => {
+  it("a row's line from its cells: joined with the detected delimiter, or as is for fixed-length slices", () => {
+    expect(sampleLine(["A1", "B1"], { kind: "delimited", delimiter: "|", quote: null, header: false, encoding: "utf-8" })).toBe("A1|B1");
+    expect(sampleLine(["AAAA", "  12"], { kind: "fixed_width", encoding: "utf-8", header: false, columns: [{ start: 1, length: 4 }, { start: 5, length: 4 }] })).toBe("AAAA  12");
+  });
+
+  it("a fixed-length line cut by the columns as they now stand", () => {
+    expect(cutFixed("AAAA  12", [{ start: 1, length: 2 }, { start: 3, length: 2 }, { start: 5, length: 4 }])).toEqual(["AA", "AA", "  12"]);
   });
 });

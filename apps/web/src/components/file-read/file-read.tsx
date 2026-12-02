@@ -14,7 +14,7 @@ import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
 import type { DetectDto, FileFormat } from "@starterkit/shared/contracts/sources";
 import { FILE_ENCODINGS } from "@starterkit/shared/sources";
-import { ROLE_LABEL, summaryOf, toggleBoundary } from "./file-read-model";
+import { cutFixed, ROLE_LABEL, sampleLine, summaryOf, toggleBoundary } from "./file-read-model";
 
 type Supported = Omit<Extract<DetectDto, { supported: true }>, "sampleId">;
 /** What detection answered (a kept sample's id isn't needed here). */
@@ -65,7 +65,11 @@ export function FileRead(p: Props) {
   const [open, setOpen] = useState(false);
   const shown = p.canChange && (open || close);
   const picker = useRef<HTMLInputElement>(null);
-  const firstLine = supported?.rows.find((x) => x.role === "detail")?.cells.join("") ?? "";
+  const lineOf = (cells: readonly string[]) => sampleLine(cells, supported?.format);
+  const firstLine = lineOf(supported?.rows.find((x) => x.role === "detail")?.cells ?? []);
+  // a fixed-length format cuts the sample as it now stands (its column starts changed on the ruler), so the rows, the
+  // ruler and the names above them always count the same columns
+  const cellsOf = (cells: readonly string[]) => (p.format.kind === "fixed_width" ? cutFixed(lineOf(cells), p.format.columns) : cells);
   return (
     <Panel title={p.title ?? "How the file is read"} bodyClassName="grid gap-4"
       actions={p.actions ?? (p.canChange && p.onPickFile ? <>
@@ -111,7 +115,7 @@ export function FileRead(p: Props) {
                 <tr key={`${x.line}-${i}`} className={x.role === "detail" ? "" : "text-fg-3"}>
                   <td className="border-b border-line px-2 py-1 text-right text-fg-3">{x.line || ""}</td>
                   <td data-role={x.role} className="border-b border-line px-2 py-1 font-sans whitespace-nowrap">{ROLE_LABEL[x.role]}</td>
-                  {x.cells.map((c, k) => <td key={k} className="border-b border-line px-2 py-1 whitespace-pre">{c}</td>)}
+                  {cellsOf(x.cells).map((c, k) => <td key={k} className="border-b border-line px-2 py-1 whitespace-pre">{c}</td>)}
                 </tr>
               ))}
             </tbody>
@@ -199,12 +203,15 @@ function Ruler({ line, columns, onChange }: { line: string; columns: { start: nu
 
 /**
  * A column's name in the sample table's header, renamed in place: an input that reads as the header's text until it is
- * focused (click or Tab), with the focus ring; read-only without `onChange`.
+ * focused (click or Tab), with the focus ring; read-only without `onChange`. As wide as its name (8 to 48 characters),
+ * so a long name shows whole and widens its column rather than scrolling inside the box. An Import file feed's report
+ * reading (Rows read) uses it too.
  */
-function HeaderName({ id, index, value, invalid, onChange }: { id: string; index: number; value: string; invalid: boolean; onChange?: (i: number, name: string) => void }) {
+export function HeaderName({ id, index, value, invalid, onChange }: { id: string; index: number; value: string; invalid: boolean; onChange?: (i: number, name: string) => void }) {
   return (
     <Input id={id} aria-label={`Column ${index + 1} name`} aria-invalid={invalid || undefined} value={value} readOnly={!onChange} title={onChange ? "Rename this column" : undefined}
       onChange={(e) => onChange?.(index, e.target.value)} autoComplete="off" spellCheck={false}
-      className={`h-7 min-w-28 border-transparent bg-transparent px-1.5 font-mono text-label shadow-none hover:border-line focus-visible:border-control-border focus-visible:bg-card ${invalid ? "border-down-ink text-down-ink" : ""}`} />
+      style={{ width: `calc(${Math.min(48, Math.max(8, value.length + 1))}ch + 1rem)` }}
+      className={`h-7 border-transparent bg-transparent px-1.5 font-mono text-label shadow-none hover:border-line focus-visible:border-control-border focus-visible:bg-card ${invalid ? "border-down-ink text-down-ink" : ""}`} />
   );
 }

@@ -54,4 +54,21 @@ describe("FileRead", () => {
     await act(async () => [...document.querySelectorAll<HTMLButtonElement>('[aria-label="File kind"] [role="radio"]')].find((b) => b.textContent === "Excel")!.click());
     expect(onChange).toHaveBeenCalledWith({ kind: "excel", sheet: { kind: "first" }, header: false, skip_bottom: 1 }); // skips carry over
   });
+
+  it("a fixed-length format cuts the sample as it now stands: rows, ruler and names count the same columns", async () => {
+    const detected: FileFormat = { kind: "fixed_width", encoding: "utf-8", header: false, columns: [{ start: 1, length: 4 }, { start: 5, length: 4 }] };
+    const now: FileFormat = { ...detected, columns: [{ start: 1, length: 2 }, { start: 3, length: 2 }, { start: 5, length: 4 }] };
+    await mount({ result: result({ format: detected, rows: [{ line: 1, role: "detail", cells: ["AAAA", "  12"] }] }), format: now,
+      names: { values: ["a", "b", "c"], note: "Names", idPrefix: "t" } });
+    const cells = [...document.querySelectorAll("tbody tr td")].slice(2).map((x) => x.textContent);
+    expect(cells).toEqual(["AA", "AA", "  12"]);
+    expect(document.querySelectorAll('thead input[aria-label$=" name"]')).toHaveLength(3);
+  });
+
+  it("a delimited sample set to fixed length shows its line with the delimiters on the ruler", async () => {
+    const fixed: FileFormat = { kind: "fixed_width", encoding: "utf-8", header: false, columns: [{ start: 1, length: 5 }] };
+    await mount({ result: result({ confidence: "low" }), format: fixed });
+    const ruler = [...document.querySelectorAll<HTMLButtonElement>('button[aria-label*="character"]')].map((b) => b.textContent).join("");
+    expect(ruler).toBe("A1|B1");
+  });
 });

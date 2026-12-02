@@ -11,6 +11,7 @@ import {
   FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, locationProblem, memberPatternProblem, resolveLocation, resolveMember,
   ZIP_PASSWORD_MAX, type ZipTake,
 } from "@starterkit/shared/import-files";
+import { canonicalJson } from "@starterkit/shared/imports";
 import { appDayStart, formatDate, formatNumber } from "@starterkit/ui/lib/format";
 
 // ---- The server
@@ -148,9 +149,12 @@ export const dueDayText = (days: number): string => (days === 1 ? "the next day"
 
 // ---- How it is read
 
-/** The columns whose name the error summary names (empty, repeated, or holding a quote, a backslash or a control character), by index. */
+/**
+ * The columns whose name the error summary names (empty, shared with another column, or holding a quote, a backslash or
+ * a control character), by index. Every column sharing a name is marked, the one being typed in included.
+ */
 export function invalidNames(columns: readonly string[]): Set<number> {
-  return new Set(columns.flatMap((c, i) => (!c.trim() || !FILE_COLUMN_NAME.test(c) || columns.indexOf(c) !== i ? [i] : [])));
+  return new Set(columns.flatMap((c, i) => (!c.trim() || !FILE_COLUMN_NAME.test(c) || columns.indexOf(c) !== i || columns.lastIndexOf(c) !== i ? [i] : [])));
 }
 
 /** A report's checks on a preview that found nothing wrong, in one sentence. */
@@ -200,6 +204,41 @@ export function columnsFromDetect(names: readonly string[]): string[] {
   });
 }
 
+/**
+ * The columns' names once the format changed: a fixed-length column keeps the name of the one that started at the same
+ * character (a split keeps the left part's, a merge the first's), a new one gets the reader's col_NN, free; a fixed-length
+ * format set from another kind takes the names in order; any other change keeps them.
+ */
+export function namesAfter(prev: FileFormat, names: readonly string[], next: FileFormat): string[] {
+  if (next.kind !== "fixed_width") return [...names];
+  const byStart = prev.kind === "fixed_width" ? new Map(prev.columns.map((c, i) => [c.start, names[i]])) : null;
+  const kept = next.columns.map((c, i) => (byStart ? byStart.get(c.start) : names[i]));
+  const taken = new Set(kept.filter((n): n is string => n !== undefined));
+  return kept.map((n, i) => {
+    if (n !== undefined) return n;
+    const base = `col_${String(i + 1).padStart(2, "0")}`;
+    let name = base;
+    for (let k = 2; taken.has(name); k++) name = `${base}_${k}`;
+    taken.add(name);
+    return name;
+  });
+}
+
+/**
+ * Whether another sample (a date, a zip member) keeps the reading as it stands, with its names: detection reads it alike
+ * (a fixed-length format's column starts aside, which are set by hand) and, for a delimited file, into as many columns.
+ * Else the sample's own proposal replaces it.
+ */
+export function keepsReading(cur: ImportFileRead | null, detected: FileFormat, columns: number): boolean {
+  if (!cur || cur.format.kind === "report" || cur.format.kind !== detected.kind) return false;
+  if (detected.kind === "fixed_width" && cur.format.kind === "fixed_width") {
+    const { columns: _a, ...a } = cur.format;
+    const { columns: _b, ...b } = detected;
+    return canonicalJson(a) === canonicalJson(b);
+  }
+  return canonicalJson(cur.format) === canonicalJson(detected) && cur.columns.length === columns;
+}
+
 /** How many columns a format gives a row (null: as many as the sample's rows have). */
 export const formatColumns = (f: FileFormat): number | null => (f.kind === "fixed_width" ? f.columns.length : null);
 
@@ -213,6 +252,7 @@ export function readProblems(r: ImportFileRead | null): ReadErrors {
     else if (r.columns.some((c) => !FILE_COLUMN_NAME.test(c))) e.columns = "A column's name can't hold a quote, a backslash or a control character.";
     const t = r.format.totals;
     if (t?.figures.some((f) => f.measure === "sum" && !f.column)) e.format = "Pick the column each totals figure adds up.";
+    if (t?.figures.some((f) => f.where && !f.where.values.length)) e.format = "Name the codes each totals figure's filter keeps, or count every row.";
     if ([...r.format.columns, ...r.format.context].some((c) => c.type === "date" && !c.date)) e.format = "Confirm how each date column is written.";
     return e;
   }

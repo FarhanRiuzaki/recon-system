@@ -344,6 +344,16 @@ export function nameOfLabel(label: string, fallback: string): string {
 
 // ---- The total block
 
+/**
+ * What a total line totals (§8), from where a sample prints it: printed once, after the loaded kind's last record, in a
+ * whole sample: the whole file; printed more than once, with rows after it, or in a sample that skips the file's middle
+ * (it may print again there): each section above it. Detect proposes this scope and the report editor saves it, so a
+ * reading never says one thing and checks another.
+ */
+export function totalsScope(o: { printed: number; rowsAfter: boolean; complete: boolean }): "section" | "file" {
+  return o.printed === 1 && !o.rowsAfter && o.complete ? "file" : "section";
+}
+
 /** A total block's label: its first line up to the first digit, spaces collapsed, upper case ("TOTAL FREK. JUMLAH IDR"). */
 export function blockLabel(lines: readonly string[]): string {
   const first = (lines[0] ?? "").trim().replace(/\s+/g, " ");

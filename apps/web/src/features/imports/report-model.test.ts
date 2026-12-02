@@ -4,8 +4,8 @@ import { shapeOf } from "@starterkit/shared/import-report";
 import { readProblems, readSummary, reportCheckText, totalsState, unclassifiedNote } from "./file-model";
 import { totalsShort } from "./import-model";
 import {
-  addFigure, codesOf, freeName, lineNumber, mergeWithNext, readOf, readSample, removeColumn, removeFigure, reportProblems, roleLabel, setColumn, setContext, setFigure, splitColumn,
-  summaryOf, totalLines, withKind,
+  addFigure, codesOf, codesText, freeName, lineNumber, mergeWithNext, readOf, readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, roleLabel, scopedTotals,
+  scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind, withScope,
 } from "./report-model";
 
 /** A one-page report: a title, a ruler, rows of a code and an amount, a TOTAL line. */
@@ -61,7 +61,8 @@ describe("a report's columns", () => {
 
   it("the problems that keep it from saving, in words", () => {
     expect(reportProblems(format())).toEqual([]);
-    expect(reportProblems(setColumn(format(), 1, { name: "code" }))).toEqual(["Two columns are named code: give each its own name."]);
+    // the Amount figure doesn't move onto a name two columns share: it is left to pick again, never quietly reading code
+    expect(reportProblems(setColumn(format(), 1, { name: "code" }))).toEqual(["Two columns are named code: give each its own name.", "Amount: pick the column it adds up."]);
     expect(setColumn(format(), 1, { name: "sum" }).totals!.figures[1]!.column).toBe("sum");
     expect(reportProblems(setColumn(format(), 1, { type: "date" }))).toContain("amount: confirm how its dates are written.");
     expect(reportProblems(format({ totals: { match: "TOTAL", scope: "file", figures: [{ name: "Sum", at: [1], measure: "sum", scale: 1 }] } }))).toEqual(["Sum: pick the column it adds up."]);
@@ -83,7 +84,7 @@ describe("the sample and the totals", () => {
   });
 
   it("the total lines of the loaded kind's pages, with their numbers", () => {
-    expect(totalLines(sample, format())).toEqual([{ label: "TOTAL", numbers: ["2", "1,500.50"], count: 1 }]);
+    expect(totalLines(sample, format())).toEqual([{ label: "TOTAL", numbers: ["2", "1,500.50"], count: 1, rowsAfter: false, scope: "file" }]);
     expect(totalLines(sample, format({ load: "k2" }))).toEqual([]);
   });
 
@@ -108,6 +109,85 @@ describe("the sample and the totals", () => {
   });
 });
 
+describe("what the total line totals (owner 2 Dec: no choice, it follows from where the line is printed)", () => {
+  // two sections, each closed by its own TOTAL
+  const sections = { ...sample, lines: ["REPORT", "--------", "AAAA0001    1,000.00", "TOTAL 1 1,000.00", "AAAA0002      500.50", "TOTAL 1 500.50"] };
+
+  it("printed more than once: each section above it; once, after the last record: the whole file", () => {
+    expect(totalLines(sections, format())).toMatchObject([{ label: "TOTAL", count: 2, scope: "section" }]);
+    expect(scopeNote(totalLines(sections, format())[0], "file")).toBe("Totals each section above it (2 in the sample).");
+    expect(scopeNote(totalLines(sample, format())[0], "section")).toBe("Totals the whole file: printed once, after the last record.");
+    // the run reads the sections with it: 2 of 2 match
+    expect(readSample(sections, withScope(format(), sections)).outcome.totals).toMatchObject({ scope: "section", checked: 2, matched: 2 });
+  });
+
+  it("printed once with rows after it, or in a sample that skips the middle: each section above it, and says why", () => {
+    const after = { ...sample, lines: [...LINES, "AAAA0003       10.00"] };
+    expect(totalLines(after, format())).toMatchObject([{ count: 1, rowsAfter: true, scope: "section" }]);
+    expect(scopeNote(totalLines(after, format())[0], "file")).toBe("Totals the rows above it. The sample prints rows after it, which have no total of their own.");
+    const cut = { ...sample, complete: false };
+    expect(totalLines(cut, format())).toMatchObject([{ count: 1, rowsAfter: false, scope: "section" }]);
+    expect(scopeNote(totalLines(cut, format())[0], "file")).toMatch(/^Totals each section above it: the sample skips the middle of the file/);
+  });
+
+  it("the stored scope follows the line chosen; a line the sample doesn't print keeps it", () => {
+    const t = format().totals!; // stored as "file"
+    expect(scopedTotals(t, totalLines(sections, format())).scope).toBe("section");
+    expect(scopedTotals({ ...t, match: "GRAND TOTAL" }, totalLines(sections, format()))).toEqual({ ...t, match: "GRAND TOTAL" });
+    expect(scopeNote(undefined, "file")).toBe("It isn't printed on this kind's pages in the sample, so it keeps totalling the whole file. Read a sample that prints it to check.");
+    expect(withScope(format({ totals: { ...t, scope: "section" } }), sample).totals!.scope).toBe("file");
+  });
+});
+
+describe("renaming columns", () => {
+  it("a figure, a code filter and the report date follow a rename, a split part's too", () => {
+    const f = format({ totals: { match: "TOTAL", scope: "file", figures: [{ name: "Amount", at: [2], measure: "sum", column: "amount", scale: 1, where: { column: "code", values: ["A"] } }] } });
+    const r = renameRowName(f, 0, "kode");
+    expect(r.totals!.figures[0]!.where!.column).toBe("kode");
+    const split = format({ columns: [format().columns[0]!, { ...format().columns[1]!, split: { name: "rest" } }],
+      totals: { match: "TOTAL", scope: "file", figures: [{ name: "Rows", at: [1], measure: "count", scale: 1, where: { column: "rest", values: ["1"] } }] } });
+    expect(renameRowName(split, 2, "suffix").totals!.figures[0]!.where!.column).toBe("suffix");
+    const ctx = format({ context: [{ from: "REP DATE", name: "rep_date", type: "date", date: "YYYY/MM/DD" }], reportDate: "rep_date" });
+    expect(renameRowName(ctx, 2, "report_day").reportDate).toBe("report_day");
+  });
+
+  it("a name typed through another column's name never takes that column's figures", () => {
+    // code -> amount (two columns named amount) -> amount2: the Amount figure still reads the amount column
+    const f = format();
+    const dup = renameRowName(f, 0, "amount");
+    expect(dup.totals!.figures[1]!.column).toBe("amount");
+    const away = renameRowName(dup, 0, "amount2");
+    expect(away.columns.map((c) => c.name)).toEqual(["amount2", "amount"]);
+    expect(away.totals!.figures[1]!.column).toBe("amount");
+    // emptied and typed again, a column keeps its figures
+    expect(renameRowName(renameRowName(f, 1, ""), 1, "nominal").totals!.figures[1]!.column).toBe("nominal");
+  });
+});
+
+describe("another sample read over a reading", () => {
+  it("keeps the reading, changes and all, when it reads the sample too; else the sample's proposal replaces it", () => {
+    const changed = renameRowName(format(), 0, "kode");
+    const other = { ...sample, lines: ["REPORT", "--------", "BBBB0009      700.00", "TOTAL 1 700.00"] };
+    expect(readsLike(other, changed, format())).toBe(true);
+    // a report whose lines fit none of its layouts
+    // its record lines no longer fit (none allowed), where the sample's proposal reads them
+    const broken = { ...changed, unclassified: 0, kinds: [{ ...changed.kinds[0]!, lines: [{ shapes: [[0, 1, 2]] }] }, changed.kinds[1]!] };
+    expect(readsLike(sample, broken, format())).toBe(false);
+    // lines the proposal can't place either don't count against the reading
+    const odd = ["Q W E R T Y U I", "1 2 3 4 5 6 7 8 9", "ZZZZ ZZ Z ZZZ Z", "a b c d e f g h", "9 9 9 9 9 9 9 9 9 9 9", "k k k k k k k k k k k k"];
+    expect(readsLike({ ...sample, lines: [...LINES.slice(0, 3), ...odd] }, changed, format())).toBe(true);
+    // detect found other record kinds
+    expect(readsLike(other, changed, format({ kinds: [format().kinds[0]!] }))).toBe(false);
+  });
+
+  it("a codes field keeps what is typed while it says the figure's codes, else shows the figure's own", () => {
+    expect(codesText("3102, ", ["3102"])).toBe("3102, ");
+    expect(codesText("3102 3300", ["3102", "3300"])).toBe("3102 3300");
+    // a figure removed above: this field now shows another figure's codes
+    expect(codesText("3102", ["8871", "9000"])).toBe("8871, 9000");
+  });
+});
+
 describe("the feed's File tab and checks", () => {
   it("says whether the totals check is on, and why off", () => {
     expect(totalsState(null)).toMatch(/^Off: a delimited or fixed-width file/);
@@ -126,6 +206,8 @@ describe("the feed's File tab and checks", () => {
     expect(readProblems(readOf(format()))).toEqual({});
     expect(readProblems({ ...readOf(format()), columns: ["a", "a"] })).toEqual({ columns: "Give each column and context value its own name." });
     expect(readProblems(readOf(setColumn(format(), 1, { type: "date" })))).toEqual({ format: "Confirm how each date column is written." });
+    const noCodes = format({ totals: { match: "TOTAL", scope: "file", figures: [{ name: "Rows", at: [1], measure: "count", scale: 1, where: { column: "code", values: [] } }] } });
+    expect(readProblems(readOf(noCodes))).toEqual({ format: "Name the codes each totals figure's filter keeps, or count every row." });
   });
 
   it("a preview's report check and a check's totals, short", () => {

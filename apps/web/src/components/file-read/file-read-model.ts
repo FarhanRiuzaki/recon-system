@@ -34,6 +34,17 @@ export function toggleBoundary(cols: readonly Pos[], at: number): Pos[] {
   return next.map((s, i) => ({ start: s, length: (next[i + 1] ?? end) - s }));
 }
 
+/**
+ * A sample row's line as detection read it, from its cells: joined with the detected delimiter, or as they are for a
+ * fixed-length read (its cells are the line's slices).
+ */
+export function sampleLine(cells: readonly string[], detected: FileFormat | undefined): string {
+  return cells.join(detected?.kind === "delimited" ? detected.delimiter : "");
+}
+
+/** A line cut into fixed-length columns (1-based starts), as the run cuts it: the preview follows every column start changed. */
+export const cutFixed = (line: string, columns: readonly Pos[]): string[] => columns.map((c) => line.slice(c.start - 1, c.start - 1 + c.length));
+
 /** What each row of the preview is. */
 export const ROLE_LABEL: Record<Role, string> = {
   skipped: "Skipped", header: "Header", detail: "Row", record_header: "Record header", trailer: "Trailer", quarantined: "Can't be read",

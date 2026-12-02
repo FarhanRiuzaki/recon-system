@@ -1,0 +1,194 @@
+// @vitest-environment happy-dom
+// The print report's reading on screen (report-read.tsx) as the New feed wizard and the File tab use it: the Columns,
+// Rows read and Totals check cards after "Read a sample", a second sample, and the step hidden and shown again (Back).
+import { Activity, act, createElement as h, useEffect, useState } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { ImportReportDetectDto, ImportReportFormat } from "@starterkit/shared/contracts/import-report";
+import type { ImportFileRead } from "@starterkit/shared/contracts/imports";
+import { shapeOf } from "@starterkit/shared/import-report";
+import { TooltipProvider } from "@starterkit/ui/ui/tooltip";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let detect: () => ImportReportDetectDto;
+vi.mock("@/lib/client/api", () => ({
+  api: async () => detect(),
+  errorText: (e: unknown) => (e instanceof Error ? e.message : String(e)),
+}));
+const { ReportRead } = await import("./report-read");
+const { isReport } = await import("./report-model");
+
+/** Two sections of two codes and an amount, each with its TOTAL line. */
+const LINES = ["REPORT", "--------", "AAAA0001    1,000.00", "AAAA0002      500.50", "TOTAL 2 1,500.50", "AAAA0003       10.00", "TOTAL 1 10.00"];
+const FORMAT: ImportReportFormat = {
+  kind: "report", encoding: "utf-8", asa: false, page: { start: null, header: [["SEP"]] }, skip: [], contextLines: [], headerFree: [],
+  kinds: [{ id: "k1", title: "Payments", layout: "columns", pages: ["REPORT"], titles: [], lines: [{ shapes: [[...shapeOf(LINES[2]!)]] }] }],
+  load: "k1", columns: [{ name: "code", line: 0, start: 0, end: 8, type: "text" }, { name: "amount", line: 0, start: 9, end: null, type: "number" }],
+  context: [], totals: { match: "TOTAL", scope: "section", figures: [{ name: "Rows", at: [1], measure: "count", scale: 1 }, { name: "Amount", at: [2], measure: "sum", column: "amount", scale: 1 }] },
+  unclassified: 5,
+};
+const dto = (lines = LINES, format: ImportReportFormat = FORMAT): ImportReportDetectDto => ({
+  file: { name: "R.TXT", size: 100, path: "/R.TXT", from: "server" }, sample: { lines, tailFrom: null, tailLine: null, complete: true }, format,
+  kinds: [{ id: "k1", title: "Payments", layout: "columns", rows: 3, columns: format.columns, totals: format.totals, totalsNote: "", confirm: [], cards: [] }], context: [], notes: [],
+});
+
+let root: Root | null = null;
+let reads: (ImportFileRead | null)[] = [];
+let submits = 0;
+let showStep: (shown: boolean) => void = () => {};
+const errors = vi.spyOn(console, "error");
+
+/** The wizard's step as it holds the reading: in a form (Enter submits it), hidden by Back and shown again by Next/Edit. */
+function Harness() {
+  const [read, setRead] = useState<ImportFileRead | null>(null);
+  const [shown, setShown] = useState(true);
+  useEffect(() => { showStep = setShown; }, []);
+  return h(TooltipProvider, null, h("form", { onSubmit: (e: Event) => { e.preventDefault(); submits++; } },
+    h(Activity, {
+      mode: shown ? "visible" : "hidden",
+      children: h(ReportRead, {
+        read, onRead: (r: ImportFileRead) => { reads.push(r); setRead(r); }, location: { path: "/R.TXT" }, connection: { engine: "sftp" } as never,
+        idPrefix: "t", canChange: true, date: "2026-11-30", onDate: () => {},
+      }),
+    })));
+}
+
+const settle = async () => { for (let i = 0; i < 5; i++) await act(async () => { await new Promise((r) => setTimeout(r, 0)); }); };
+const byText = (sel: string, text: string) => [...document.querySelectorAll<HTMLElement>(sel)].find((x) => x.textContent?.trim() === text);
+const last = () => { const r = reads.at(-1); if (!isReport(r)) throw new Error("no report reading"); return r.format; };
+const nameInput = (i: number) => document.querySelector<HTMLInputElement>(`input[aria-label="Column ${i + 1} name"]`)!;
+/** Types into a controlled input as React sees it. */
+async function type(el: HTMLInputElement, value: string) {
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(el, value);
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await settle();
+}
+async function pick(el: HTMLSelectElement, value: string) {
+  await act(async () => { el.value = value; el.dispatchEvent(new Event("change", { bubbles: true })); });
+  await settle();
+}
+async function readSample() {
+  await act(async () => byText("button", "Read a sample")!.click());
+  await settle();
+}
+const rowCells = () => [...document.querySelectorAll('table[aria-label="Rows read from the sample"] tbody tr')].map((tr) => [...tr.querySelectorAll("td")].slice(1).map((td) => td.textContent));
+
+beforeEach(async () => {
+  detect = () => dto();
+  reads = [];
+  submits = 0;
+  errors.mockClear();
+  document.body.innerHTML = `<div id="root"></div>`;
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root!.render(h(Harness)));
+  await settle();
+});
+afterEach(async () => { await act(async () => root?.unmount()); root = null; });
+
+describe("Read the report: the columns after a sample", () => {
+  it("renames in the header of Rows read; a name typed through another column's keeps two columns and never warns", async () => {
+    await readSample();
+    expect(document.body.textContent).toContain("Rows read");
+    expect(rowCells()[0]).toEqual(["AAAA0001", "1000.00"]);
+    await type(nameInput(0), "amount");
+    // two columns named amount for a moment: still two columns of cells (no duplicate React keys), the problem named
+    expect(rowCells()[0]).toHaveLength(2);
+    expect(nameInput(0).getAttribute("aria-invalid")).toBe("true");
+    expect(document.body.textContent).toContain("Two columns are named amount: give each its own name.");
+    await type(nameInput(0), "kode");
+    expect(rowCells()[0]).toEqual(["AAAA0001", "1000.00"]);
+    expect(last().columns.map((c) => c.name)).toEqual(["kode", "amount"]);
+    expect(last().totals!.figures[1]!.column).toBe("amount"); // the Amount figure never moved onto the renamed column
+    expect(errors.mock.calls.map((c) => String(c[0]))).not.toContainEqual(expect.stringContaining("same key"));
+  });
+
+  it("a long name widens its header input instead of scrolling inside it", async () => {
+    await readSample();
+    await type(nameInput(1), "transaction_amount_in_rupiah");
+    expect(nameInput(1).style.width).toBe("calc(29ch + 1rem)");
+  });
+
+  it("a kind without rows in the sample still shows the names to rename", async () => {
+    detect = () => dto(["REPORT", "--------", "TOTAL 0 0.00"]);
+    await readSample();
+    expect(nameInput(0).value).toBe("code");
+    expect(document.body.textContent).toContain("No row of this kind in the sample.");
+  });
+
+  it("Enter in Split at character splits the column there and doesn't submit the step", async () => {
+    await readSample();
+    const at = document.querySelector<HTMLInputElement>("#t-col-at")!;
+    await type(at, "5");
+    await act(async () => { at.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true })); });
+    await settle();
+    expect(submits).toBe(0);
+    expect(last().columns.map((c) => c.name)).toEqual(["code", "code_2", "amount"]);
+  });
+
+  it("another sample that reads alike keeps every change; one that doesn't is replaced by its proposal, and says so", async () => {
+    await readSample();
+    await type(nameInput(0), "kode");
+    detect = () => dto(["REPORT", "--------", "BBBB0009      700.00", "TOTAL 1 700.00"]);
+    await readSample();
+    expect(last().columns.map((c) => c.name)).toEqual(["kode", "amount"]);
+    expect(document.body.textContent).toContain("This sample reads like the reading below, so your changes to it are kept.");
+    // the proposal on request
+    await act(async () => byText("button", "Use this sample's proposal instead")!.click());
+    await settle();
+    expect(last().columns.map((c) => c.name)).toEqual(["code", "amount"]);
+    // another report: detect finds another record kind
+    await type(nameInput(0), "kode");
+    detect = () => dto(LINES, { ...FORMAT, kinds: [{ ...FORMAT.kinds[0]!, title: "Refunds" }] });
+    await readSample();
+    expect(last().columns.map((c) => c.name)).toEqual(["code", "amount"]);
+    expect(last().kinds[0]!.title).toBe("Refunds");
+    expect(document.body.textContent).toContain("This sample doesn't read like the reading before, so its own proposal replaces it.");
+  });
+
+  it("hidden by Back and shown again, the sample, the columns and their names are as they were left", async () => {
+    await readSample();
+    await type(nameInput(0), "kode");
+    await act(async () => showStep(false));
+    await act(async () => showStep(true));
+    await settle();
+    expect(nameInput(0).value).toBe("kode");
+    expect(rowCells()[0]).toEqual(["AAAA0001", "1000.00"]);
+    expect(document.body.textContent).toContain("Each band is a column on the record's line.");
+  });
+});
+
+describe("Read the report: the totals check", () => {
+  it("no scope to choose: a line printed in each section says so, and the scope saved follows the line", async () => {
+    // detect stored "file" by mistake: the sample prints TOTAL twice, so the reading saves "section"
+    detect = () => dto(LINES, { ...FORMAT, totals: { ...FORMAT.totals!, scope: "file" } });
+    await readSample();
+    expect(document.querySelector('[role="radiogroup"][aria-label="It totals"]')).toBeNull();
+    expect(document.querySelector("#t-totals-line-note")?.textContent).toBe("Totals each section above it (2 in the sample).");
+    // any change to the totals saves the derived scope
+    await type(document.querySelector<HTMLInputElement>("#t-totals-0-name")!, "Count");
+    expect(last().totals).toMatchObject({ scope: "section", figures: [{ name: "Count" }, { name: "Amount" }] });
+  });
+
+  it("a code filter: the codes kept as typed, handed up at once, and a removed figure's codes never shown for the next", async () => {
+    await readSample();
+    await pick(document.querySelector<HTMLSelectElement>("#t-totals-0-where")!, "code");
+    const codes = () => document.querySelector<HTMLInputElement>("#t-totals-0-codes")!;
+    expect(codes()).not.toBeNull();
+    expect(document.querySelector("#t-totals-0-codes-note")?.textContent).toMatch(/^Separated by commas or spaces/);
+    await type(codes(), "AAAA0002, ");
+    expect(codes().value).toBe("AAAA0002, ");
+    expect(last().totals!.figures[0]!.where).toEqual({ column: "code", values: ["AAAA0002"] });
+    // the second figure gets its own filter, then the first figure goes: the field shows the second's codes
+    await pick(document.querySelector<HTMLSelectElement>("#t-totals-1-where")!, "code");
+    await type(document.querySelector<HTMLInputElement>("#t-totals-1-codes")!, "AAAA0001");
+    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Remove figure Rows"]')!.click());
+    await settle();
+    expect(codes().value).toBe("AAAA0001");
+    // switching the filter's column keeps the codes
+    await pick(document.querySelector<HTMLSelectElement>("#t-totals-0-where")!, "amount");
+    expect(codes().value).toBe("AAAA0001");
+  });
+});

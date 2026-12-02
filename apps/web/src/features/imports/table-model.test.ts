@@ -4,7 +4,7 @@ import { canonicalJson, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starter
 import {
   addRow, cardRefs, cardToFix, cleared, columnNameProblem, columnOf, draftOf, draftValue, EMPTY_DRAFT, editRow, editRule, errorLabels, exprIn, fromQuery, hostLayout, nextId, queryColumnOf,
   readColumn, removeRow, rowIdOf, sameSources, savedValue, setSource, sizeOf, sizeProblem, specWith, type TableDraft, tableNameProblem, toggleDedupe, toggleNormalize, typeText,
-  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText,
+  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText, withRenamedSource,
 } from "./table-model";
 
 const spec = (over: Partial<ImportDbFeedSpec> = {}): ImportDbFeedSpec => ({
@@ -270,5 +270,23 @@ describe("the dedupe key of a created table (spec 2026-11-30 §8)", () => {
     expect(correctableKeyColumns(t, key)).toEqual(["amount"]);
     expect(correctableKeyColumns(t, [...key, { column: "time", normalize: false }])).toEqual(["amount", "time"]);
     expect(correctableKeyColumns(t, key.slice(0, 2))).toEqual([]);
+  });
+});
+
+describe("withRenamedSource (a file column renamed on Read the file, the mapping already made)", () => {
+  const d = fromQuery(EMPTY_DRAFT, ["col_01", "AMT"], ["file"]);
+  const exprs = (x: TableDraft) => x.rows.map((r) => exprIn(r, "file"));
+
+  it("the sources reading the old name read the new one, step by step as it is typed, an emptied name included", () => {
+    expect(exprs(withRenamedSource(d, ["col_01", "AMT"], ["card no", "AMT"]))).toEqual(['row["card no"]', "row.AMT"]);
+    const emptied = withRenamedSource(d, ["col_01", "AMT"], ["", "AMT"]);
+    expect(exprs(withRenamedSource(emptied, ["", "AMT"], ["pan", "AMT"]))).toEqual(["row.pan", "row.AMT"]);
+  });
+
+  it("nothing moves for another sample (several names at once), a different count, or a name two columns share", () => {
+    expect(withRenamedSource(d, ["col_01", "AMT"], ["a", "b"])).toBe(d);
+    expect(withRenamedSource(d, ["col_01", "AMT"], ["col_01"])).toBe(d);
+    expect(withRenamedSource(d, ["col_01", "AMT"], ["AMT", "AMT"])).toBe(d);
+    expect(withRenamedSource(d, ["col_01", "col_01"], ["x", "col_01"])).toBe(d);
   });
 });

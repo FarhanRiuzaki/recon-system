@@ -9,7 +9,8 @@ import type {
 import type { ImportFileRead } from "@starterkit/shared/contracts/imports";
 import { FILE_COLUMN_NAME } from "@starterkit/shared/import-files";
 import {
-  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, type ReportDateForm, ReportReader, type ReportLineRole, reportRowNames,
+  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_CODES_MAX, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, type ReportDateForm, ReportReader, type ReportLineRole, reportRowNames,
+  totalsScope, unclassifiedAllowed,
 } from "@starterkit/shared/import-report";
 import type { CategorySlot } from "@starterkit/ui/ds";
 
@@ -32,15 +33,27 @@ export const loadedKind = (f: ImportReportFormat) => f.kinds.find((k) => k.id ==
 
 // ---- Columns
 
-/** Column `i` changed; a new name follows into the totals figures that read it. */
+/** Column `i` changed; a new name follows into the totals figures that read it (see `follow`). */
 export function setColumn(f: ImportReportFormat, i: number, patch: Partial<ImportReportColumn>): ImportReportFormat {
   const was = f.columns[i]?.name;
   const next = { ...f, columns: f.columns.map((c, k) => (k === i ? cleanRule({ ...c, ...patch }) : c)) };
   const now = next.columns[i]?.name;
-  if (!f.totals || was === undefined || now === undefined || was === now) return next;
-  return { ...next, totals: { ...f.totals, figures: f.totals.figures.map((g) => ({
+  return was === undefined || now === undefined ? next : follow(next, was, now);
+}
+
+/**
+ * What reads row name `was` (a totals figure's column or code filter, the report date) moved to `now`, in `f` where
+ * the rename is already made; left alone when moving would make it read another column: `was` still names one (two
+ * columns shared it while a name was typed) or `now` names two. A reference left behind shows as a problem to fix,
+ * never as a figure quietly reading the wrong column.
+ */
+function follow(f: ImportReportFormat, was: string, now: string): ImportReportFormat {
+  const names = reportRowNames(f);
+  if (was === now || names.includes(was) || names.filter((n) => n === now).length !== 1) return f;
+  const totals = f.totals && { ...f.totals, figures: f.totals.figures.map((g) => ({
     ...g, ...(g.column === was ? { column: now } : {}), ...(g.where?.column === was ? { where: { ...g.where, column: now } } : {}),
-  })) } };
+  })) };
+  return { ...f, totals, ...(f.reportDate === was ? { reportDate: now } : {}) };
 }
 /** A column's value rule without the parts its type doesn't use (a date form on a number, a split on text). */
 function cleanRule<T extends ImportReportColumn | ImportReportContext>(c: T): T {
@@ -96,17 +109,18 @@ function dropColumn(t: ImportReportTotals | null, name: string): ImportReportTot
 
 /**
  * The row's name at `i` (reportRowNames' order: each column and its split part, then the context values) renamed; the
- * totals figures and the report date that read it follow.
+ * totals figures and the report date that read it follow (see `follow`).
  */
 export function renameRowName(f: ImportReportFormat, i: number, name: string): ImportReportFormat {
+  const was = reportRowNames(f)[i];
+  if (was === undefined) return f;
   let k = 0;
   for (const [ci, c] of f.columns.entries()) {
-    if (k++ === i) return setColumn(f, ci, { name });
-    if (c.split && k++ === i) return setColumn(f, ci, { split: { name } });
+    if (k++ === i) return follow({ ...f, columns: f.columns.map((x, j) => (j === ci ? { ...x, name } : x)) }, was, name);
+    if (c.split && k++ === i) return follow({ ...f, columns: f.columns.map((x, j) => (j === ci ? { ...x, split: { name } } : x)) }, was, name);
   }
-  const ctx = f.context[i - k];
-  if (!ctx) return f;
-  return { ...f, context: f.context.map((c) => (c === ctx ? { ...c, name } : c)), ...(f.reportDate === ctx.name ? { reportDate: name } : {}) };
+  const ctx = f.context[i - k]!;
+  return follow({ ...f, context: f.context.map((c) => (c === ctx ? { ...c, name } : c)) }, was, name);
 }
 
 /** Context values: each one carried (with its name), or left out. */
@@ -166,22 +180,66 @@ export const LINE_FILTERS = ["all", "record", "total", "unclassified"] as const;
 export type LineFilter = (typeof LINE_FILTERS)[number];
 export const LINE_FILTER_LABEL: Record<LineFilter, string> = { all: "All lines", record: "Records", total: "Totals", unclassified: "Fits no layout" };
 
-/** The total lines of the loaded kind's pages in the sample: each label once, with the numbers of its first block. */
-export function totalLines(s: ImportReportDetectDto["sample"], f: ImportReportFormat): { label: string; numbers: string[]; count: number }[] {
-  const found = new Map<string, { label: string; numbers: string[]; count: number }>();
+/**
+ * A total line of the loaded kind's pages in the sample: its label, the numbers of its first block, how often it is
+ * printed, whether records follow its last block, and so what it totals (totalsScope, as detect proposes it).
+ */
+export type TotalLine = { label: string; numbers: string[]; count: number; rowsAfter: boolean; scope: "section" | "file" };
+
+/** The total lines of the loaded kind's pages in the sample, each label once. */
+export function totalLines(s: ImportReportDetectDto["sample"], f: ImportReportFormat): TotalLine[] {
+  const found = new Map<string, { label: string; numbers: string[]; count: number; last: number }>();
+  let lastRow = -1;
   const reader = new ReportReader({ ...f, totals: null }, {
-    total: (lines, _line, kinds) => {
+    row: (_row, line) => { lastRow = line; },
+    total: (lines, line, kinds) => {
       if (!kinds?.includes(f.load)) return;
       const label = blockLabel(lines);
       if (!label) return;
       const had = found.get(label);
-      if (had) had.count++;
-      else found.set(label, { label, numbers: blockNumbers(lines).map((n) => n.text), count: 1 });
+      if (had) { had.count++; had.last = line; }
+      else found.set(label, { label, numbers: blockNumbers(lines).map((n) => n.text), count: 1, last: line });
     },
   });
   s.lines.forEach((l, i) => { if (s.tailFrom !== null && i === s.tailFrom) reader.gap(); reader.push(l); });
   reader.end();
-  return [...found.values()];
+  return [...found.values()].map(({ last, ...x }) => {
+    const rowsAfter = lastRow > last;
+    return { ...x, rowsAfter, scope: totalsScope({ printed: x.count, rowsAfter, complete: s.complete }) };
+  });
+}
+
+/** What the chosen total line totals, in one sentence under its select (spec §8: the scope follows from where it is printed; `stored`: the reading's, said when the sample doesn't print the line). */
+export function scopeNote(l: TotalLine | undefined, stored: "section" | "file"): string {
+  if (!l) return `It isn't printed on this kind's pages in the sample, so it keeps totalling ${stored === "file" ? "the whole file" : "each section above it"}. Read a sample that prints it to check.`;
+  if (l.scope === "file") return "Totals the whole file: printed once, after the last record.";
+  if (l.count > 1) return `Totals each section above it (${l.count.toLocaleString("en-US")} in the sample).`;
+  if (l.rowsAfter) return "Totals the rows above it. The sample prints rows after it, which have no total of their own.";
+  return "Totals each section above it: the sample skips the middle of the file, where it may be printed again.";
+}
+
+/** Totals with the scope where its line is printed gives (`lines`: totalLines of the sample); kept when the sample doesn't print it. */
+export function scopedTotals(t: ImportReportTotals, lines: readonly TotalLine[]): ImportReportTotals {
+  const l = lines.find((x) => x.label === t.match);
+  return l && l.scope !== t.scope ? { ...t, scope: l.scope } : t;
+}
+/** A format whose totals take the scope the sample gives (scopedTotals). */
+export const withScope = (f: ImportReportFormat, s: ImportReportDetectDto["sample"]): ImportReportFormat =>
+  (f.totals ? { ...f, totals: scopedTotals(f.totals, totalLines(s, f)) } : f);
+
+/**
+ * Whether `f` still reads sample `s` as every day's check would (its page header found, no more lines fitting no layout
+ * than it allows, or than the sample's own proposal leaves) and knows the same record kinds as `proposed`: another
+ * sample (a date, a zip member) then keeps the reading as it was changed; else the sample's proposal replaces it.
+ */
+export function readsLike(s: ImportReportDetectDto["sample"], f: ImportReportFormat, proposed: ImportReportFormat): boolean {
+  const kinds = (x: ImportReportFormat) => x.kinds.map((k) => `${k.id}\u0000${k.title}\u0000${k.layout}`).join("\n");
+  if (kinds(f) !== kinds(proposed)) return false;
+  const o = readSample(s, { ...f, totals: null }, 0).outcome;
+  const nonBlank = o.lines - o.roles.blank;
+  if (f.page.start && nonBlank > 0 && o.pages === 0) return false;
+  if (o.roles.unclassified <= unclassifiedAllowed(f.unclassified, nonBlank, !!f.totals)) return true;
+  return o.roles.unclassified <= readSample(s, { ...proposed, totals: null }, 0).outcome.roles.unclassified;
 }
 
 /** The number columns a sum may add up, and every column a code filter may read. */
@@ -211,7 +269,9 @@ export const removeFigure = (t: ImportReportTotals, i: number): ImportReportTota
 };
 
 /** Codes typed as a list ("3102, 3300 3500") to a filter's values: each once, trimmed. */
-export const codesOf = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))].slice(0, 200);
+export const codesOf = (text: string): string[] => [...new Set(text.split(/[\s,;]+/).map((x) => x.trim()).filter(Boolean))].slice(0, REPORT_CODES_MAX);
+/** The codes field's text: as typed while it still says `values` (its separators and a trailing comma kept), else the values themselves. */
+export const codesText = (typed: string, values: readonly string[]): string => (codesOf(typed).join("\u0000") === values.join("\u0000") ? typed : values.join(", "));
 
 /** One line summing up a reading: "Print report: Table 1, 804 rows in the sample, 14 columns, totals check on". */
 export function summaryOf(f: ImportReportFormat, rows: number | null): string {

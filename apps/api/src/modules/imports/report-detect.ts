@@ -12,7 +12,7 @@ import type {
 } from "@starterkit/shared/contracts/import-report";
 import {
   blockLabel, blockNumbers, cleanLine, fullKey, hkey, isColumnTitles, jaccard, nameOfLabel, parseLabels, readDate, readNumber, REPORT_COLUMNS_MAX,
-  REPORT_CONTEXT_MAX, REPORT_DATE_FORMS, REPORT_FIGURES_MAX, REPORT_KINDS_MAX, type ReportDateForm, ReportReader, SEP, segments, shapeOf, skeleton, toMicro, TOTAL,
+  REPORT_CONTEXT_MAX, REPORT_DATE_FORMS, REPORT_FIGURES_MAX, REPORT_KINDS_MAX, type ReportDateForm, ReportReader, SEP, segments, shapeOf, skeleton, toMicro, TOTAL, totalsScope,
 } from "@starterkit/shared/import-report";
 import type { FILE_ENCODINGS } from "@starterkit/shared/sources";
 
@@ -552,10 +552,11 @@ export function suggestTotals(f: ImportReportFormat, sample: ReportSample): { to
   const run: Snap = { count: 0n, sums: new Map(), gaps: 0 };
   const at = new Map<string, Snap>();
   const blocks: Block[] = [];
-  let lastRelevant = -1;
+  let lastRow = -1;
   const reader = new ReportReader(f, {
-    row: (row) => {
+    row: (row, line) => {
       run.count++;
+      lastRow = line;
       for (const c of numeric) run.sums.set(c, (run.sums.get(c) ?? 0n) + (toMicro(row[c] ?? "") ?? 0n));
     },
     total: (lines, line, kinds) => {
@@ -566,7 +567,6 @@ export function suggestTotals(f: ImportReportFormat, sample: ReportSample): { to
       const sums = new Map(numeric.map((c) => [c, (run.sums.get(c) ?? 0n) - (prev.sums.get(c) ?? 0n)]));
       blocks.push({ label, line, numbers: blockNumbers(lines, f.decimal ?? "."), cut: run.gaps > prev.gaps, count: run.count - prev.count, sums });
       at.set(label, { count: run.count, sums: new Map(run.sums), gaps: run.gaps });
-      lastRelevant = blocks.length - 1;
     },
   });
   sample.lines.forEach((l, i) => {
@@ -628,7 +628,8 @@ export function suggestTotals(f: ImportReportFormat, sample: ReportSample): { to
     };
   }
   const relevant = blocks.filter((b) => b.label === best.label);
-  const scope: "section" | "file" = relevant.length === 1 && sample.complete && blocks.indexOf(relevant[0]!) === lastRelevant ? "file" : "section";
+  // the scope the report editor derives the same way from the same sample (totalsScope), so the two never disagree
+  const scope = totalsScope({ printed: relevant.length, rowsAfter: lastRow > relevant.at(-1)!.line, complete: sample.complete });
   const figures: ImportReportFigure[] = [];
   if (best.count) figures.push({ name: "Rows", at: best.count, measure: "count", scale: 1 });
   for (const x of best.sums) figures.push({ name: x.column, at: x.at, measure: "sum", column: x.column, scale: x.scale });

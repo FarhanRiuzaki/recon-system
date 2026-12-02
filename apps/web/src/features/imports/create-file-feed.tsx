@@ -10,7 +10,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { type ChangeEvent, type FormEvent, useRef, useState } from "react";
+import { Activity, type ChangeEvent, type FormEvent, useRef, useState } from "react";
 import { BlockedButton, ErrorSummary, Field, FormFooter, FormSection, Panel, RadioGroup, RequiredNote, useForm, Wizard, WizardReview } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
@@ -39,7 +39,7 @@ import { FilePreview } from "./file-preview";
 import { LOCATION_LABELS, LocationFields, ReadTheFile } from "./file-source";
 import { feedHref } from "./import-model";
 import { ScheduleFields, scheduleProblem } from "./schedule-tab";
-import { billerLayout, EMPTY_DRAFT, errorLabels, FILE_CARD, fileSpecWithDraft, type TableDraft, validateDraft } from "./table-model";
+import { billerLayout, EMPTY_DRAFT, errorLabels, FILE_CARD, fileSpecWithDraft, type TableDraft, validateDraft, withRenamedSource } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
 
 const TableMappingEditor = dynamic(() => import("./table-columns-editor").then((m) => m.TableMappingEditor), { ssr: false, loading: () => <div className="h-64" /> });
@@ -64,6 +64,8 @@ export function CreateFileFeed() {
   const qc = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
   const [step, setStep] = useState(0);
+  // Read the file stays mounted (hidden) once opened, so Back finds its sample, columns and totals as they were left
+  const [readOpened, setReadOpened] = useState(false);
   const f = useForm<SettingsValues>({ initial: { ...settingsOf(), dueTime: "15:00", graceMinutes: "60" }, schema: SETTINGS_SCHEMA, idPrefix: "nff" });
   const [sourceEdited, setSourceEdited] = useState(false);
   const [conn, setConn] = useState<ConnectionDraft>(() => connectionDraftOf());
@@ -130,8 +132,15 @@ export function CreateFileFeed() {
     setChoice("adopt");
   }
 
+  /** A new reading; a column renamed in it takes the mapping's sources that read it along (the Table and mapping step). */
+  const onRead = (r: ImportFileRead | null) => {
+    setDraft((d) => withRenamedSource(d, read?.columns ?? [], r?.columns ?? []));
+    setRead(r);
+  };
+
   const go = (to: number) => {
     setStep(to);
+    if (to === 2) setReadOpened(true);
     setError(null);
     requestAnimationFrame(() => heading.current?.focus());
   };
@@ -278,10 +287,10 @@ export function CreateFileFeed() {
               </Advanced>
             </Panel>
           )}
-          {step === 2 && (
-            <>
-              <ReadTheFile read={read} onRead={setRead} location={location} connection={typed} idPrefix="nff-read" errors={readErrors} />
-            </>
+          {(step === 2 || readOpened) && (
+            <Activity mode={step === 2 ? "visible" : "hidden"}>
+              <ReadTheFile read={read} onRead={onRead} location={location} connection={typed} idPrefix="nff-read" errors={readErrors} />
+            </Activity>
           )}
           {step === 3 && (
             <>

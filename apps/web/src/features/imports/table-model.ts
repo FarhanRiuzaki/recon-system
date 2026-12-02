@@ -262,6 +262,28 @@ export const queryColumnOf = (expr: string) => /^row\.([A-Za-z_][A-Za-z0-9_]*)$/
 /** The expression that reads query column `c` as it is. */
 export const readColumn = (c: string) => (IDENT.test(c) ? `row.${c}` : `row[${JSON.stringify(c)}]`);
 
+/**
+ * The mapping after one of the file's columns was renamed (`before` → `after`, the same columns with one name changed):
+ * every source that reads the old name as it is reads the new one. Nothing moves when more than one name changed (another
+ * sample, not a rename), or when the move would read another column: the old name still names one, or the new one two.
+ */
+export function withRenamedSource(d: TableDraft, before: readonly string[], after: readonly string[]): TableDraft {
+  if (before.length !== after.length) return d;
+  const changed = before.flatMap((n, i) => (n !== after[i] ? [i] : []));
+  if (changed.length !== 1) return d;
+  const was = before[changed[0]!]!, now = after[changed[0]!]!;
+  // an emptied name moves too (to row[""]), so the name typed next picks the sources up again
+  if (after.includes(was) || after.filter((n) => n === now).length !== 1) return d;
+  const from = readColumn(was), to = readColumn(now);
+  let moved = false;
+  const rows = d.rows.map((r) => {
+    if (!Object.values(r.exprs).some((e) => e.trim() === from)) return r;
+    moved = true;
+    return { ...r, exprs: Object.fromEntries(Object.entries(r.exprs).map(([k, e]) => [k, e.trim() === from ? to : e])) };
+  });
+  return moved ? { ...d, rows } : d;
+}
+
 /** One column per query column, named in lower case, as text, taken as it is, the same way in every card of `cards`. */
 export function fromQuery(d: TableDraft, columns: readonly string[], cards: readonly string[] = [FIRST_CARD.id]): TableDraft {
   return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: "varchar", size: "", required: false, allowed: "", exprs: everyCard(cards, readColumn(c)) })), dedupe: [] };

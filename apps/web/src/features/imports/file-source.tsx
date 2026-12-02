@@ -7,7 +7,7 @@
 // report (report-read.tsx, stage 2), and the columns' names the mapping reads.
 import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useEffect, useRef, useState } from "react";
 import { BlockedButton, ErrorSummary, Field, FormFooter, FormSection, InputAffix, Notice, Panel, RequiredNote, Segmented } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -22,8 +22,8 @@ import { useAuth } from "@/lib/client/auth-context";
 import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { feedUrl, misDate } from "./feed-api";
 import {
-  connectionBody, connectionDraftOf, columnsFromDetect, fileSpecWith, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, dueDayText, invalidNames, lookAt,
-  READ_DEFAULT, type ReadErrors, readProblems, totalsState, zipPasswordProblem,
+  connectionBody, connectionDraftOf, columnsFromDetect, fileSpecWith, keepsReading, type LocationDraft, type LocationErrors, locationDraftOf, locationExample, locationOf, locationProblems, dueDayText,
+  invalidNames, lookAt, namesAfter, READ_DEFAULT, type ReadErrors, readProblems, totalsState, zipPasswordProblem,
 } from "./file-model";
 import { ServerTest } from "./file-connection";
 import { useFeedConnection } from "./file-connection-query";
@@ -105,6 +105,11 @@ function TableRead({ read, onRead, location, feedId, connection, idPrefix, canCh
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ImportFileDetectDto | null>(null);
+  // another sample read over a reading: kept (detection reads it alike) or replaced by the sample's proposal
+  const [again, setAgain] = useState<"kept" | "replaced" | null>(null);
+  // the reading as it stands when a read answers (it may have changed while the read was on its way)
+  const latest = useRef(read);
+  useEffect(() => { latest.current = read; });
   const blocked = !location ? "Set where the file is first." : !feedId && !connection ? "Set the server first." : null;
 
   async function detect(member?: string) {
@@ -116,7 +121,13 @@ function TableRead({ read, onRead, location, feedId, connection, idPrefix, canCh
         method: "POST", body: JSON.stringify({ ...(connection ? { connection } : {}), location: lookAt(location), date, ...(member ? { member } : {}), ...(zipPassword ? { zipPassword } : {}) }),
       });
       setFound(r);
-      if (r.detect.supported && r.detect.format.kind !== "excel") onRead({ format: r.detect.format, columns: columnsFromDetect(r.detect.columns) });
+      const was = latest.current && latest.current.format.kind !== "report" ? latest.current : null;
+      if (r.detect.supported && r.detect.format.kind !== "excel") {
+        // a reading already there (changed on this page, or the saved feed's) stays, names and all, when this sample reads alike
+        const keep = keepsReading(was, r.detect.format, r.detect.columns.length);
+        setAgain(was ? (keep ? "kept" : "replaced") : null);
+        if (!keep) onRead({ format: r.detect.format, columns: columnsFromDetect(r.detect.columns) });
+      } else setAgain(null);
     } catch (e) {
       setError(errorText(e));
     } finally {
@@ -141,7 +152,9 @@ function TableRead({ read, onRead, location, feedId, connection, idPrefix, canCh
   return (
     <>
       <FileRead title="Read the file" result={result} busy={busy} error={error} format={format} canChange={canChange} kinds={["delimited", "fixed_width"]} actions={actions} names={names}
-        onChange={(f) => { if (f.kind !== "excel") onRead({ format: f, columns }); }} />
+        onChange={(f) => { if (f.kind !== "excel") onRead({ format: f, columns: namesAfter(format, columns, f) }); }} />
+      {again === "kept" && <Notice live>This sample reads like the reading above, so its column names are kept.</Notice>}
+      {again === "replaced" && <Notice live>This sample doesn&apos;t read like the reading before, so its own proposal replaces it. Check the columns and their names above.</Notice>}
       {found && <p className="text-caption text-fg-3">Sample: <span className="font-mono">{found.file.path}</span>, {found.file.size.toLocaleString("en-US")} bytes{found.zip ? ` once uncompressed` : ""}.</p>}
       {found?.zip && <SampleMember key={found.zip.member} zip={found.zip} busy={busy} onPick={(m) => void detect(m)} idPrefix={idPrefix} />}
     </>

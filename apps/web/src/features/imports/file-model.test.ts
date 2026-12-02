@@ -3,7 +3,7 @@ import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
   columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, dueDayText, fileSpecWith, invalidNames, LOCATION_DEFAULT, locationDraftOf, locationExample, locationOf, locationProblems, lookAt,
-  memberExample, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
+  keepsReading, memberExample, namesAfter, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -70,7 +70,7 @@ describe("the location and the reading", () => {
   });
 
   it("names the summary flags: empty, repeated, a quote", () => {
-    expect([...invalidNames(["a", "", "a", 'b"', "c"])]).toEqual([1, 2, 3]);
+    expect([...invalidNames(["a", "", "a", 'b"', "c"])]).toEqual([0, 1, 2, 3]); // both columns named a
   });
 
   it("detected column names become names a mapping reads: trimmed, each once, col_NN when empty", () => {
@@ -120,5 +120,32 @@ describe("testBody", () => {
 describe("lookAt", () => {
   it("keeps a location's path only, as the detect route takes it (a stage 1 offset is dropped too)", () => {
     expect(lookAt({ path: "/a/{yyyyMMdd}.txt", offsetDays: 1, readySeconds: 60 } as never)).toEqual({ path: "/a/{yyyyMMdd}.txt" });
+  });
+});
+
+describe("the columns' names as the reading changes", () => {
+  const fixed = (starts: number[], width = 12) => ({
+    kind: "fixed_width" as const, encoding: "utf-8" as const, header: false, columns: starts.map((st, i) => ({ start: st, length: (starts[i + 1] ?? width + 1) - st })),
+  });
+  const delimited = { kind: "delimited" as const, delimiter: "|", quote: null, header: false, encoding: "utf-8" as const };
+
+  it("a column start added or removed: each column keeps the name of the one starting where it starts, a new one is col_NN", () => {
+    expect(namesAfter(fixed([1, 5]), ["card", "amount"], fixed([1, 5, 9]))).toEqual(["card", "amount", "col_03"]);
+    expect(namesAfter(fixed([1, 5, 9]), ["card", "amount", "fee"], fixed([1, 9]))).toEqual(["card", "fee"]);
+    expect(namesAfter(fixed([1, 9]), ["card", "col_02"], fixed([1, 5, 9]))).toEqual(["card", "col_02_2", "col_02"]);
+    // fixed length set from a delimited reading: the names in order; a delimited one keeps them (counted on the next sample)
+    expect(namesAfter(delimited, ["a", "b", "c"], fixed([1]))).toEqual(["a"]);
+    expect(namesAfter(fixed([1, 5]), ["a", "b"], delimited)).toEqual(["a", "b"]);
+  });
+
+  it("another sample keeps the reading when detection reads it alike; else its proposal replaces it", () => {
+    const read = { format: delimited, columns: ["card", "amount"] };
+    expect(keepsReading(read, delimited, 2)).toBe(true);
+    expect(keepsReading(read, delimited, 3)).toBe(false);
+    expect(keepsReading(read, { ...delimited, delimiter: ";" }, 2)).toBe(false);
+    expect(keepsReading(null, delimited, 2)).toBe(false);
+    // a fixed-length reading keeps its hand-set column starts on a sample detection cuts otherwise
+    expect(keepsReading({ format: fixed([1, 5, 9]), columns: ["a", "b", "c"] }, fixed([1, 9]), 2)).toBe(true);
+    expect(keepsReading({ format: fixed([1, 5, 9]), columns: ["a", "b", "c"] }, { ...fixed([1, 9]), header: true }, 2)).toBe(false);
   });
 });

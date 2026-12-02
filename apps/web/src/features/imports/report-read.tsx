@@ -9,7 +9,7 @@
 // again in the browser with the run's own engine. Card numbers show in full (owner, 1 Dec: import.manage only).
 // Loaded with next/dynamic (ssr: false) so the engine and this editor stay out of the wizard's first load.
 import dynamic from "next/dynamic";
-import { useDeferredValue, useMemo, useRef, useState } from "react";
+import { type KeyboardEvent, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { BlockedButton, CategoryChip, Field, Notice, Panel, RadioGroup, Segmented, Switch } from "@starterkit/ui/ds";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
@@ -22,12 +22,14 @@ import type { ImportReportColumn, ImportReportDetectDto, ImportReportFormat, Imp
 import type { ImportFileConnectionTyped, ImportFileLocation, ImportFileRead } from "@starterkit/shared/contracts/imports";
 import { REPORT_DATE_FORMS, REPORT_UNCLASSIFIED_MAX, REPORT_UPLOAD_HEAD, REPORT_UPLOAD_MAX, REPORT_UPLOAD_TAIL, REPORT_VALUE_TYPE_LABEL, REPORT_VALUE_TYPES, type ReportDateForm, type ReportValueType, reportRowNames } from "@starterkit/shared/import-report";
 import { isZipName, resolveMember } from "@starterkit/shared/import-files";
+import { HeaderName } from "@/components/file-read/file-read";
 import { api, errorText } from "@/lib/client/api";
 import { feedUrl } from "./feed-api";
 import { invalidNames, lookAt, unclassifiedNote } from "./file-model";
 import {
-  addFigure, codesOf, dateOptions, isReport, LINE_FILTER_LABEL, LINE_FILTERS, type LineFilter, lineNumber, loadedKind, mergeWithNext, newTotals, nextOnLine, numberColumns, readOf,
-  readSample, removeColumn, removeFigure, renameRowName, reportProblems, ROLE_SLOT, roleLabel, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind,
+  addFigure, codesOf, codesText, dateOptions, isReport, LINE_FILTER_LABEL, LINE_FILTERS, type LineFilter, lineNumber, loadedKind, mergeWithNext, newTotals, nextOnLine, numberColumns, readOf,
+  readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, ROLE_SLOT, roleLabel, scopedTotals, scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf,
+  totalLines, withKind, withScope,
 } from "./report-model";
 
 // the member a zip's sample came from, and a pick of another (stage 3)
@@ -48,7 +50,12 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
   const [error, setError] = useState<string | null>(null);
   const [found, setFound] = useState<ImportReportDetectDto | null>(null);
   const [selected, setSelected] = useState(0);
+  // another sample read over a reading: whether that reading was kept (it reads the sample too) or replaced by the sample's proposal
+  const [again, setAgain] = useState<"kept" | "replaced" | null>(null);
   const picker = useRef<HTMLInputElement>(null);
+  // the reading as it stands when a read answers (it may have changed while the read was on its way)
+  const latest = useRef(read);
+  useEffect(() => { latest.current = read; });
   // a zip picked on the computer, kept on this page only so another member can be read from it
   const picked = useRef<File | null>(null);
   const format = isReport(read) ? read.format : null;
@@ -58,10 +65,24 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
   const set = (f: ImportReportFormat) => onRead(readOf(f));
   const id = (k: string) => `${idPrefix}-${k}`;
 
+  /**
+   * A sample read: detect's proposal applied, unless a reading is already there (changed on this page, or the saved
+   * feed's) and reads this sample too: then it stays, with every change made to it.
+   */
   function apply(r: ImportReportDetectDto) {
+    const was = isReport(latest.current) ? latest.current.format : null;
+    const keep = !!was && !!r.format && readsLike(r.sample, was, r.format);
     setFound(r);
+    setAgain(was && r.format ? (keep ? "kept" : "replaced") : null);
+    if (!keep) setSelected(0);
+    if (keep && was) onRead(readOf(withScope(was, r.sample)));
+    else if (r.format) onRead(readOf(r.format));
+  }
+  function takeProposal() {
+    if (!found?.format) return;
+    setAgain(null);
     setSelected(0);
-    if (r.format) onRead(readOf(r.format));
+    onRead(readOf(found.format));
   }
   async function fromServer(member?: string) {
     if (!location) return;
@@ -126,11 +147,18 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
         )}
         {found?.zip && <SampleMember key={found.zip.member} zip={found.zip} busy={!!busy} idPrefix={idPrefix}
           onPick={(m) => { if (found.zip?.file.from === "upload") { if (picked.current) void fromFile(picked.current, m); } else void fromServer(m); }} />}
+        {again === "kept" && format && (
+          <Notice live>
+            This sample reads like the reading below, so your changes to it are kept.{" "}
+            {canChange && <Button type="button" variant="link" onClick={takeProposal}>Use this sample&apos;s proposal instead</Button>}
+          </Notice>
+        )}
+        {again === "replaced" && format && <Notice live>This sample doesn&apos;t read like the reading before, so its own proposal replaces it. Check the columns and their names below.</Notice>}
         {found?.notes.map((n) => <Notice key={n}>{n}</Notice>)}
         {found && !found.format && <Notice tone="warn" live>The file doesn&apos;t read as a print report. Read it as delimited or fixed-width text instead.</Notice>}
         {format && <p className="text-body text-fg">{summaryOf(format, result ? result.outcome.rows : null)}</p>}
         {format && !found && <Notice>Read a sample to see the file line by line and change how it is read.</Notice>}
-        {problems.map((p) => <p key={p} className="text-body-sm text-down-ink">{p}</p>)}
+        {problems.map((p, i) => <p key={i} className="text-body-sm text-down-ink">{p}</p>)}
         <p className="text-caption text-fg-3">The sample shows card numbers in full: only someone who manages imports reads it, and it isn&apos;t kept.</p>
       </Panel>
 
@@ -178,7 +206,7 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
               <Select id={id("report-date")} value={format.reportDate ?? ""} disabled={!canChange}
                 onChange={(e) => { const { reportDate: _r, ...rest } = format; set(e.target.value ? { ...rest, reportDate: e.target.value } : rest); }}>
                 <option value="">None</option>
-                {format.context.filter((c) => c.type === "date").map((c) => <option key={c.name} value={c.name}>{c.from} ({c.name})</option>)}
+                {format.context.filter((c) => c.type === "date").map((c) => <option key={c.from} value={c.name}>{c.from} ({c.name})</option>)}
               </Select>
             </Field>
           </div>
@@ -190,30 +218,8 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
       )}
 
       {format && found && result && (
-        <Panel title="Rows read" description={`The first rows of ${loadedKind(format).title}: numbers without separators, dates as YYYY-MM-DD.`}>
-          <p className="mb-2 text-caption text-fg-3">These names are what the mapping reads (<span className="font-mono">row.&lt;name&gt;</span>). Select a column&apos;s name in the table&apos;s header to rename it.</p>
-          {result.rows.length ? (
-            <div className="scroll-quiet max-h-96 overflow-auto rounded-md border border-line">
-              <Table aria-label="Rows read from the sample">
-                <TableHeader className="sticky top-0 z-10 bg-card"><TableRow><TableHead>Line</TableHead>{reportRowNames(format).map((n, i) => (
-                  <TableHead key={i} className="px-1">
-                    <Input aria-label={`Column ${i + 1} name`} aria-invalid={invalid.has(i) || undefined} value={n} readOnly={!canChange} title={canChange ? "Rename this column" : undefined}
-                      onChange={(e) => set(renameRowName(format, i, e.target.value))} autoComplete="off" spellCheck={false}
-                      className={`h-7 min-w-28 border-transparent bg-transparent px-1.5 font-mono text-label shadow-none hover:border-line focus-visible:border-control-border focus-visible:bg-card ${invalid.has(i) ? "border-down-ink text-down-ink" : ""}`} />
-                  </TableHead>
-                ))}</TableRow></TableHeader>
-                <TableBody>
-                  {result.rows.map((r, i) => (
-                    <TableRow key={i}>
-                      <TableCell className="text-fg-3 tabular">{lineNumber(found.sample, r.line - 1) ?? "…"}</TableCell>
-                      {reportRowNames(format).map((n) => <TableCell key={n} className="font-mono text-body-sm whitespace-pre">{r.row[n] ?? ""}</TableCell>)}
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            </div>
-          ) : <Notice>No row of this kind in the sample. Pick another record kind, or read a sample of a date with transactions.</Notice>}
-        </Panel>
+        <RowsRead format={format} rowsFormat={deferred ?? format} rows={result.rows} sample={found.sample} invalid={invalid} canChange={canChange} idPrefix={idPrefix}
+          onRename={(i, name) => set(renameRowName(format, i, name))} />
       )}
 
       {format && found && result && (
@@ -239,6 +245,46 @@ export function ReportRead({ read, onRead, location, feedId, connection, idPrefi
         </Panel>
       )}
     </div>
+  );
+}
+
+/**
+ * The rows read from the sample under the row's names, each renamed in the table's header (what the mapping reads as
+ * `row.<name>`). The header stays when the sample has no row of the kind, so a name can still be changed.
+ */
+function RowsRead({ format, rowsFormat, rows, sample, invalid, canChange, idPrefix, onRename }: {
+  format: ImportReportFormat; rowsFormat: ImportReportFormat; rows: ReturnType<typeof readSample>["rows"]; sample: ImportReportDetectDto["sample"];
+  invalid: ReadonlySet<number>; canChange: boolean; idPrefix: string; onRename: (i: number, name: string) => void;
+}) {
+  const names = reportRowNames(format);
+  // the rows were read with `rowsFormat` (a change is read again a moment later): each cell by its place there, so a
+  // name being typed never blanks its column, and two columns briefly sharing a name stay two columns
+  const read = reportRowNames(rowsFormat);
+  return (
+    <Panel title="Rows read" description={`The first rows of ${loadedKind(format).title}: numbers without separators, dates as YYYY-MM-DD.`}>
+      <p className="mb-2 text-caption text-fg-3">These names are what the mapping reads (<span className="font-mono">row.&lt;name&gt;</span>). Select a column&apos;s name in the table&apos;s header to rename it.</p>
+      <div className="scroll-quiet max-h-96 overflow-auto rounded-md border border-line">
+        <Table aria-label="Rows read from the sample">
+          <TableHeader className="sticky top-0 z-10 bg-card"><TableRow><TableHead>Line</TableHead>{names.map((n, i) => (
+            <TableHead key={i} className="px-1">
+              <HeaderName id={`${idPrefix}-row-name-${i}`} index={i} value={n} invalid={invalid.has(i)} onChange={canChange ? onRename : undefined} />
+            </TableHead>
+          ))}</TableRow></TableHeader>
+          <TableBody>
+            {rows.length ? rows.map((r, i) => (
+              <TableRow key={i}>
+                <TableCell className="text-fg-3 tabular">{lineNumber(sample, r.line - 1) ?? "…"}</TableCell>
+                {names.map((_, k) => <TableCell key={k} className="font-mono text-body-sm whitespace-pre">{read[k] === undefined ? "" : (r.row[read[k]] ?? "")}</TableCell>)}
+              </TableRow>
+            )) : (
+              <TableRow>
+                <TableCell colSpan={names.length + 1} className="text-caption whitespace-normal text-fg-3">No row of this kind in the sample. Pick another record kind, or read a sample of a date with transactions.</TableCell>
+              </TableRow>
+            )}
+          </TableBody>
+        </Table>
+      </div>
+    </Panel>
   );
 }
 
@@ -337,6 +383,7 @@ function ColumnEditor({ format, index, column: c, confirm, card, onChange, onSel
   const layout = loadedKind(format).layout;
   const at = Number(splitAt) - 1;
   const canSplit = layout === "columns" && Number.isInteger(at) && at > (c.start ?? 0) && at < (c.end ?? Infinity);
+  const split = () => { onChange(splitColumn(format, index, at)); setSplitAt(""); };
   return (
     <fieldset disabled={!canChange} className="grid gap-4 rounded-md border border-line p-3">
       <legend className="px-1 text-label text-fg">
@@ -345,7 +392,9 @@ function ColumnEditor({ format, index, column: c, confirm, card, onChange, onSel
       </legend>
       {asks && c.type === "date" && <Notice tone="warn">{asks.why}</Notice>}
       {card && <p className="text-caption text-fg-3">Card numbers (they pass the Luhn check): loaded in full, masked in every log line.</p>}
-      <p className="text-caption text-fg-3">Rename it in the header of Rows read below.</p>
+      <p className="text-caption text-fg-3">
+        Rename it in the header of Rows read below.{layout === "columns" ? " To split it, press the character on the ruler where the new column starts, or type its position." : ""}
+      </p>
       <div className="grid gap-4 md:grid-cols-3">
         <Field id={id("type")} label="Read as">
           <Select id={id("type")} value={c.type} onChange={(e) => {
@@ -387,11 +436,13 @@ function ColumnEditor({ format, index, column: c, confirm, card, onChange, onSel
       <div className="flex flex-wrap items-end gap-2">
         {layout === "columns" && (
           <>
-            <Field id={id("at")} label="Split at character" note="Or press a character of the selected column on the ruler.">
-              <Input id={id("at")} inputMode="numeric" value={splitAt} onChange={(e) => setSplitAt(e.target.value.replace(/\D/g, ""))} className="h-8 md:w-28" />
+            <Field id={id("at")} label="Split at character">
+              {/* Enter splits here: in a form (the New feed wizard's) it would otherwise submit the step */}
+              <Input id={id("at")} inputMode="numeric" value={splitAt} onChange={(e) => setSplitAt(e.target.value.replace(/\D/g, ""))} className="h-8 md:w-28"
+                onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") { e.preventDefault(); if (canSplit) split(); } }} />
             </Field>
             <BlockedButton type="button" variant="secondary" size="sm" reason={canSplit ? null : `Type a character from ${(c.start ?? 0) + 2} to ${c.end ?? "the line's end"}.`}
-              onClick={() => { onChange(splitColumn(format, index, at)); setSplitAt(""); }}>Split column</BlockedButton>
+              onClick={split}>Split column</BlockedButton>
             <BlockedButton type="button" variant="secondary" size="sm" reason={next < 0 ? "It is the last column on its line." : null} onClick={() => onChange(mergeWithNext(format, index))}>Merge with the next column</BlockedButton>
           </>
         )}
@@ -456,7 +507,9 @@ function TotalsPanel({ format, found, result, onChange, canChange, idPrefix }: {
   const numbers = candidates.find((x) => x.label === t?.match)?.numbers ?? [];
   const names = reportRowNames(format);
   const sums = numberColumns(format);
-  const setTotals = (next: ImportReportTotals | null) => onChange({ ...format, totals: next });
+  // the scope follows from where the chosen line is printed (spec §8, as detect proposes it): never set by hand
+  const setTotals = (next: ImportReportTotals | null) => onChange({ ...format, totals: next && scopedTotals(next, candidates) });
+  const line = candidates.find((x) => x.label === t?.match);
   const positions = Array.from({ length: Math.max(numbers.length, ...(t?.figures.flatMap((g) => g.at) ?? [1])) }, (_, i) => i + 1);
   const numberLabel = (n: number) => `Number ${n}${numbers[n - 1] ? `: ${numbers[n - 1]}` : ""}`;
   return (
@@ -471,12 +524,11 @@ function TotalsPanel({ format, found, result, onChange, canChange, idPrefix }: {
         {t && (
           <>
             <div className="grid gap-4 md:grid-cols-2">
-              <Field id={id("line")} label="Total line" note={candidates.length ? "The total lines printed on this kind's pages in the sample." : "No total line on this kind's pages in the sample."}>
+              <Field id={id("line")} label="Total line" note={scopeNote(line, t.scope)}>
                 <Select id={id("line")} value={t.match} onChange={(e) => setTotals({ ...t, match: e.target.value })}>
                   {[...new Set([t.match, ...candidates.map((x) => x.label)])].map((l) => <option key={l} value={l}>{l}{candidates.find((x) => x.label === l) ? ` (${formatNumber(candidates.find((x) => x.label === l)!.count)} in the sample)` : ""}</option>)}
                 </Select>
               </Field>
-              <Segmented label="It totals" value={t.scope} onChange={(v) => setTotals({ ...t, scope: v })} options={[{ value: "section", label: "Each section" }, { value: "file", label: "The whole file" }]} />
             </div>
             {numbers.length > 0 && <p className="text-body-sm text-fg-2">Numbers on its first line in the sample: {numbers.map((n, i) => <span key={i} className="mr-3 inline-block"><span className="text-fg-3">{i + 1}.</span> <span className="font-mono">{n}</span></span>)}</p>}
             <ol className="grid gap-3">
@@ -488,7 +540,7 @@ function TotalsPanel({ format, found, result, onChange, canChange, idPrefix }: {
                       <Select id={id(`${i}-measure`)} value={g.measure === "count" ? "count" : `sum:${g.column ?? ""}`}
                         onChange={(e) => setTotals(setFigure(t, i, e.target.value === "count" ? { measure: "count" } : { measure: "sum", column: e.target.value.slice(4) }))}>
                         <option value="count">The number of rows</option>
-                        {sums.map((s) => <option key={s} value={`sum:${s}`}>The sum of {s}</option>)}
+                        {sums.map((s, k) => <option key={k} value={`sum:${s}`}>The sum of {s}</option>)}
                       </Select>
                     </Field>
                     <Field id={id(`${i}-at`)} label="With the line's">
@@ -503,19 +555,20 @@ function TotalsPanel({ format, found, result, onChange, canChange, idPrefix }: {
                       </Select>
                     </Field>
                   </div>
-                  <div className="grid items-end gap-3 md:grid-cols-[14rem_1fr_auto]">
+                  {/* the same four columns as the line above: the filter's column, its codes over two, remove at the end on the inputs' line */}
+                  <div className="grid items-start gap-3 md:grid-cols-4">
                     <Field id={id(`${i}-where`)} label="Only rows whose" optional>
                       <Select id={id(`${i}-where`)} value={g.where?.column ?? ""} onChange={(e) => setTotals(setFigure(t, i, { where: e.target.value ? { column: e.target.value, values: g.where?.values ?? [] } : undefined }))}>
                         <option value="">Every row</option>
-                        {names.map((n) => <option key={n} value={n}>{n} is one of</option>)}
+                        {names.map((n, k) => <option key={k} value={n}>{n} is one of</option>)}
                       </Select>
                     </Field>
-                    {g.where ? (
-                      <Field id={id(`${i}-codes`)} label="Codes" note="Separated by commas or spaces: the codes the total counts, when it leaves others out.">
-                        <Input id={id(`${i}-codes`)} defaultValue={g.where.values.join(", ")} onBlur={(e) => setTotals(setFigure(t, i, { where: { column: g.where!.column, values: codesOf(e.target.value) } }))} className="font-mono" />
-                      </Field>
-                    ) : <span />}
-                    <Button type="button" variant="remove" size="icon" aria-label={`Remove figure ${g.name}`} onClick={() => setTotals(removeFigure(t, i))}><Icon icon={RemoveIcon} /></Button>
+                    {g.where && (
+                      <div className="md:col-span-2">
+                        <CodesField id={id(`${i}-codes`)} values={g.where.values} onChange={(values) => setTotals(setFigure(t, i, { where: { column: g.where!.column, values } }))} />
+                      </div>
+                    )}
+                    <Button type="button" variant="remove" size="icon" aria-label={`Remove figure ${g.name}`} className="justify-self-end md:col-start-4 md:mt-6" onClick={() => setTotals(removeFigure(t, i))}><Icon icon={RemoveIcon} /></Button>
                   </div>
                 </li>
               ))}
@@ -526,5 +579,20 @@ function TotalsPanel({ format, found, result, onChange, canChange, idPrefix }: {
         )}
       </fieldset>
     </Panel>
+  );
+}
+
+/**
+ * A code filter's codes, typed as a list: kept as typed (separators, a trailing comma) while it still says the figure's
+ * codes, and each change handed up at once, so the check on the sample follows the typing and nothing waits on a blur.
+ * A figure removed above it or a filter cleared shows its own codes, never the ones typed for another.
+ */
+function CodesField({ id, values, onChange }: { id: string; values: readonly string[]; onChange: (values: string[]) => void }) {
+  const [typed, setTyped] = useState(values.join(", "));
+  return (
+    <Field id={id} label="Codes" note="Separated by commas or spaces, such as 3102, 3300. The total counts only rows with one of them.">
+      <Input id={id} value={codesText(typed, values)} autoComplete="off" spellCheck={false} className="font-mono"
+        onChange={(e) => { setTyped(e.target.value); onChange(codesOf(e.target.value)); }} />
+    </Field>
   );
 }

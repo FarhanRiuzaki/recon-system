@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type ImportReportFormat, ImportReportFormat as ImportReportFormatSchema } from "./contracts/import-report";
 import {
-  blockLabel, blockNumbers, cleanLine, ReportReader, SEP, skeleton, unclassifiedAllowed, formatMicro, maskCards, nameOfLabel, readDate, readNumber, readReportLines, readTime, reportRowNames, shapeOf, splitComposite, toMicro, valueOf,
+  blockLabel, blockNumbers, cleanLine, ReportReader, SEP, skeleton, unclassifiedAllowed, formatMicro, maskCards, nameOfLabel, readDate, readNumber, readReportLines, readTime, reportRowNames, shapeOf, splitComposite, toMicro, totalsScope, valueOf,
 } from "./import-report";
 
 describe("report values", () => {
@@ -118,6 +118,18 @@ const table = (over: Partial<ImportReportFormat> = {}): ImportReportFormat => ({
   load: "k1", columns: [{ name: "code", line: 0, start: 0, end: 8, type: "text" }, { name: "amount", line: 0, start: 9, end: null, type: "number" }],
   context: [], totals: { match: "TOTAL", scope: "file", figures: [{ name: "Rows", at: [1], measure: "count", scale: 1 }, { name: "Amount", at: [2], measure: "sum", column: "amount", scale: 1 }] },
   unclassified: 0, ...over,
+});
+
+describe("totalsScope", () => {
+  it("a line printed once after the last record of a whole sample totals the file; anything else, each section above it", () => {
+    expect(totalsScope({ printed: 1, rowsAfter: false, complete: true })).toBe("file");
+    expect(totalsScope({ printed: 445, rowsAfter: false, complete: true })).toBe("section");
+    // rows after it: it can't total them, so it totals the rows above it (and the rows after fail the check)
+    expect(totalsScope({ printed: 1, rowsAfter: true, complete: true })).toBe("section");
+    // a sample that skips the file's middle may hide more of it
+    expect(totalsScope({ printed: 1, rowsAfter: false, complete: false })).toBe("section");
+    expect(totalsScope({ printed: 0, rowsAfter: false, complete: true })).toBe("section");
+  });
 });
 
 describe("ReportRun", () => {
