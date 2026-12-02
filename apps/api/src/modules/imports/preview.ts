@@ -14,7 +14,7 @@ import { type Ctx, RateLimiter, retryText } from "../auth";
 import { ConnectorError, within } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
 import { contentHash } from "./hash";
-import { compileAll, mapRow } from "./mapping";
+import { compileAll, fileValues, mapRow } from "./mapping";
 import { validateRow } from "./rules";
 import { readDate } from "./source";
 import { deadline, feedCredential, keptName, sameFile, typedServer } from "./file-connections";
@@ -57,7 +57,7 @@ export async function preview(ctx: Ctx, spec: ImportFeedSpec, date: string, quer
     }
     result = "ok";
     const read = dated.cards[0]!;
-    const compiled = card.mapping?.length ? compileAll(card.mapping) : null;
+    const compiled = card.mapping?.length ? compileAll(card.mapping, "db_host") : null;
     if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
     const unmapped = new Map<string, number>();
     const mapped: ImportPreviewDto["mapped"] = [];
@@ -102,7 +102,7 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
   const { location, read } = spec;
   let result = "error";
   try {
-    let got: { bytes: Uint8Array; complete: boolean; path: string; size: number; kept: boolean } | { note: string } | null = null;
+    let got: { bytes: Uint8Array; complete: boolean; path: string; name: string; size: number; kept: boolean } | { note: string } | null = null;
     if (o.feedId && !o.typed) {
       const h = history();
       const [v] = await staging().select({ name: h.fileName, hash: h.fileHash, size: h.fileSize, path: h.remotePath }).from(h)
@@ -111,7 +111,7 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
       if (v && local) {
         const f = Bun.file(local);
         const bytes = new Uint8Array(await f.slice(0, PREVIEW_FILE_BYTES + 1).arrayBuffer());
-        got = { bytes: bytes.subarray(0, PREVIEW_FILE_BYTES), complete: bytes.length <= PREVIEW_FILE_BYTES, path: v.path ?? v.name, size: f.size, kept: true };
+        got = { bytes: bytes.subarray(0, PREVIEW_FILE_BYTES), complete: bytes.length <= PREVIEW_FILE_BYTES, path: v.path ?? v.name, name: v.name, size: f.size, kept: true };
       }
     }
     if (!got) {
@@ -124,18 +124,20 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
         const f = l.matches[0]!;
         const path = remotePath(l.folder, f.name);
         const head = await srv.head(path, PREVIEW_FILE_BYTES);
-        return { ...head, path, size: f.size, kept: false };
+        return { ...head, path, name: f.name, size: f.size, kept: false };
       }, stop));
     }
     if ("note" in got) { result = "no_file"; return notRead(got.note); }
     result = "ok";
     const rows = await readFileRows(bytesOf(got.bytes), read, got.complete ? Infinity : PREVIEW_COUNT_CAP, !got.complete);
-    const compiled = spec.mapping?.length ? compileAll(spec.mapping) : null;
+    const compiled = spec.mapping?.length ? compileAll(spec.mapping, "file") : null;
     if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
     const mapped: ImportPreviewDto["mapped"] = [];
     if (compiled) {
+      // the file's values as a run reads them (file.*)
+      const file = fileValues({ date, name: got.name, reportDate: rows.report?.reportDate });
       for (const raw of rows.rows.slice(0, PREVIEW_ROWS)) {
-        const m = mapRow(raw, null, compiled);
+        const m = mapRow(raw, null, compiled, file);
         mapped.push("values" in m ? { values: m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] } : { values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });
       }
     }
@@ -167,7 +169,7 @@ async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, 
   const readOf = async (src: ZipSource, name: string, password: string | null) =>
     readPackage(src, name, pkg, read, date, password, PREVIEW_COUNT_CAP, { preview: { members: PREVIEW_MEMBERS, bytes: PREVIEW_FILE_BYTES } });
   try {
-    type Got = { p: Awaited<ReturnType<typeof readOf>>; path: string; size: number; hash: string; kept: boolean } | { note: string };
+    type Got = { p: Awaited<ReturnType<typeof readOf>>; path: string; name: string; size: number; hash: string; kept: boolean } | { note: string };
     let got: Got | null = null;
     const saved = o.feedId ? await feedCredential(o.feedId) : null;
     // the kept zip of the date's imported version, when the edited location still names the same file
@@ -177,7 +179,7 @@ async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, 
         .where(and(eq(h.source, spec.historySource), eq(h.fileDate, date), eq(h.status, "IMPORTED"))).limit(1);
       const name = v ? keptName(spec, v.name, v.path) : null;
       const local = v && name ? await keptCopy(o.feedId, date, v.hash.trim(), name) : null;
-      if (v && name && local) got = { p: await readOf(fileSource(local), name, o.zipPassword ?? saved?.zipPassword ?? null), path: v.path ?? name, size: Bun.file(local).size, hash: v.hash.trim(), kept: true };
+      if (v && name && local) got = { p: await readOf(fileSource(local), name, o.zipPassword ?? saved?.zipPassword ?? null), path: v.path ?? name, name, size: Bun.file(local).size, hash: v.hash.trim(), kept: true };
     }
     if (!got) {
       const server = o.typed ? typedServer(o.typed) : saved;
@@ -189,12 +191,12 @@ async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, 
         if (problem) return { note: problem.message };
         const f = l.matches[0]!;
         const path = remotePath(l.folder, f.name);
-        return withServerZip(srv, path, async (src, hash) => ({ p: await readOf(src, f.name, password), path, size: f.size, hash: await hash(), kept: false }));
+        return withServerZip(srv, path, async (src, hash) => ({ p: await readOf(src, f.name, password), path, name: f.name, size: f.size, hash: await hash(), kept: false }));
       }, stop));
     }
     if ("note" in got) { result = "no_file"; return notRead(got.note); }
     result = got.p.unreadable ? "unreadable" : "ok";
-    return packageDto(spec, pkg, got);
+    return packageDto(spec, pkg, date, got);
   } catch (e) {
     if (e instanceof FileServerError) { result = e.kind; throw new ApiError("bad_request", e.message); }
     throw e;
@@ -203,17 +205,18 @@ async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, 
   }
 }
 
-function packageDto(spec: ImportFileFeedSpec, pkg: ImportFilePackage, g: { p: Awaited<ReturnType<typeof readPackage>>; path: string; size: number; hash: string; kept: boolean }): ImportPreviewDto {
+function packageDto(spec: ImportFileFeedSpec, pkg: ImportFilePackage, date: string, g: { p: Awaited<ReturnType<typeof readPackage>>; path: string; name: string; size: number; hash: string; kept: boolean }): ImportPreviewDto {
   const tag = pkg.take === "all";
-  // the mapping reads a row as a run does (no source_member: the run writes it beside the mapped columns)
-  const read = g.p.cards.flatMap((c) => c.rows.map((raw) => ({ member: c.name, raw })));
+  // the mapping reads a row as a run does (no source_member: the run writes it beside the mapped columns), with its
+  // member's file values (file.*: the zip's name, the member's, the member's report date)
+  const read = g.p.cards.flatMap((c) => c.rows.map((raw) => ({ member: c.name, raw, file: fileValues({ date, name: g.name, member: c.name, reportDate: c.reportDate }) })));
   const rows = read.map((x) => (tag ? { [SOURCE_MEMBER]: x.member, ...x.raw } : x.raw));
-  const compiled = spec.mapping?.length ? compileAll(spec.mapping) : null;
+  const compiled = spec.mapping?.length ? compileAll(spec.mapping, "file") : null;
   if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
   const mapped: ImportPreviewDto["mapped"] = [];
   if (compiled) {
-    for (const { member, raw } of read.slice(0, PREVIEW_ROWS)) {
-      const m = mapRow(raw, null, compiled);
+    for (const { member, raw, file } of read.slice(0, PREVIEW_ROWS)) {
+      const m = mapRow(raw, null, compiled, file);
       mapped.push("values" in m
         ? { values: tag ? { ...m.values, [SOURCE_MEMBER]: member } : m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] }
         : { values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });

@@ -4,7 +4,7 @@ import { canonicalJson, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starter
 import {
   addRow, cardRefs, cardToFix, cleared, columnNameProblem, columnOf, draftOf, draftValue, EMPTY_DRAFT, editRow, editRule, errorLabels, exprIn, fromQuery, hostLayout, nextId, queryColumnOf,
   readColumn, removeRow, rowIdOf, sameSources, savedValue, setSource, sizeOf, sizeProblem, specWith, type TableDraft, tableNameProblem, toggleDedupe, toggleNormalize, typeText,
-  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText, withRenamedSource,
+  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText, withRenamedSource, fileValueOf, suggestedFileValue,
 } from "./table-model";
 
 const spec = (over: Partial<ImportDbFeedSpec> = {}): ImportDbFeedSpec => ({
@@ -288,5 +288,18 @@ describe("withRenamedSource (a file column renamed on Read the file, the mapping
     expect(withRenamedSource(d, ["col_01", "AMT"], ["col_01"])).toBe(d);
     expect(withRenamedSource(d, ["col_01", "AMT"], ["AMT", "AMT"])).toBe(d);
     expect(withRenamedSource(d, ["col_01", "col_01"], ["x", "col_01"])).toBe(d);
+  });
+});
+
+describe("file values (file.*, a file feed's mapping)", () => {
+  it("an expression that reads one as it is names it; anything else is null", () => {
+    expect(["file.date", " file.name ", "file.member", "file.reportDate"].map(fileValueOf)).toEqual(["date", "name", "member", "reportDate"]);
+    expect(["file.dat", "file.date + row.A", "row.file", "", "file"].map(fileValueOf)).toEqual([null, null, null, null, null]);
+  });
+
+  it("a column named like one suggests it, in any case or spelling of its separators", () => {
+    expect(["file_date", "FILE_DATE", "fileDate", "file name", "src_file", "zip_member", "report_date"].map(suggestedFileValue))
+      .toEqual(["date", "date", "date", "name", "name", "member", "reportDate"]);
+    expect(["date", "ref_id", "business_date", ""].map(suggestedFileValue)).toEqual([null, null, null, null]);
   });
 });

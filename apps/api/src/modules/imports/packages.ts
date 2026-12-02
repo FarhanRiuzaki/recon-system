@@ -269,7 +269,7 @@ export async function readPackage(src: ZipSource, zip: string, pkg: ImportFilePa
     }
     rows += r.rows.length;
     out.bad += r.bad?.count ?? 0;
-    out.cards.push({ id: "file", name: m.name, columns: r.columns, rows: r.rows, capped: false });
+    out.cards.push({ id: "file", name: m.name, columns: r.columns, rows: r.rows, capped: false, reportDate: r.report?.reportDate ?? null });
     out.members.push({ name: m.name, size: m.size, rows: r.rows.length, totals: r.report?.totals?.message ?? null });
     if (r.report?.totals) totals.push({ member: m.name, totals: r.report.totals });
     out.reportDate ??= r.report?.reportDate ?? null;

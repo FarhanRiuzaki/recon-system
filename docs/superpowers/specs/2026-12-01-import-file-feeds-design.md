@@ -537,3 +537,31 @@ date D is due on D + 1, their dates stop at yesterday).
   transactions 1 Dec" (a range "30 Nov – 1 Dec"; several date columns each named).
 - **Screens.** The Due day field takes 0 to 7 ("0 when it arrives the same day as its File date"); the schedule says
   its runs take dates "up to today"; the calendar says which date is the newest.
+
+## 20. The file's own values in the mapping (owner, 2 Dec)
+
+A file feed's mapping reads the file itself besides its rows, as `file.<key>` (`FILE_MAPPING_VALUES`,
+`packages/shared/src/import-files.ts`), each a text value like `row`'s, "" (loaded as NULL) when there is none:
+
+| Value | What it is |
+| --- | --- |
+| `file.date` | The File date the file is loaded for, `YYYY-MM-DD`, as `parse_date` writes a date. |
+| `file.name` | The file's name on the server; for a zip package, the zip's name. |
+| `file.member` | The zip member the row was read from; NULL when the file isn't a zip. |
+| `file.reportDate` | The date a print report's header prints (Report date under Read the file); NULL without one. |
+
+- **One compiler, two kinds.** `compileMapping(expr, kind)` (`apps/api/src/modules/imports/mapping.ts`): a file feed's
+  compiler declares `file` as a record of exactly these keys (cel-js schema), so `file.dat` is refused when the mapping
+  is compiled, naming the four; a host feed's has no `file` and refuses it ("read only in a file feed's mapping"). Every
+  place a mapping runs passes the feed's kind: the spec check on save and on an edited spec's preview, a run's load and
+  revision, a dry run, Preview a date (a saved feed's File tab and the wizard's), and the host compare (host only).
+- **Where the values come from.** The run's own read: the date it loads, the name it listed on the server (the zip's
+  for a package), each member's name on its own rows, and each file's (each member's) report date. Preview a date reads
+  the same, from the server or the kept copy.
+- **Revisions.** The values are mapped columns like any other, so a revision compares them on the dedupe key: the same
+  file sent again changes nothing; a zip whose member was renamed updates the column that reads `file.member` on every
+  row (unlike `source_member`, which a revision leaves out of its compare, §18). A feed that wants a renamed member to
+  change nothing doesn't map `file.member`.
+- **Screens.** In Table and mapping a file feed's Source offers "The file itself" (File date, File name, Zip member,
+  Report date, each with its expression); the Expression help lists them, one line each; a column named like one
+  (`file_date`, `report_date`, `zip_member`, …) without a source is offered it in one press. A host feed offers none.

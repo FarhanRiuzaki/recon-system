@@ -20,8 +20,8 @@ function select(label: string, q: string): void {
   if (!usesDate(q)) throw bad(`${label}: filter on one MIS date with :julian_mis_date (or :mis_date).`);
 }
 
-/** One card's mapping against the table (`label` names the card). */
-function mapping(label: string, m: ImportMapping, t: ImportFeedSpec["table"]): void {
+/** One card's mapping against the table (`label` names the card); a file feed's may read `file.*`, a host feed's not. */
+function mapping(label: string, m: ImportMapping, t: ImportFeedSpec["table"], kind: ImportFeedSpec["kind"]): void {
   if (!t) throw bad(`${label}: define the target table first.`);
   const names = t.columns.map((c) => c.name);
   const stray = m.find((x) => !names.includes(x.column));
@@ -30,7 +30,7 @@ function mapping(label: string, m: ImportMapping, t: ImportFeedSpec["table"]): v
   if (twice) throw bad(`${label}: ${twice.column} is mapped twice.`);
   const unmapped = t.columns.find((c) => c.required && !m.some((x) => x.column === c.name && x.expr.trim() !== ""));
   if (unmapped) throw bad(`${label}: ${unmapped.name} is required, so it needs an expression.`);
-  const compiled = compileAll(m);
+  const compiled = compileAll(m, kind);
   if ("error" in compiled) throw bad(`${label}: ${compiled.column}: ${compiled.error}.`);
 }
 
@@ -80,7 +80,7 @@ export function checkSpec(spec: ImportFeedSpec): void {
   if (spec.kind === "file") {
     // a file feed (spec 2026-12-01): one mapping over the file's columns into its table
     tableChecks(spec.table, memberKeyAllowed(spec));
-    if (spec.mapping) mapping("Mapping", spec.mapping, spec.table);
+    if (spec.mapping) mapping("Mapping", spec.mapping, spec.table, "file");
     if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
     return;
   }
@@ -90,7 +90,7 @@ export function checkSpec(spec: ImportFeedSpec): void {
   const t = spec.table;
   tableChecks(t);
   // each card's mapping fills the one table, checked against it as a feed's one mapping was
-  for (const q of qs) if (q.mapping) mapping(qs.length === 1 ? "Mapping" : `Mapping of ${q.name}`, q.mapping, t);
+  for (const q of qs) if (q.mapping) mapping(qs.length === 1 ? "Mapping" : `Mapping of ${q.name}`, q.mapping, t, "db_host");
   if (spec.codeRules) {
     const codes = spec.codeRules.rules.map((r) => r.code);
     const dup = codes.find((c, i) => codes.indexOf(c) !== i);

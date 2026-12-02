@@ -16,8 +16,11 @@ export const misQuery = (q: string): string =>
 /** Whether a query names a date parameter (a feed's query must: one MIS date at a time). */
 export const usesDate = (q: string): boolean => /(?<!:):(julian_mis_date|mis_date)\b/.test(q.split(/'(?:[^']|'')*'/).join(""));
 
-/** One card's rows on the date: its id and name, its columns in the query's order, its rows (stopped past the cap: `capped`). */
-export type CardRead = { id: string; name: string; columns: string[]; rows: Row[]; capped: boolean };
+/**
+ * One card's rows on the date: its id and name, its columns in the query's order, its rows (stopped past the cap:
+ * `capped`). A zip member's card (a file feed's package) also has the report date its own header prints, if any.
+ */
+export type CardRead = { id: string; name: string; columns: string[]; rows: Row[]; capped: boolean; reportDate?: string | null };
 export type DateRead = { ready: false } | { ready: true; cards: CardRead[] };
 
 /**

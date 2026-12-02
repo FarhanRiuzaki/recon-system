@@ -32,9 +32,15 @@ export type Compiled = { readonly run: ParseResult };
  */
 export type ExtraFunction = { signature: string; run: (...args: never[]) => unknown };
 
+/**
+ * A variable's type: a CEL type name (`map`, `string`), or the fields of a record (each a type name): an expression may
+ * read only those fields, so a misspelt one is refused when it is compiled ("No such key"), not on the first row.
+ */
+export type CelVarType = string | Readonly<Record<string, string>>;
+
 /** An environment with these variables, the allowlisted helpers and the computed columns' steps (ingest derive, report formulas). */
-function environment(vars: readonly (readonly [string, string])[], extra: Record<string, ExtraFunction> = {}): Environment {
-  const base = vars.reduce((e, [n, t]) => e.registerVariable(n, t), new Environment({ limits: LIMITS }))
+function environment(vars: readonly (readonly [string, CelVarType])[], extra: Record<string, ExtraFunction> = {}): Environment {
+  const base = vars.reduce((e, [n, t]) => (typeof t === "string" ? e.registerVariable(n, t) : e.registerVariable({ name: n, schema: { ...t } })), new Environment({ limits: LIMITS }))
     .registerFunction("re_match(string, string): bool", (v: string, id: string) => SAFE_PATTERNS[id]!.test(v));
   // computed columns' steps, from the one table the wizard previews with; a CEL int arrives as a bigint
   const steps = Object.entries(COMPUTE_FUNCTIONS).reduce((e, [fn, f]) => e.registerFunction(
@@ -70,7 +76,7 @@ export function compileDerive(expr: string): Compiled | { error: string } {
  * A compiler for expressions over these variables, with derive's rules (length, allowlist, safe patterns, type check);
  * `extra` functions are registered and allowed for this compiler only.
  */
-export function celCompiler(vars: readonly (readonly [string, string])[], extra: Record<string, ExtraFunction> = {}): (expr: string) => Compiled | { error: string } {
+export function celCompiler(vars: readonly (readonly [string, CelVarType])[], extra: Record<string, ExtraFunction> = {}): (expr: string) => Compiled | { error: string } {
   const e = environment(vars, extra);
   const allowed = new Set([...ALLOWED_FUNCTIONS, ...Object.keys(extra)]);
   return (expr) => compileIn(e, expr, allowed);

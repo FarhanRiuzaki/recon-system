@@ -8,12 +8,12 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, FailedIcon, RemoveIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
-import { BILLER_FILE_PRESETS, type BillerKey, type FeedKind } from "@starterkit/shared/import-files";
+import { BILLER_FILE_PRESETS, type BillerKey, type FeedKind, FILE_MAPPING_VALUES, type FileMappingKey, fileRef } from "@starterkit/shared/import-files";
 import { COLUMN_TYPES, type ColumnType } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import {
-  addRow, billerLayout, type CardRef, cardToFix, cleared, type ColumnRow, type DraftErrors, editRow, exprIn, FIRST_CARD, fromQuery, hostLayout, queryColumnOf, readColumn, removeRow,
-  rowIdOf, sameSources, setSource, SIZE_LABEL, SIZE_NOTE, sizeKind, SYSTEM_COLUMNS_TEXT, type TableDraft, toggleDedupe, toggleNormalize, typeText,
+  addRow, billerLayout, type CardRef, cardToFix, cleared, type ColumnRow, type DraftErrors, editRow, exprIn, fileValueOf, FIRST_CARD, fromQuery, hostLayout, queryColumnOf, readColumn,
+  removeRow, rowIdOf, sameSources, setSource, SIZE_LABEL, SIZE_NOTE, sizeKind, suggestedFileValue, SYSTEM_COLUMNS_TEXT, type TableDraft, toggleDedupe, toggleNormalize, typeText,
 } from "./table-model";
 
 type Control = ReactElement<{ "aria-describedby"?: string; "aria-invalid"?: AriaAttributes["aria-invalid"]; "aria-required"?: AriaAttributes["aria-required"] }>;
@@ -43,6 +43,9 @@ function EditorField({ id, label, error, note, required, optional, help, childre
 }
 
 const EXPR = "__expr";
+/** A Source option that reads a file value (`\file:date` → file.date): a backslash no column name of a file has. */
+const FILE_PICK = "\\file:";
+const fileLabel = (key: FileMappingKey) => FILE_MAPPING_VALUES.find((v) => v.key === key)!.label;
 
 /** What an expression can read, behind the ⓘ of the Expression label. */
 const EXPRESSION_HELP = (
@@ -53,20 +56,31 @@ const EXPRESSION_HELP = (
   </>
 );
 
-/** The same help for a file feed: its columns and the converters its billers need (spec 2026-12-01 §9). */
+/**
+ * The same help for a file feed: its columns, the file's own values (owner, 2 Dec), one line each, and the converters
+ * its billers need (spec 2026-12-01 §9).
+ */
 const FILE_EXPRESSION_HELP = (
   <>
-    <span className="font-mono">row.col_01</span> is a column of the file, as text (<span className="font-mono">row[&quot;Ref ID&quot;]</span> for a name with spaces); <span className="font-mono">out.x</span> is a column above this one. Such as{" "}
-    <span className="font-mono">parse_date(word_at(row.col_01, 1), &quot;yyyyMMdd&quot;)</span>, <span className="font-mono">parse_time(last_word(row.col_01), &quot;HH:mm:ss|HHmmss&quot;)</span>,{" "}
-    <span className="font-mono">digits_amount(row.col_05, 2)</span> or <span className="font-mono">upper(trimmed(row.col_04))</span>. Empty: no value.
+    <span><span className="font-mono">row.col_01</span> is a column of the file, as text (<span className="font-mono">row[&quot;Ref ID&quot;]</span> for a name with spaces); <span className="font-mono">out.x</span> is a column above this one.</span>
+    <span>The file itself, as text:</span>
+    <ul className="grid gap-1">
+      {FILE_MAPPING_VALUES.map((v) => <li key={v.key}><span className="font-mono text-fg">{fileRef(v.key)}</span>: {v.text}</li>)}
+    </ul>
+    <span>
+      Such as <span className="font-mono">parse_date(word_at(row.col_01, 1), &quot;yyyyMMdd&quot;)</span>, <span className="font-mono">parse_time(last_word(row.col_01), &quot;HH:mm:ss|HHmmss&quot;)</span>,{" "}
+      <span className="font-mono">digits_amount(row.col_05, 2)</span> or <span className="font-mono">upper(trimmed(row.col_04))</span>. Empty: no value.
+    </span>
   </>
 );
 
 /** Where a column's value comes from, in words. */
 function SourceText({ expr }: { expr: string }) {
   const col = queryColumnOf(expr);
+  const file = fileValueOf(expr);
   if (!expr.trim()) return <span className="text-fg-3">Empty</span>;
   if (col) return <>From <span className="font-mono text-mono text-fg">{col}</span></>;
+  if (file) return <>{fileLabel(file)} <span className="font-mono text-mono text-fg">{fileRef(file)}</span></>;
   return <>Expression <span className="font-mono text-mono break-all text-fg">{expr}</span></>;
 }
 
@@ -311,7 +325,10 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
             const line = lineOf(r);
             const expr = line.expr;
             const col = queryColumnOf(expr);
-            const pick = col !== null && (columnsOf.includes(col) || !columnsOf.length) ? col : expr.trim() === "" ? "" : EXPR;
+            const fileValue = file ? fileValueOf(expr) : null;
+            const pick = col !== null && (columnsOf.includes(col) || !columnsOf.length) ? col : fileValue ? `${FILE_PICK}${fileValue}` : expr.trim() === "" ? "" : EXPR;
+            // a file feed's column named like a file value (file_date) without a source yet: offer that value
+            const suggest = file && expr.trim() === "" ? suggestedFileValue(r.name) : null;
             const sources = columnsOf.length ? columnsOf : col ? [col] : [];
             const size = sizeKind(r.type);
             return (
@@ -345,11 +362,25 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
                       )}
                     </>}
                     <EditorField id={`${id}-source`} label={multi ? `Source in ${card.name}` : "Source"} required={r.required} error={err("source")}
-                      note={columnsOf.length ? undefined : file ? "Read a sample of the file to pick from its columns." : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns."}>
+                      note={columnsOf.length && !suggest ? undefined : <>
+                        {columnsOf.length ? null : file ? "Read a sample of the file to pick from its columns." : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns."}
+                        {suggest && <>{columnsOf.length ? "" : " "}Its name reads like a value of the file itself:{" "}
+                          <Button type="button" variant="link" className="h-auto p-0 text-caption" onClick={() => onChange(setSource(d, r.id, card.id, fileRef(suggest)))}>
+                            Use {fileLabel(suggest)} (<span className="font-mono">{fileRef(suggest)}</span>)
+                          </Button></>}
+                      </>}>
                       <Select id={`${id}-source`} value={pick} className="md:max-w-80"
-                        onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value === EXPR ? (expr || readColumn(columnsOf[0] ?? "X")) : e.target.value ? readColumn(e.target.value) : ""))}>
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          onChange(setSource(d, r.id, card.id, v === EXPR ? (expr || readColumn(columnsOf[0] ?? "X")) : v.startsWith(FILE_PICK) ? fileRef(v.slice(FILE_PICK.length) as FileMappingKey) : v ? readColumn(v) : ""));
+                        }}>
                         <option value="">Empty</option>
-                        {sources.map((c) => <option key={c} value={c}>{c}</option>)}
+                        {file && sources.length > 0 ? <optgroup label="The file's columns">{sources.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup> : sources.map((c) => <option key={c} value={c}>{c}</option>)}
+                        {file && (
+                          <optgroup label="The file itself">
+                            {FILE_MAPPING_VALUES.map((v) => <option key={v.key} value={`${FILE_PICK}${v.key}`}>{v.label} ({fileRef(v.key)})</option>)}
+                          </optgroup>
+                        )}
                         <option value={EXPR}>An expression</option>
                       </Select>
                     </EditorField>

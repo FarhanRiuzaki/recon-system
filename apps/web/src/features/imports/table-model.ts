@@ -9,7 +9,7 @@
 //
 // A file feed (spec 2026-12-01) has one mapping: the draft has one card, FILE_CARD, and the file's columns as sources.
 import type { ImportCodeRules, ImportColumn, ImportDbFeedSpec, ImportFileFeedSpec, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
-import { BILLER_DEDUPE, BILLER_FILE_PRESETS, type BillerKey, type FeedKind, SOURCE_MEMBER, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
+import { BILLER_DEDUPE, BILLER_FILE_PRESETS, type BillerKey, type FeedKind, FILE_MAPPING_VALUES, type FileMappingKey, SOURCE_MEMBER, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import { COLUMN_NAME, type ColumnType, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, STG_TABLE_NAME, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 
 export type CodeRule = ImportCodeRules["rules"][number];
@@ -261,6 +261,22 @@ const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const queryColumnOf = (expr: string) => /^row\.([A-Za-z_][A-Za-z0-9_]*)$/.exec(expr.trim())?.[1] ?? null;
 /** The expression that reads query column `c` as it is. */
 export const readColumn = (c: string) => (IDENT.test(c) ? `row.${c}` : `row[${JSON.stringify(c)}]`);
+
+/** The file value an expression reads as it is (`file.date`: a file feed's, owner 2 Dec), or null. */
+export function fileValueOf(expr: string): FileMappingKey | null {
+  const key = /^file\.([A-Za-z]+)$/.exec(expr.trim())?.[1];
+  return FILE_MAPPING_VALUES.find((v) => v.key === key)?.key ?? null;
+}
+
+/** Column names that say which file value they hold, in lower case without separators. */
+const FILE_VALUE_NAMES: Record<string, FileMappingKey> = {
+  filedate: "date", datefile: "date", tglfile: "date", tanggalfile: "date",
+  filename: "name", namafile: "name", sourcefile: "name", srcfile: "name",
+  zipmember: "member", membername: "member", member: "member",
+  reportdate: "reportDate", tglreport: "reportDate", tanggalreport: "reportDate",
+};
+/** The file value a column named `name` likely holds (file_date: the File date), to suggest when it has no source yet; else null. */
+export const suggestedFileValue = (name: string): FileMappingKey | null => FILE_VALUE_NAMES[name.toLowerCase().replace(/[^a-z]/g, "")] ?? null;
 
 /**
  * The mapping after one of the file's columns was renamed (`before` → `after`, the same columns with one name changed):

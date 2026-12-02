@@ -62,6 +62,9 @@ describe("a feed's spec is checked on save", () => {
     [card({ mapping: [...HOST_BILLER_MAPPING, { column: "nope", expr: "row.A" }] }), "Mapping: nope isn't a column of the table."],
     [card({ mapping: HOST_BILLER_MAPPING.filter((m) => m.column !== "ref_id") }), "Mapping: ref_id is required, so it needs an expression."],
     [card({ mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "rc" ? { column: "rc", expr: "exec(row.A)" } : m)) }), "Mapping: rc: The function exec() is not allowed."],
+    // a host feed's rows come from the DWH: no file values (owner, 2 Dec)
+    [card({ mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "rc" ? { column: "rc", expr: "file.date" } : m)) }),
+      "Mapping: rc: file.date, file.name, file.member and file.reportDate are read only in a file feed's mapping: a host feed's rows come from the DWH, not a file."],
     [spec({ codeRules: { column: "TLBXX", rules: [] } }), "Code rules: the query doesn't select TLBXX."],
     [spec({ schedule: { crons: ["30 6 * * *", "30 6 * * *"], maxMinutes: 30 } }), "Schedule: a cron is listed twice."],
   ] as [ImportFeedSpec, string][])("refuses %#", async (s, why) => {
@@ -84,6 +87,11 @@ describe("a feed's spec is checked on save", () => {
 });
 
 describe("preview", () => {
+  it("an edited host spec whose mapping reads file is refused (400), as on save: no file in a host feed", async () => {
+    const r = await call("POST", "/v1/imports/feeds/preview", { token: sa, body: { date: D, spec: card({ mapping: HOST_BILLER_MAPPING.map((m) => (m.column === "rc" ? { column: "rc", expr: "file.name" } : m)) }) } });
+    expect([r.status, await message(r)]).toEqual([400, expect.stringContaining("are read only in a file feed's mapping")]);
+  });
+
   it("a date the DWH hasn't loaded is not ready, and nothing else is read", async () => {
     expect(await preview(spec())).toEqual({ ready: false, columns: [], rows: [], total: 0, capped: false, hash: null, mapped: [], unmapped: [] });
   });

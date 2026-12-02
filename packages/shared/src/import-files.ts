@@ -202,6 +202,21 @@ export function defaultFileHistorySource(name: string): string {
   return /^[A-Z]/.test(w) ? `${w}_FILE` : "";
 }
 
+/**
+ * What a file feed's mapping reads besides the row (owner, 2 Dec): `file.<key>`, each a text value like `row`'s, ""
+ * (loaded as NULL) when the file has none. A host feed's mapping has no `file`. The list the API's compiler declares and
+ * the Table and mapping screen offers, one line each.
+ */
+export const FILE_MAPPING_VALUES = [
+  { key: "date", label: "File date", text: "The date the file is loaded for, as YYYY-MM-DD." },
+  { key: "name", label: "File name", text: "The file's name on the server; for a zip, the zip's name." },
+  { key: "member", label: "Zip member", text: "The name of the zip member the row was read from; empty when the file isn't a zip." },
+  { key: "reportDate", label: "Report date", text: "The date printed in a print report's header (Report date under Read the file); empty when there is none." },
+] as const;
+export type FileMappingKey = (typeof FILE_MAPPING_VALUES)[number]["key"];
+/** The expression that reads a file value (`file.date`). */
+export const fileRef = (key: FileMappingKey): string => `file.${key}`;
+
 /** A host key as OpenSSH prints it: SHA256:<base64 without padding>. */
 export const HOST_KEY_FINGERPRINT = /^SHA256:[A-Za-z0-9+/]{43}$/;
 

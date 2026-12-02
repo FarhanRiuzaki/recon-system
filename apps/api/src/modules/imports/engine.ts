@@ -31,7 +31,7 @@ import { reportProblemMessage } from "./report-file";
 import { keepPackage, PackageBusyError, readPackage } from "./packages";
 import { fileSource } from "./zip";
 import { batchHash } from "./hash";
-import { compileAll, type CompiledMapping, mapRow } from "./mapping";
+import { compileAll, type CompiledMapping, type FileValues, fileValues, mapRow } from "./mapping";
 import { codesInTwoCards, type DateSpan, dateSpans, jakartaAt, latestDateOf, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import {
@@ -388,11 +388,15 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
   // a file feed's cards are a package's members, each read as its own file: no code rules to split them
   const twice = several && spec.kind === "db_host" ? codesInTwoCards(cards, column) : [];
   if (twice.length) throw new ImportFailure(twiceReadMessage(column, twice));
-  const mappings: { card: CardRead; compiled: CompiledMapping }[] = [];
+  const mappings: { card: CardRead; compiled: CompiledMapping; file: FileValues | null }[] = [];
   for (const card of cards) {
-    const compiled = compileAll(got.mappingOf(card.id));
+    const compiled = compileAll(got.mappingOf(card.id), spec.kind);
     if ("error" in compiled) throw new ImportFailure(`${several && spec.kind === "db_host" ? `Mapping of ${card.name}` : "Mapping"}: ${compiled.column}: ${compiled.error}.`);
-    mappings.push({ card, compiled });
+    // a file feed's rows read their file's values (file.*): a package's each with its own member and report date
+    const file = spec.kind === "file" && got.file
+      ? fileValues({ date, name: got.file.name, member: got.members ? card.name : null, reportDate: got.members ? card.reportDate : got.reportDate })
+      : null;
+    mappings.push({ card, compiled, file });
   }
   let result: Loaded | undefined;
   let noChange: NotWritten | undefined;
@@ -410,10 +414,10 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
       const withMember = got.memberColumn ? await membersReady(tx, table.name) : false;
       if (got.memberColumn === "required" && !withMember) throw new ImportFailure(PREPARE_MEMBERS_FIRST);
       const target = withMember ? { ...table, columns: [...table.columns, { name: SOURCE_MEMBER, type: "varchar" as const, required: false }] } : table;
-      for (const { card, compiled } of mappings) {
+      for (const { card, compiled, file } of mappings) {
         const where = several ? `${card.name}: ` : "";
         for (const raw of card.rows) {
-          const m = mapRow(raw, got.codeRules, compiled);
+          const m = mapRow(raw, got.codeRules, compiled, file);
           if ("unmapped" in m) { problems.set(m.unmapped, (problems.get(m.unmapped) ?? 0) + 1); continue; }
           if ("error" in m) { invalid.push(where + m.error); continue; }
           const errors = validateRow(m.values, table);

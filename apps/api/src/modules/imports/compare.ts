@@ -70,7 +70,7 @@ export async function compareDate(on: Tx, feed: FeedRow, date: string, st: Tx = 
   if (twice.length) differences.push(twiceReadMessage(column, twice));
   const ours = new Map<string, Record<string, string | null>>();
   for (const card of cards) {
-    const compiled = compileAll(spec.queries?.find((q) => q.id === card.id)?.mapping ?? []);
+    const compiled = compileAll(spec.queries?.find((q) => q.id === card.id)?.mapping ?? [], "db_host");
     if ("error" in compiled) throw new Error(`Mapping of ${card.name}: ${compiled.column}: ${compiled.error}`);
     for (const raw of card.rows) {
       const m = mapRow(raw, spec.codeRules, compiled);

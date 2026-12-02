@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { ImportFeedSpec } from "@starterkit/shared/contracts/imports";
 import { TooltipProvider } from "@starterkit/ui/ui/tooltip";
 import { TableMappingEditor, type TableMappingEditorProps } from "./table-columns-editor";
-import { draftOf, exprIn, type TableDraft, validateDraft, withCard } from "./table-model";
+import { draftOf, exprIn, FILE_CARD, type TableDraft, validateDraft, withCard } from "./table-model";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -154,5 +154,40 @@ describe("TableMappingEditor", () => {
     expect(el.textContent).toContain("From TLBF15");
     await click(el.querySelectorAll<HTMLElement>('[role="radio"]')[1]);
     expect(el.textContent).toContain("From TLBDS1");
+  });
+
+  it("a file feed's source offers the file's own values (file.*), one per option; a host feed's doesn't", async () => {
+    const start = draftOf({ ...SPEC, queries: [{ id: FILE_CARD.id, name: FILE_CARD.name, query: "", mapping: [{ column: "ref_id", expr: "row.col_01" }] }] } as unknown as ImportFeedSpec);
+    const el = await render({ start, kind: "file", cards: [FILE_CARD], queryColumns: { file: ["col_01", "col_02"] } });
+    await click(button(el, /Edit\s*remark/));
+    const select = el.querySelector<HTMLSelectElement>("#tm-c3-source")!;
+    const group = [...select.querySelectorAll("optgroup")].find((g) => g.label === "The file itself")!;
+    expect([...group.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["File date (file.date)", "File name (file.name)", "Zip member (file.member)", "Report date (file.reportDate)"]);
+    const member = [...select.options].find((o) => o.textContent === "Zip member (file.member)")!;
+    await act(async () => { select.value = member.value; select.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(exprIn(seen.last.rows[2]!, "file")).toBe("file.member");
+    expect(select.value).toBe(member.value);
+    expect(el.textContent).toContain("Source: Zip member file.member");
+    act(() => root?.unmount());
+    const host = await render();
+    await click(button(host, /Edit\s*remark/));
+    expect(host.querySelector("#tm-c3-source optgroup")).toBeNull();
+    expect(host.querySelector("#tm-c3-source")!.textContent).not.toContain("file.");
+  });
+
+  it("a file feed's column named like a file value (file_date) without a source is offered it", async () => {
+    const start = draftOf({ ...SPEC, queries: [{ id: FILE_CARD.id, name: FILE_CARD.name, query: "", mapping: [] }] } as unknown as ImportFeedSpec);
+    const el = await render({ start, kind: "file", cards: [FILE_CARD], queryColumns: { file: ["col_01"] } });
+    await click(button(el, /^Add column$/));
+    const input = el.querySelector<HTMLInputElement>("#tm-c4-name")!;
+    expect(button(el, /^Use File date/)).toBeUndefined();
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "file_date");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    expect(el.querySelector("#tm-c4-source-note")!.textContent).toContain("Its name reads like a value of the file itself");
+    await click(button(el, /^Use File date \(file\.date\)$/));
+    expect(exprIn(seen.last.rows[3]!, "file")).toBe("file.date");
+    expect(button(el, /^Use File date/)).toBeUndefined();
   });
 });
