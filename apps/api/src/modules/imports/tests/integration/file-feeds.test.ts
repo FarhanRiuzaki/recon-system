@@ -2,7 +2,7 @@
 // FTP or SFTP server (in-process test servers, test/helpers/file-servers.ts) and loads it through the shared engine. The
 // routes (guard, 400, 404, the secret never answered, the host key pinned), the location (wildcard, missing, several,
 // still being written), the kept file and its purge, the refusals retried and counted, identical and changed files, a
-// date signed off, and import-biller's parity on its KAI layout (same keys, values and history).
+// date signed off in a recon (revised like any other), and import-biller's parity on its KAI layout (same keys, values and history).
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, stat, utimes, mkdir, writeFile } from "node:fs/promises";
@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ImportFeedDto, ImportFileConnectionDto, ImportFileDetectDto, ImportFileFeedSpec, ImportFileTestDto, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
-import { CONNECTION_FAILED, FILE_CHANGED, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
+import { CONNECTION_FAILED, FILE_CHANGED } from "@starterkit/shared/imports";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import { asc, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
@@ -409,7 +409,7 @@ describe("versions of a date", () => {
     expect(after.attention.some((a) => a.kind === "file_changed")).toBe(false);
   });
 
-  it("a date a recon reading the table signed off isn't changed by a new file: SKIPPED, nothing written", async () => {
+  it("a date a recon reading the table signed off is revised by a new file like any other (owner, 2 Dec: each source keeps it final)", async () => {
     const f = await feedOf();
     await ftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE);
     expect(await processDate(db, f, D, manual)).toBe("SUCCESS");
@@ -422,9 +422,9 @@ describe("versions of a date", () => {
     await db.insert(reconSourceUses).values({ spaceId: S, configId: cfg, sourceSpaceId: S, sourceId: src, field: "business_date", configName: "rekon_kai" });
     await db.insert(reconDays).values({ spaceId: S, configId: cfg, businessDate: D, status: "signed", preparedAt: new Date(), signedAt: new Date() });
     await ftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE.replace("500000", "1"));
-    expect(await processDate(db, f, D, manual)).toBe("SKIPPED");
-    expect((await checks()).at(-1)!.message).toBe(`${SIGNED_OFF_REASON} Nothing was written.`);
-    expect((await stg()).find((r) => r.ref_id === "1213675062778")!.amount).toBe("500000.00");
+    expect(await processDate(db, f, D, manual)).toBe("SUCCESS");
+    expect((await checks()).at(-1)).toMatchObject({ result: "imported", inserted: 1, deleted: 1 }); // the amount is in the dedupe key
+    expect((await stg()).filter((r) => r.ref_id === "1213675062778").map((r) => r.amount).sort()).toEqual(["1.00", "500000.00"]);
   });
 });
 

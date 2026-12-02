@@ -38,12 +38,11 @@ describe("running dates: each date's plan from its state, the choice on a feed's
       .toEqual(["load", "load", "load", "load", "retry", "revise", "revise", "revise"]);
     expect([datesLabel([{ date: "2026-11-29" }]), datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }])]).toEqual(["29 Nov", "2 MIS dates"]);
   });
-  it("dayBlock: not due after yesterday, nothing before the first MIS date, a held batch released first, a day signed off in a recon", () => {
+  it("dayBlock: not due after yesterday, nothing before the first MIS date, a held batch released first; a day a recon signed off is choosable (owner, 2 Dec)", () => {
     expect(dayBlock({ date: "2026-11-30", state: null }, "2026-11-29", null)).toBe("Not due yet: yesterday is the newest MIS date.");
     expect(dayBlock({ date: "2026-11-01", state: null }, "2026-11-29", null)).toBe("Before the feed's first MIS date.");
     expect(dayBlock({ date: "2026-11-20", state: "missing" }, "2026-11-29", "2026-11-20")).toContain("Release it");
     expect(dayBlock({ date: "2026-11-20", state: "imported" }, "2026-11-29", null)).toBeNull();
-    expect(dayBlock({ date: "2026-11-20", state: "imported", signedOff: true }, "2026-11-29", null)).toBe("Signed off in a recon: final.");
   });
   it("pickDays: a press toggles a day; Shift chooses every choosable day from the last pressed; other months stay", () => {
     const days = ["01", "02", "03", "04", "05"].map((d, i) => ({ date: `2026-11-${d}`, state: i === 0 ? null : ("missing" as const) }));
@@ -109,7 +108,7 @@ describe("arrivalText: a feed's last arrival as the date and clock time (WIB)", 
 
 describe("the month calendar", () => {
   const days = (month: string, n: number, state: ImportCalendarDayDto["state"] = "imported"): ImportCalendarDayDto[] =>
-    Array.from({ length: n }, (_, i) => ({ date: `${month}-${String(i + 1).padStart(2, "0")}`, state, rows: null, at: null, message: null, signedOff: false }));
+    Array.from({ length: n }, (_, i) => ({ date: `${month}-${String(i + 1).padStart(2, "0")}`, state, rows: null, at: null, message: null }));
   it("shiftMonth crosses years", () => {
     expect([shiftMonth("2026-01", -1), shiftMonth("2026-12", 1), shiftMonth("2026-11", 0)]).toEqual(["2025-12", "2027-01", "2026-11"]);
   });

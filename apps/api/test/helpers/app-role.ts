@@ -10,7 +10,7 @@ import { budget } from "./perf";
 /**
  * Switches `tx`, until it ends, to `recon_app_probe` (NOLOGIN, no BYPASSRLS, DML on every table of the current schema and of pgboss,
  * EXECUTE on recon_ensure_month_partitions, recon_analyze_month_partitions, recon_analyze_table, recon_source_day_closed,
- * recon_connector_used_by, recon_source_due, recon_category_used_by, recon_tables_read, recon_pull_refusals, recon_table_days_signed and recon_source_closed_days as db:migrate grants APP_DB_ROLE), creating it when missing. Temp tables get no grant from here: a test grants on its own.
+ * recon_connector_used_by, recon_source_due, recon_category_used_by, recon_tables_read, recon_pull_refusals and recon_source_closed_days as db:migrate grants APP_DB_ROLE), creating it when missing. Temp tables get no grant from here: a test grants on its own.
  */
 export async function asAppRole(tx: Tx): Promise<void> {
   await tx.execute(sql.raw(`do $$
@@ -31,7 +31,6 @@ begin
   execute format('grant execute on function %I.recon_category_used_by(uuid[]) to recon_app_probe', current_schema());
   execute format('grant execute on function %I.recon_tables_read(text[]) to recon_app_probe', current_schema());
   execute format('grant execute on function %I.recon_pull_refusals(text, text, timestamptz) to recon_app_probe', current_schema());
-  execute format('grant execute on function %I.recon_table_days_signed(text, text[], date[]) to recon_app_probe', current_schema());
   execute format('grant execute on function %I.recon_source_closed_days(uuid, uuid, date) to recon_app_probe', current_schema());
   -- pg-boss's tables, as db:migrate grants APP_DB_ROLE: a run queues its dashboard rollup in its own transaction
   if exists (select 1 from pg_namespace where nspname = 'pgboss') then

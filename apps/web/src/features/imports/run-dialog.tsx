@@ -37,9 +37,8 @@ export function queuedText(feedName: string, s: Pick<ImportRunStartedDto, "dates
 /**
  * Runs chosen MIS dates of one feed, now (POST …/run, DEC-067): one action whatever each date's state. The dialog asks
  * the API what the run would do (GET …/run-plan: each date loaded, failed and loaded again, revised (spec 2026-11-30
- * §8: read again, only what changed written, rows the DWH no longer has marked deleted), held, or signed off in a
- * recon), so it shows exactly that, and why it can't run yet, if so (setup, a table not prepared for revisions, a date
- * signed off). A Dry run switch reads, checks and compares, writing nothing (its counts land in the date's checks).
+ * §8: read again, only what changed written, rows the DWH no longer has marked deleted) or held), so it shows exactly
+ * that, and why it can't run yet, if so (setup, a table not prepared for revisions). A Dry run switch reads, checks and compares, writing nothing (its counts land in the date's checks).
  * Start queues one run of exactly those dates; a revision, which may mark rows deleted, is confirmed first (the shared
  * confirmation, with its impact). The run is then followed (run-watch) until it ends, its result a toast. The same
  * dialog on a feed's calendar and in Needs attention, so the user stays where they are. A failure stays in the dialog.
@@ -61,11 +60,9 @@ export function RunDialog({ feedId, feedName, kind, dates, onClose, onStarted }:
   const stateOf = new Map(dates.map((d) => [d.date, d.state]));
   const plan = q.data?.plan ?? [];
   const revised = plan.filter((p) => p.plan === "revise").map((p) => p.date);
-  const signed = plan.filter((p) => p.plan === "signed_off").map((p) => p.date);
   const revising = revised.length > 0 && !dryRun;
   const reason = tooMany ? `A run takes at most ${RUN_DATES_MAX} ${term.plural}; ${dates.length} are chosen. Choose fewer.`
-    : q.data?.blocked ?? (!q.data ? "Reading what the run would do with each date."
-      : signed.length ? `${signed.map(day).join(", ")} ${signed.length === 1 ? "is" : "are"} signed off in a recon: leave ${signed.length === 1 ? "it" : "them"} out of the run. A signed-off date is final.` : null);
+    : q.data?.blocked ?? (!q.data ? "Reading what the run would do with each date." : null);
 
   /** Queues the run; throws for the confirmation, which shows the failure itself. */
   async function send() {
@@ -103,8 +100,8 @@ export function RunDialog({ feedId, feedName, kind, dates, onClose, onStarted }:
                           <span className="w-16 text-body-sm tabular text-fg">{day(p.date)}</span>
                           {state ? <StatusChip {...dateChip(state)} /> : <span className="text-caption text-fg-3">Not loaded</span>}
                         </span>
-                        <span className={p.plan === "signed_off" ? "text-caption text-down-ink" : "text-caption text-fg-3"}>
-                          {dryRun && p.plan !== "signed_off" && p.plan !== "held" ? "Read, checked and compared with what is loaded; nothing is written." : PLAN_TEXT[p.plan]}
+                        <span className="text-caption text-fg-3">
+                          {dryRun && p.plan !== "held" ? "Read, checked and compared with what is loaded; nothing is written." : PLAN_TEXT[p.plan]}
                         </span>
                       </li>
                     );

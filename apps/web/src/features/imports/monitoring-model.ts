@@ -2,7 +2,7 @@
 // a feed's path and strip in words, punctuality, a feed's last arrival and a feed's month calendar. No React: the screens
 // and their tests read it.
 import type { ImportAttentionDto, ImportCalendarDayDto, ImportFeedPath, ImportMonitorFeedDto, ImportPunctualityDto } from "@starterkit/shared/contracts/imports";
-import { DATE_STATES, type DateState, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
+import { DATE_STATES, type DateState, type RunPlan } from "@starterkit/shared/imports";
 import { appDate, appDayStart, formatDate, formatDateTime, formatNumber, formatPercent, formatTime, LOCALE, plural } from "@starterkit/ui/lib/format";
 import { dateChip } from "./import-model";
 import { batchDateTerm, type BatchDateTerm } from "@starterkit/shared/import-files";
@@ -27,8 +27,8 @@ export type ReleaseTarget = { feedId: string; feedName: string } & ({ run: { id:
 
 /** A date to run and its state as the screen knows it (null = nothing judged: not loaded). */
 export type RunDate = { date: string; state: DateState | null };
-/** What a run will do with a date of this state, as the API plans it (RUN_PLANS; `held` and `signed_off` are the API's to find). */
-export function planOf(state: DateState | null): Exclude<RunPlan, "held" | "signed_off"> {
+/** What a run will do with a date of this state, as the API plans it (RUN_PLANS; `held` is the API's to find). */
+export function planOf(state: DateState | null): Exclude<RunPlan, "held"> {
   if (state === "failed") return "retry";
   if (state === "imported" || state === "late" || state === "rerun") return "revise";
   return "load";
@@ -39,7 +39,6 @@ export const PLAN_TEXT: Record<RunPlan, string> = {
   retry: "Read again after its failed load; if it was loaded before, only what changed is written.",
   revise: "Read again: changed rows updated, new ones added, rows the DWH no longer has marked deleted.",
   held: "A batch of it is still loading: the run skips it while that batch is live.",
-  signed_off: SIGNED_OFF_REASON,
 };
 /** The dates of a run in words: "27 Nov", or "3 MIS dates". */
 /** The batch date a host feed's screens say (MIS date); a file feed's say File date (batchDateTerm); lists mixing both say date. */
@@ -172,12 +171,11 @@ export const monthLabel = (month: string) => monthFmt.format(Date.parse(`${month
 
 /**
  * Why a calendar day can't be chosen for a run, or null: a day after yesterday isn't due, one before the feed's first MIS
- * date has nothing to load (both have no state), a day whose batch a stopped run holds is released first, and a day a
- * recon reading the feed signed off waits for a rerun request there (spec 2026-11-30 §8).
+ * date has nothing to load (both have no state), and a day whose batch a stopped run holds is released first. A day a
+ * recon signed off can be chosen like any other (owner, 2 Dec): each source reading the table keeps it final.
  */
-export function dayBlock(x: { date: string; state: DateState | null; signedOff?: boolean }, newest: string, lockDate: string | null, term: BatchDateTerm = HOST_TERM): string | null {
+export function dayBlock(x: { date: string; state: DateState | null }, newest: string, lockDate: string | null, term: BatchDateTerm = HOST_TERM): string | null {
   if (x.date === lockDate) return "A run that stopped holds a batch of this date. Release it from the date's details first.";
-  if (x.signedOff) return SIGNED_OFF_REASON;
   if (x.state) return null;
   return x.date > newest ? `Not due yet: yesterday is the newest ${term.lower}.` : `Before the feed's first ${term.lower}.`;
 }

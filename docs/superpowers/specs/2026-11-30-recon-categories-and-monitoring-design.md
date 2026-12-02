@@ -144,16 +144,24 @@ must not change a transaction's identity, or the sources reading the stg table (
   (`deleted_at`), never removed. History records the version with its counts (changed, added, deleted).
 - **Downstream**: sources read only rows whose `updated_at` moved, so a change supersedes the old record (same `uuid`)
   and a soft delete voids it (new support in Sources); recon reopens the matches of replaced or voided records at its
-  next run (REC-FUT-15, to verify). A business date signed off in a recon isn't changed: the revision waits as a
-  pending change needing a rerun request.
+  next run (REC-FUT-15, to verify). A business date signed off in a recon isn't changed **there**: each source
+  quarantines the change (see the 2 Dec decision below), until a rerun request reopens the date in that recon.
 - **Seen in Monitoring**: a date's versions and their diff; rolling a date back = applying an earlier version the same
   way.
 - **Decisions, 30 Nov (later):** the dedupe key only (no whole-row fallback): the developer or user must know and set
-  it; a run of an IMPORTED date updates only the rows that changed. A business date **signed off** in any recon reading
-  the feed's table can't be run from the feed (as recon and source rollbacks already refuse it). Recon: automatic
+  it; a run of an IMPORTED date updates only the rows that changed. ~~A business date **signed off** in any recon reading
+  the feed's table can't be run from the feed~~ (replaced 2 Dec, below). Recon: automatic
   matches whose record was replaced are reversed and paired again at the recon's next run (REC-FUT-15, live since
   22 Nov); a **manual** match: deleted record → reversed; changed → kept, counted in the run log (owner, 30 Nov; no
   flag on the Operation result).
+- **Decision, 2 Dec: the sign-off lock lives at the source, not at the feed.** One feed's stg table can serve several
+  recons, each through its own source (one source = one recon), so a date signed off in recon A must not stop the feed
+  reading that date again for recon B. The feed loads, retries, revises or holds a signed-off date like any other (Run
+  plans `load` / `retry` / `revise` / `held`; the calendar lets it be chosen; scheduled runs don't skip it). Each source
+  keeps its own recons' signed-off business dates final: a row of such a date is quarantined ("Business date … is
+  signed off in a recon, so it is final: this row was not stored", REC-FUT-16 at the source) and its records stay as
+  they are; recon intake leaves signed-off days alone. The feed-level check (`recon_table_days_signed`, drizzle/0094)
+  is dropped (drizzle/0103).
 - **Built, 30 Nov (Sources and recon side):** a mutable source's version may name a `deleted_when` column (stg:
   `deleted_at`). A row read with a value there adds no record: its raw row is stored as the tombstone that voids the
   key's current record (`superseded_by` = the tombstone's id); a deleted row whose key has no record stores nothing; read

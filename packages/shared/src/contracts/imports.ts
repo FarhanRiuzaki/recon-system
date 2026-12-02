@@ -519,8 +519,6 @@ export const ImportCalendarDayDto = z.object({
   rows: z.number().int().nullable(),
   at: z.string().nullable(),
   message: z.string().nullable(),
-  /** A recon reading the feed's table signed off a business date the day's rows carry: it can't run (SIGNED_OFF_REASON). */
-  signedOff: z.boolean(),
 });
 export type ImportCalendarDayDto = z.infer<typeof ImportCalendarDayDto>;
 
@@ -679,8 +677,8 @@ export type ImportSchedulerBody = z.infer<typeof ImportSchedulerBody>;
  * POST …/run: one run, now, of exactly these MIS dates (any of them, in any order; at most RUN_DATES_MAX; each from the
  * feed's first MIS date to yesterday, WIB). Whatever each date's state: not loaded = loaded, FAILED = read again,
  * IMPORTED or RERUN = revised (read again and compared on the dedupe key: changed rows updated, new ones added, missing
- * ones marked deleted). A date signed off in a recon is refused. `dryRun`: each date read, checked and compared, nothing
- * written.
+ * ones marked deleted). A date signed off in a recon runs too: each source reading the table keeps its own signed-off
+ * business dates final. `dryRun`: each date read, checked and compared, nothing written.
  */
 export const ImportRunBody = z.strictObject({
   dates: z.array(isoDate).min(1).max(RUN_DATES_MAX).refine((d) => new Set(d).size === d.length, "Each date once."),

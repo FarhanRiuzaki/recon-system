@@ -272,7 +272,6 @@ const SECURITY_DEFINER: Record<string, string> = {
   recon_category_used_by: "how many recons of any space use a global Recon category: (category_id, count) only, no recon or space data (drizzle/0086)",
   recon_tables_read: "which of the given staging table names a published source of any space reads: the names only, no source, space or spec (drizzle/0088)",
   recon_pull_refusals: "source pulls of every space to one host and database over the last hour, day and week: counts and the latest refused pull's start only (drizzle/0088)",
-  recon_table_days_signed: "which of the given (column, business date) pairs of a staging table a recon of any space reading it signed off: the pairs asked only, no recon, source, space or spec (drizzle/0094)",
   recon_source_closed_days: "the business dates of a source a recon of any space using it signed off: dates only, no recon, space or spec (drizzle/0096)",
   recon_source_due: "when a source's dates are due by the recons reading it in every space: (source_id, min grace, min deadline, min last scheduled run) only, no recon or space data (drizzle/0068, 0078)",
 };

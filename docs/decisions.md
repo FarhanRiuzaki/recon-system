@@ -969,3 +969,16 @@ melebar). Monitoring Import didesain ulang: ringkasan MIS date D-1, Needs attent
 strip 14 hari, halaman feed sendiri (kalender, runs, checks, history), ketepatan waktu dan timeline hari ini.
 Timeline hari ini dihapus (pemilik, 2 Des): jam arrival ada di kolom Last arrival tabel feed.
 Spec: `docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md`.
+
+## DEC-068 — A signed-off business date is locked at the source, not at the Import feed
+
+2 December 2026 — owner: one feed (its stg table) can serve several recons through different sources (one source = one
+recon), so a sign-off in one recon must not stop the feed reading that date again for the others. Decision: the
+feed-level refusal is removed. An Import feed loads, retries, revises or holds a date a recon signed off like any other
+date (Run plans `load`, `retry`, `revise`, `held`; no `signed_off`; the calendar lets the day be chosen; scheduled runs
+don't skip it). The lock lives at the source: a source quarantines every row of a business date a recon reading it
+signed off ("Business date … is signed off in a recon, so it is final: this row was not stored", REC-FUT-16, DEC-064),
+so that recon's records and items stay as they were, while another recon's source stores the change; recon intake
+leaves signed-off days alone. `recon_table_days_signed` (drizzle/0094) is dropped (drizzle/0103). Spec:
+`docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md` §8 (Decision, 2 Dec).
+

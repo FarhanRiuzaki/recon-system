@@ -14,7 +14,7 @@
 // - GET /v1/imports/monitoring/feeds/:id: one feed's page (its month calendar, punctuality, recons).
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type {
-  ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportFeedSpec, ImportIssuesDto,
+  ImportAttentionDto, ImportCalendarDayDto, ImportConnectionHealthDto, ImportFeedMonitorDto, ImportFeedMonitorQuery, ImportFeedPath, ImportIssuesDto,
   ImportMonitorFeedDto, ImportMonitorFeedQuery, ImportMonitorFeedRowDto, ImportMonitorReconDto, ImportMonitorReconQuery, ImportMonitorSectionQuery, ImportMonitorSectionsDto, ImportMonitoringDto,
 } from "@starterkit/shared/contracts/imports";
 import { UNCATEGORIZED } from "@starterkit/shared/contracts/recon-categories";
@@ -30,12 +30,10 @@ import { hostTarget } from "./connections";
 import { byCategoryThenName, type Derived, derive, type FeedRecon } from "./derive";
 import { type FeedSnap, snapshot, type Snapshot } from "./monitor";
 import { batchDateTerm } from "@starterkit/shared/import-files";
-import { attentionOrder, dueOf, hhmm, prefixOf, punctuality, refusedOften, stateRank, worstState } from "./rules";
+import { attentionOrder, dueOf, hhmm, punctuality, refusedOften, stateRank, worstState } from "./rules";
 import { runBlocked } from "./actions";
 import { importFeeds, importRuns } from "./schema";
-import { signedOffNow } from "./signed-off";
-import { runPlans } from "./staging/history";
-import { staging, stagingSet, stagingTarget } from "./staging/pool";
+import { stagingSet, stagingTarget } from "./staging/pool";
 
 const HOUR = 3_600_000;
 const DB_NAME = { staging: "The staging database", dwh: "The DWH", file: "The file feeds' servers" } as const;
@@ -369,15 +367,10 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
   const to = last < snap.to ? last : snap.to;
   const cal = to < first ? null : await snapshot(now, { only: id, to, days: dayDiff(first, to) + 1 });
   const [row] = await db.select({ id: importFeeds.id, kind: importFeeds.kind, spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
-  // the days a recon signed off (spec 2026-11-30 §8): judged on the rows each day's versions hold now, as run-plan does
-  const judged = (cal?.feeds[0]?.dates ?? []).map((x) => x.date);
-  const spec = row?.spec as ImportFeedSpec | undefined;
-  const signed = spec && judged.length ? await signedOffNow(db, staging(), spec, new Map([...(await runPlans(staging(), spec.historySource, prefixOf(spec), judged))].map(([d, p]) => [d, p.ids])))
-    : new Set<string>();
   const days: ImportCalendarDayDto[] = Array.from({ length: MONTH_DAYS(month) }, (_, i) => {
     const date = shiftDate(first, i);
     const d = cal?.feeds[0]?.dates.find((x) => x.date === date);
-    return { date, state: d?.state ?? null, rows: d?.rows ?? null, at: d?.at?.toISOString() ?? null, message: d?.message ?? null, signedOff: signed.has(date) };
+    return { date, state: d?.state ?? null, rows: d?.rows ?? null, at: d?.at?.toISOString() ?? null, message: d?.message ?? null };
   });
   const derived = await derive(ctx, [f]);
   const recons = derived.reconsOf.get(f.id) ?? [];

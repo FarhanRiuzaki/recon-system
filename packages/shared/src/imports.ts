@@ -86,14 +86,12 @@ export const RUN_DATES_MAX = 62;
  * (missing, not ready, waiting); `retry` = its FAILED batch is released, then the date is read again (a revision when an
  * older version is imported); `revise` = IMPORTED or set to RERUN: read again and compared on the dedupe key, only the
  * changed rows updated, new ones added, the ones the source no longer has marked deleted (spec 2026-11-30 §8); `held` =
- * a batch of it is still loading (the run skips it while that batch is live, and takes it over once it is stale);
- * `signed_off` = a recon reading the feed's table signed off a business date its rows carry: it can't run (POST …/run
- * refuses it) until a rerun request reopens that date in the recon.
+ * a batch of it is still loading (the run skips it while that batch is live, and takes it over once it is stale). A
+ * date a recon signed off has no plan of its own (owner, 2 Dec): a feed's table may serve several recons, so the lock
+ * is each source's, which never stores a signed-off business date's rows.
  */
-export const RUN_PLANS = ["load", "retry", "revise", "held", "signed_off"] as const;
+export const RUN_PLANS = ["load", "retry", "revise", "held"] as const;
 export type RunPlan = (typeof RUN_PLANS)[number];
-/** Why a MIS date can't run: a recon signed off a business date of its rows (the calendar, the Run dialog, POST …/run). */
-export const SIGNED_OFF_REASON = "Signed off in a recon: final.";
 /** Dedupe key collisions a refused key change or a failed date names at most. */
 export const KEY_CLASHES_MAX = 10;
 /**

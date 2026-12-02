@@ -29,8 +29,7 @@
               "load",
               "retry",
               "revise",
-              "held",
-              "signed_off"
+              "held"
             ]
           }
         },

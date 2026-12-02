@@ -1,26 +1,28 @@
 // Revised source data (spec 2026-11-30 §8): a date read again is compared with its rows on the dedupe key, in one
 // staging transaction, and only what changed is written; nothing is physically deleted. Prepare for revisions, Change
-// dedupe key, and the dates a recon signed off (refused by run-plan, POST …/run and the engine), with the owner function
-// seen by a production owner that doesn't bypass row level security.
+// dedupe key, and a date one recon signed off (owner, 2 Dec): the feed revises it, each source keeps its own recons'
+// signed-off dates final.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import type { ImportDedupeDto, ImportFeedMonitorDto, ImportFeedSpec, ImportRunPlanDto, ImportTableStatusDto } from "@starterkit/shared/contracts/imports";
-import { HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
-import { asc, eq, sql } from "drizzle-orm";
+import type { ImportDedupeDto, ImportFeedSpec, ImportRunPlanDto, ImportTableStatusDto } from "@starterkit/shared/contracts/imports";
+import type { SourceSpec } from "@starterkit/shared/contracts/sources";
+import { HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING } from "@starterkit/shared/imports";
+import { and, asc, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
-import { asAppRole, ownedByNonBypassingRole } from "../../../../../test/helpers/app-role";
+import { appRoleDb } from "../../../../../test/helpers/app-role";
 import { fakeDwh, KAI_QUERY, kaiRow, READY_QUERY } from "../../../../../test/helpers/dwh";
 import { resetStaging, STAGING_SCHEMA, stagingSql } from "../../../../../test/helpers/staging";
 import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
-import { boss, QUEUES } from "../../../../kernel/jobs";
+import { QUEUES } from "../../../../kernel/jobs";
+import { ensureMonthPartitions } from "../../../../kernel/partitions";
 import { activity } from "../../../audit";
-import { reconDays } from "../../../engine";
-import { reconConfigs, reconSourceUses } from "../../../recon";
-import { sources, sourceVersions } from "../../../sources";
-import { spaces, withSpace } from "../../../spaces";
-import { type FeedRow, PREPARE_FIRST, processDate, runPending } from "../../engine";
+import { reconDays, reconItems, runRecon } from "../../../engine";
+import { currentRecord, ingestHandlers, quarantineRows, records, sourceCursors } from "../../../ingest";
+import { reconConfigs, reconConfigVersions, reconSourceUses } from "../../../recon";
+import { calendars, sourceConnections, sources, sourceVersions } from "../../../sources";
+import { spaces } from "../../../spaces";
+import { type FeedRow, PREPARE_FIRST, processDate } from "../../engine";
 import { importChecks, importConnections, importFeeds } from "../../schema";
-import { signedOffDates } from "../../signed-off";
 import { batchRows, setRerun } from "../../staging/history";
 import { staging } from "../../staging/pool";
 import { changeDedupe, createTable } from "../../staging/table";
@@ -292,96 +294,100 @@ describe("Change dedupe key", () => {
   });
 });
 
-describe("a date signed off in a recon reading the table", () => {
-  let S: string, src: string, cfg: string;
-  /** A space whose published source reads stg_kai_host, dating its records by `field`, and a recon using it. */
-  async function reader(field: string) {
-    S = Bun.randomUUIDv7();
-    await db.insert(spaces).values({ id: S, code: `s${S.slice(-6)}`, name: "CTOP ECRS" });
-    src = Bun.randomUUIDv7();
-    await db.insert(sources).values({ id: src, spaceId: S, code: "kai_host", name: "KAI HOST", kind: "db_watermark" });
-    await db.insert(sourceVersions).values({ id: Bun.randomUUIDv7(), spaceId: S, sourceId: src, version: 1, status: "published",
-      spec: { input: { kind: "db_watermark", table: "public.stg_kai_host" }, mapping: { business_date: { field } } } });
-    cfg = Bun.randomUUIDv7();
-    await db.insert(reconConfigs).values({ id: cfg, spaceId: S, code: "rekon_kai", name: "REKON KAI" });
-    await db.insert(reconSourceUses).values({ spaceId: S, configId: cfg, sourceSpaceId: S, sourceId: src, field: "business_date", configName: "rekon_kai" });
+describe("a date one recon signed off and another didn't (owner, 2 Dec: the lock lives at the source, not at the feed)", () => {
+  const BD = "2026-11-04"; // the business date of D's rows
+  const why = `Business date ${BD} is signed off in a recon, so it is final: this row was not stored.`;
+  /** A source of `spaceId` reading stg_kai_host from the staging database by watermark, keyed by ref_number, voided by deleted_at. */
+  async function stgSource(spaceId: string) {
+    const u = new URL(process.env.STAGING_DATABASE_URL!);
+    const secret = { host: u.hostname, port: Number(u.port || 5432), database: u.pathname.slice(1), user: decodeURIComponent(u.username), password: decodeURIComponent(u.password) || "unused-trust" };
+    const spec: SourceSpec = {
+      fields: [
+        { name: "ref_number", type: "string", nullable: false, trim: true }, { name: "amount", type: "decimal", nullable: false, trim: true },
+        { name: "business_date", type: "date", nullable: false, trim: true }, { name: "status", type: "string", nullable: false, trim: true },
+        { name: "deleted_at", type: "datetime", nullable: true, trim: true },
+      ],
+      mapping: { ext_ref: { field: "ref_number" }, amount_minor: { field: "amount", unit: "major" }, business_date: { field: "business_date" }, attrs: { status: { field: "status" } } },
+      currency: "IDR", derive: {}, key_fields: ["ref_number"], mutable: true, deleted_when: { field: "deleted_at" }, calendar: "id-default",
+      input: { kind: "db_watermark", table: `${STAGING_SCHEMA}.stg_kai_host`, watermark: { column: "updated_at", id_columns: ["ref_number"] }, lookback_seconds: 0, chunk: 100 },
+    };
+    const sourceId = Bun.randomUUIDv7(), versionId = Bun.randomUUIDv7();
+    await db.insert(sources).values({ id: sourceId, spaceId, code: `s-${sourceId.slice(-12)}`, name: "KAI HOST", kind: "db_watermark" });
+    await db.insert(sourceVersions).values({ id: versionId, spaceId, sourceId, version: 1, status: "published", spec, specHash: "h", publishedAt: new Date() });
+    await db.insert(sourceConnections).values({ spaceId, sourceId, engine: "postgres", secretEnc: encryptSecret(JSON.stringify(secret)), options: { tls: false, connectTimeoutSeconds: 5 } });
+    return { spaceId, sourceId, versionId };
   }
-  const sign = (businessDate: string) => db.insert(reconDays).values({ spaceId: S, configId: cfg, businessDate, status: "signed", preparedAt: new Date(), signedAt: new Date() });
-  const plan = async (dates: string) => (await (await call("GET", `/v1/imports/feeds/${feed.id}/run-plan?dates=${dates}`, { token: sa })).json()) as ImportRunPlanDto;
+  type Src = Awaited<ReturnType<typeof stgSource>>;
+  const pull = (s: Src) => ingestHandlers(probe)[QUEUES.ingestPull]!({ data: { spaceId: s.spaceId, sourceId: s.sourceId } } as never);
+  const now = async (s: Src) => (await db.transaction((tx) => tx.select({ ref: records.extRef, d: records.businessDate, attrs: records.attrs }).from(records)
+    .where(and(eq(records.sourceId, s.sourceId), currentRecord(tx))))).map((r) => `${r.ref} ${r.d} ${(r.attrs as { status: string }).status}`).sort();
+  const held = async (s: Src) => (await db.select({ reasons: quarantineRows.reasons }).from(quarantineRows).where(eq(quarantineRows.sourceId, s.sourceId)))
+    .map((q) => (q.reasons as Record<string, string>).business_date);
+  /** A recon of `spaceId` on side a = `s` (and its use, as publishing writes it), side b = a source whose records the test writes. */
+  async function reconOf(s: Src) {
+    const b = Bun.randomUUIDv7(), bv = Bun.randomUUIDv7();
+    await db.insert(sources).values({ id: b, spaceId: s.spaceId, code: `s-${b.slice(-12)}`, name: "KAI BILLER", kind: "file_inbox" });
+    await db.insert(sourceVersions).values({ id: bv, spaceId: s.spaceId, sourceId: b, version: 1, status: "published", specHash: "h", publishedAt: new Date(), spec: {
+      fields: [{ name: "ref", type: "string", nullable: false, trim: true }, { name: "amount", type: "integer", nullable: false, trim: true }, { name: "date", type: "date", nullable: false, trim: true },
+        { name: "ccy", type: "string", nullable: false, trim: true }],
+      mapping: { ext_ref: { field: "ref" }, amount_minor: { field: "amount", unit: "minor" }, business_date: { field: "date" }, currency: { field: "ccy" }, attrs: {} }, derive: {}, key_fields: [],
+      mutable: false, calendar: "id-default", input: { kind: "file_inbox", path: "/inbox/x", pattern: "*.csv", completion: { kind: "stable_seconds", seconds: 60 }, format: { kind: "delimited", delimiter: ",", quote: '"', header: true, encoding: "utf-8" } } } });
+    const spec = {
+      sides: [{ key: "a", label: "Host", source_id: s.sourceId, filter: [] }, { key: "b", label: "Biller", source_id: b, filter: [] }],
+      passes: [{ no: 1, name: "Exact", cardinality: "1:1", blocking: [], accept: "auto", on_ambiguous: "break", predicates: [{ op: "eq", field: "ext_ref" }, { op: "eq", field: "amount_minor" }, { op: "eq", field: "currency" }] }],
+      carry_over_days: 1, schedule: { business_date_offset: 0, from: "00:00", to: "23:59", every_minutes: 60 },
+    };
+    const configId = Bun.randomUUIDv7(), versionId = Bun.randomUUIDv7();
+    await db.insert(reconConfigs).values({ id: configId, spaceId: s.spaceId, code: `r-${configId.slice(-12)}`, name: "REKON KAI" });
+    await db.insert(reconConfigVersions).values({ id: versionId, configId, spaceId: s.spaceId, version: 1, status: "published", spec, specHash: "h", matchingHash: "h" });
+    await db.insert(reconSourceUses).values({ spaceId: s.spaceId, configId, sourceSpaceId: s.spaceId, sourceId: s.sourceId, field: "business_date", configName: "rekon_kai" });
+    // side b: the biller's records of the day, one per host row with its amount; both sides complete past the day
+    const host = await db.transaction((tx) => tx.select({ ref: records.extRef, amount: records.amountMinor }).from(records).where(and(eq(records.sourceId, s.sourceId), currentRecord(tx))));
+    await db.insert(records).values(host.map((h) => ({ id: Bun.randomUUIDv7(), spaceId: s.spaceId, sourceId: b, sourceVersionId: bv, businessDate: BD, bdayIndex: 0, extRef: h.ref, amountMinor: h.amount,
+      currency: "IDR", attrs: {}, rowHash: Bun.randomUUIDv7(), originId: Bun.randomUUIDv7() })));
+    for (const id of [s.sourceId, b]) await db.insert(sourceCursors).values({ spaceId: s.spaceId, sourceId: id, completeThrough: new Date("2026-11-30T00:00:00Z") })
+      .onConflictDoUpdate({ target: [sourceCursors.spaceId, sourceCursors.sourceId], set: { completeThrough: new Date("2026-11-30T00:00:00Z") } });
+    await runRecon(probe, { spaceId: s.spaceId, configId, versionId, mode: "daily", from: BD });
+    return configId;
+  }
+  const items = (configId: string) => db.select().from(reconItems).where(eq(reconItems.configId, configId)).orderBy(asc(reconItems.id));
 
-  beforeEach(async () => {
-    // MIS date D's rows: date 3 Nov, business_date 4 Nov; MIS date 4 Nov's: date 4 Nov, business_date 5 Nov
-    await dwh.insert([kaiRow(J, { TLBF16: 1 }), kaiRow(J + 1, { TLBF16: 2, TLBTDT: 41126 })]);
+  let probe: Awaited<ReturnType<typeof appRoleDb>>;
+  beforeAll(async () => { probe = await appRoleDb(); });
+  afterAll(async () => { await probe.$client.close(); });
+
+  it("the feed revises the date; recon B's source stores the change; recon A's source quarantines it as final, A's records and items as they were", async () => {
+    await db.insert(calendars).values({ id: Bun.randomUUIDv7(), code: "id-default", name: "Default", weekend: [6, 7], holidays: [] }).onConflictDoNothing();
+    await db.transaction((tx) => ensureMonthPartitions(tx, records, new Date(`${BD}T00:00:00Z`), 1));
+    await dwh.insert([1, 2].map((n) => kaiRow(J, { TLBF16: n })));
     expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
-    expect(await processDate(db, feed, "2026-11-04", manual)).toBe("SUCCESS");
-    const b = await boss();
-    await b.deleteAllJobs?.(QUEUES.importsRun).catch(() => {});
-  });
+    const SA = Bun.randomUUIDv7(), SB = Bun.randomUUIDv7();
+    await db.insert(spaces).values([{ id: SA, code: `a${SA.slice(-6)}`, name: "CTOP A" }, { id: SB, code: `b${SB.slice(-6)}`, name: "CTOP B" }]);
+    const a = await stgSource(SA), b = await stgSource(SB);
+    for (const s of [a, b]) await pull(s);
+    const loaded = [`${ref(1)} ${BD} Success`, `${ref(2)} ${BD} Success`];
+    expect([await now(a), await now(b)]).toEqual([loaded, loaded]);
+    const cfgA = await reconOf(a);
+    await reconOf(b);
+    const itemsA = await items(cfgA);
+    expect(itemsA.length).toBeGreaterThan(0);
+    // recon A signs the day off; recon B doesn't
+    await db.insert(reconDays).values({ spaceId: SA, configId: cfgA, businessDate: BD, status: "signed", preparedAt: new Date(), signedAt: new Date() });
 
-  it("by the source's business_date column: run-plan marks the date signed_off, POST …/run refuses it naming it, the engine writes nothing; the calendar can't choose it", async () => {
-    await reader("business_date");
-    await sign("2026-11-04"); // D's rows' business date
-    expect((await plan(`${D},2026-11-04`)).plan).toEqual([{ date: D, plan: "signed_off" }, { date: "2026-11-04", plan: "revise" }]);
-    const r = await call("POST", `/v1/imports/feeds/${feed.id}/run`, { token: sa, body: { dates: [D, "2026-11-04"] } });
-    expect([r.status, ((await r.json()) as { error: { message: string } }).error.message]).toEqual([409, `${D}: ${SIGNED_OFF_REASON} Leave it out of the run.`]);
-    expect((await acts()).map((a) => a.action)).toEqual([]);
+    // the feed runs the date like any other: planned as a revision, never refused
+    expect(((await (await call("GET", `/v1/imports/feeds/${feed.id}/run-plan?dates=${D}`, { token: sa })).json()) as ImportRunPlanDto).plan).toEqual([{ date: D, plan: "revise" }]);
+    await dwh.exec(`UPDATE "HISTORY_TLHIST" SET "TLTXOK" = 'N' WHERE "TLBF16" = 2`);
+    expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
+    expect(await lastCheck()).toMatchObject({ result: "imported", updated: 1, unchanged: 1 });
+    expect(byRef(await stg()).get(ref(2))).toMatchObject({ status: "Failed", deleted: null });
 
-    const before = await stg();
-    await dwh.insert([kaiRow(J, { TLBF16: 3 })]);
-    await setRerun(staging(), "KAI_TLHIST", FILE);
-    expect(await processDate(db, feed, D, manual)).toBe("SKIPPED");
-    expect(await lastCheck()).toMatchObject({ result: "skipped", message: `${SIGNED_OFF_REASON} Nothing was written.` });
-    expect(await stg()).toEqual(before);
-    const hs = await batchRows(staging(), "KAI_TLHIST", FILE);
-    expect(hs.map((h) => h.status)).toEqual(["RERUN", "SUPERSEDED"]); // the rerun waits; the claim closed without a version
-
-    const cal = (await (await call("GET", `/v1/imports/monitoring/feeds/${feed.id}?month=2026-11`, { token: sa })).json()) as ImportFeedMonitorDto;
-    expect(cal.days.filter((d) => d.signedOff).map((d) => d.date)).toEqual([D]);
-  });
-
-  it("a scheduled run leaves a signed-off date set to rerun as it is (not read again on every run) and says so", async () => {
-    await reader("business_date");
-    await sign("2026-11-04");
-    await setRerun(staging(), "KAI_TLHIST", FILE);
-    const checksBefore = (await db.select().from(importChecks)).length;
-    const r = await runPending(db, feed, { trigger: "schedule" }, Date.parse("2026-11-05T12:00:00+07:00"));
-    expect(r.message).toBe(`1 date: 1 not ready; ${D} signed off in a recon, so final: left as they are.`);
-    expect((await db.select().from(importChecks)).length).toBe(checksBefore + 1); // 2 Nov only
-    expect(await statuses()).toEqual(["RERUN"]);
-  });
-
-  it("a recon dating by another column isn't touched by that sign-off; one whose business date isn't a column counts the MIS date; a prepared (not signed) day doesn't count", async () => {
-    await reader("date");
-    await sign("2026-11-04"); // the MIS date 4 Nov's rows (date 4 Nov), not D's (date 3 Nov)
-    expect((await plan(`${D},2026-11-04`)).plan).toEqual([{ date: D, plan: "revise" }, { date: "2026-11-04", plan: "signed_off" }]);
-    await db.update(sourceVersions).set({ spec: { input: { kind: "db_watermark", table: "stg_kai_host" }, mapping: { business_date: { cel: "row.x" } } } }).where(eq(sourceVersions.sourceId, src));
-    await db.update(reconDays).set({ businessDate: D }).where(eq(reconDays.configId, cfg));
-    expect((await plan(`${D},2026-11-04`)).plan).toEqual([{ date: D, plan: "signed_off" }, { date: "2026-11-04", plan: "revise" }]);
-    await db.update(reconDays).set({ status: "prepared", signedAt: null }).where(eq(reconDays.configId, cfg));
-    expect((await plan(`${D},2026-11-04`)).plan).toEqual([{ date: D, plan: "revise" }, { date: "2026-11-04", plan: "revise" }]);
-  });
-
-  it("as a non-bypassing owner (production) the function still sees another space's sign-off, answers the pairs asked only, and leaves the caller's scope as it was", async () => {
-    await reader("business_date");
-    await sign("2026-11-04");
-    const other = Bun.randomUUIDv7();
-    await db.insert(spaces).values({ id: other, code: `o${other.slice(-6)}`, name: "Other" });
-    let out: { signed: string[]; scope: string } | undefined;
-    await db.transaction(async (outer) => {
-      await ownedByNonBypassingRole(outer, "recon_table_days_signed(text, text[], date[])");
-      out = await withSpace({ spaceIds: [other], userId: null }, async (tx) => {
-        await asAppRole(tx);
-        const signed = [...await signedOffDates(tx, "stg_kai_host", new Map([
-          [D, [{ column: "", date: D }, { column: "business_date", date: "2026-11-04" }]],
-          ["2026-11-04", [{ column: "", date: "2026-11-04" }, { column: "business_date", date: "2026-11-05" }]],
-        ]))];
-        const [s] = await tx.select({ s: sql<string>`current_setting('app.space_ids', true)` }).from(sql`(values (1)) v`);
-        return { signed, scope: s!.s };
-      }, outer);
-      outer.rollback();
-    }).catch(() => {});
-    expect(out).toEqual({ signed: [D], scope: other });
-    expect(await signedOffDates(db, "x';drop", new Map([[D, [{ column: "", date: D }]]]))).toEqual(new Set());
+    for (const s of [a, b]) await pull(s);
+    // B stores the change; A holds it on its signed-off date, its records and its recon's items as they were
+    expect(await now(b)).toEqual([`${ref(1)} ${BD} Success`, `${ref(2)} ${BD} Failed`]);
+    expect(await held(b)).toEqual([]);
+    expect(await now(a)).toEqual(loaded);
+    expect(await held(a)).toEqual([why]);
+    expect(await items(cfgA)).toEqual(itemsA);
   });
 });
 

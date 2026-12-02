@@ -109,38 +109,6 @@ export async function hasRows(on: Tx, t: ImportTable, historyIds: string[]): Pro
   return r?.ok === true;
 }
 
-/** A date's rows and their business dates: every `date` column's values (the recon sign-off check reads them). */
-export type DatePair = { column: string; date: string };
-
-/** Days a date column's range is spread into at most; a wider range keeps its first and last RANGE_DAYS_MAX days. */
-const RANGE_DAYS_MAX = 31;
-const addDays = (d: string, n: number) => new Date(Date.parse(`${d}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
-
-/**
- * The days `t`'s date columns hold among the rows of `historyIds` (dates' versions), deleted rows too, by batch: one
- * aggregate pass (min and max per batch and column, through the batch index), each range spread into its days. A range
- * covers the days between too, so it may name a day no row holds (a recon refusal errs on the safe side); a range over
- * RANGE_DAYS_MAX days keeps its ends.
- */
-export async function datePairsOf(on: Tx, t: ImportTable, historyIds: string[]): Promise<(DatePair & { historyId: string })[]> {
-  const cols = t.columns.filter((c) => c.type === "date");
-  if (!historyIds.length || !cols.length) return [];
-  const agg = cols.map((c, i) => `min(t.${q(c.name)})::text AS lo${i}, max(t.${q(c.name)})::text AS hi${i}`).join(", ");
-  const rows = (await on.execute(sql`${sql.raw(`SELECT t.file_history_id::text AS h, ${agg} FROM ${tableRef(t)} t WHERE t.file_history_id IN `)}${ids(historyIds)}${sql.raw(" GROUP BY t.file_history_id")}`)) as unknown as Record<string, string | null>[];
-  const out: (DatePair & { historyId: string })[] = [];
-  for (const r of rows) {
-    cols.forEach((c, i) => {
-      const lo = r[`lo${i}`], hi = r[`hi${i}`];
-      if (!lo || !hi) return;
-      const days = Math.round((Date.parse(hi) - Date.parse(lo)) / 86_400_000);
-      const spread = days < 2 * RANGE_DAYS_MAX ? Array.from({ length: days + 1 }, (_, n) => addDays(lo, n))
-        : [...Array.from({ length: RANGE_DAYS_MAX }, (_, n) => addDays(lo, n)), ...Array.from({ length: RANGE_DAYS_MAX }, (_, n) => addDays(hi, n - RANGE_DAYS_MAX + 1))];
-      for (const date of spread) out.push({ historyId: r.h!, column: c.name, date });
-    });
-  }
-  return out;
-}
-
 /**
  * Inserts mapped rows in batches (caller's transaction), each value cast to its column's type; uuid from its default,
  * created_at and updated_at = `stamp` (the writer's clock, writeStamp), or now() without one.

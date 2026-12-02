@@ -32,8 +32,8 @@ Recommendations still to confirm are marked **(to confirm)**.
 
 A file feed is an Import feed of kind `file` beside today's `db_host`. Everything after "the rows of one MIS date" is
 shared with DB feeds: the stg table (create or adopt), mapping, dedupe key, history in `import_file_history`, the claim
-lock, the scheduler, the calendar and Run (load / retry / revise / held / signed off), revisions by dedupe key (uuid
-kept, soft delete), the signed-off guard and Monitoring. What is new is **where the rows come from**:
+lock, the scheduler, the calendar and Run (load / retry / revise / held), revisions by dedupe key (uuid kept, soft
+delete) and Monitoring. A date a recon signed off is no exception: the lock lives at each source (owner, 2 Dec). What is new is **where the rows come from**:
 
 ```
 Connection (FTP | SFTP)  →  Location of one MIS date's file  →  [Package: zip → member(s)]  →  Format (read rows)
@@ -163,7 +163,8 @@ on it, compares, confirms the change (a new feed version, in the activity log) a
   DB feed's query card (`row.<column>`); a date and time printed in one field split as today in import-biller.
 - Create or adopt the table, the dedupe key (editable, checked unique) and "Prepare for revisions" as for DB feeds.
 - **A changed file** (same date, different hash: the biller re-sent a corrected file) is a revision: compared on the
-  dedupe key, changed rows updated in place, new added, missing soft-deleted; a signed-off date is refused (final).
+  dedupe key, changed rows updated in place, new added, missing soft-deleted; a business date a recon signed off is
+  revised too, and each source reading the table keeps it final for its own recons (owner, 2 Dec).
 - A file whose content is identical to the loaded one adds nothing (no new version).
 
 ## 10. Security and data

@@ -1,12 +1,11 @@
 // A feed's scheduler and its manual actions (spec §5, §8.2, DEC-067): turn the scheduler on or off, run chosen dates now
-// (each loaded, retried or revised as its state asks, or a dry run; a date a recon signed off refused) and its plan
-// beforehand, Rerun and Retry a date,
+// (each loaded, retried or revised as its state asks, or a dry run) and its plan beforehand, Rerun and Retry a date,
 // Release a stuck run or a lock left. Each writes its activity entry; history
 // changes go to the staging database, the rest to ours.
 import { batchDateTerm } from "@starterkit/shared/import-files";
 import { and, eq, sql } from "drizzle-orm";
 import type { ImportActionDto, ImportDateBody, ImportFeedDto, ImportFeedSpec, ImportReleaseBody, ImportRunBody, ImportRunPlanDto, ImportRunPlanQuery, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
-import { canonicalJson, HEARTBEAT_STALE_SECONDS, type RunPlan, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
+import { canonicalJson, HEARTBEAT_STALE_SECONDS, type RunPlan } from "@starterkit/shared/imports";
 import { db, type Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
 import { enqueue, QUEUES, scheduleEvery, scheduleKeys, unschedule } from "../../kernel/jobs";
@@ -18,7 +17,6 @@ import { blockers, NO_SCHEDULE } from "./rules";
 import { importFeeds, importRuns } from "./schema";
 import { feedById } from "./service";
 import { prefixOf } from "./rules";
-import { signedOffNow } from "./signed-off";
 import { batchKeyOf, releaseFailed, releaseLock, runPlans, setRerun, yesterday } from "./staging/history";
 import { staging } from "./staging/pool";
 import { revisionsReady, tableExists } from "./staging/table";
@@ -80,12 +78,13 @@ export async function runBlocked(on: Tx, r: Pick<Row, "id" | "kind" | "spec" | "
 type Planned = { plan: ImportRunStartedDto["plan"]; prepare: string | null };
 
 /**
- * The dates of a run, oldest first, each with what the run does with it (runPlans, from staging's history): a date a
- * recon reading the feed's table signed off is `signed_off` (judged on the rows its versions hold now; the engine checks
- * again on the rows it reads). `prepare` = why a date already loaded can't be revised yet (the table has no deleted_at),
- * or null. A date twice, before the feed's first MIS date or after yesterday (WIB) is 400. `on` = ours.
+ * The dates of a run, oldest first, each with what the run does with it (runPlans, from staging's history). A date a
+ * recon signed off is no exception (owner, 2 Dec): a feed's table may serve several recons, and the lock is each
+ * source's, which keeps a signed-off business date's rows out of its records. `prepare` = why a date already loaded
+ * can't be revised yet (the table has no deleted_at), or null. A date twice, before the feed's first MIS date or after
+ * yesterday (WIB) is 400.
  */
-async function planDates(on: Tx, spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<Planned> {
+async function planDates(spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<Planned> {
   const dates = [...asked].sort();
   const term = batchDateTerm(spec.kind);
   if (new Set(dates).size !== dates.length) throw new ApiError("bad_request", `Each ${term.lower} once.`);
@@ -94,31 +93,23 @@ async function planDates(on: Tx, spec: ImportFeedSpec, asked: readonly string[],
   if (outside.length) throw new ApiError("bad_request", `Run ${term.plural} from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
   const st = staging();
   const plans = await runPlans(st, spec.historySource, prefixOf(spec), dates);
-  const signed = await signedOffNow(on, st, spec, new Map(dates.map((d) => [d, plans.get(d)!.ids])));
   const loaded = dates.filter((d) => plans.get(d)!.loaded);
   const unprepared = loaded.length > 0 && !!spec.table && await tableExists(st, spec.table.name) && !(await revisionsReady(st, spec.table.name));
   return {
-    plan: dates.map((date) => ({ date, plan: signed.has(date) ? "signed_off" : plans.get(date)!.plan })),
+    plan: dates.map((date) => ({ date, plan: plans.get(date)!.plan })),
     prepare: unprepared ? `${loaded.length === 1 ? `${loaded[0]} is` : `${loaded.length} of the dates are`} already loaded. ${PREPARE_FIRST}` : null,
   };
 }
 
-/** Why a run of `plan` can't start: dates a recon signed off (named), or a revision on a table not prepared; else null. */
-function planRefusal(p: Planned): string | null {
-  const signed = p.plan.filter((x) => x.plan === "signed_off").map((x) => x.date);
-  if (signed.length) return `${signed.join(", ")}: ${SIGNED_OFF_REASON} Leave ${signed.length === 1 ? "it" : "them"} out of the run.`;
-  return p.prepare;
-}
-
 /**
- * GET /v1/imports/feeds/:id/run-plan?dates=…: what a run of these dates would do now (the Run dialog shows exactly it,
- * dates a recon signed off included) and why the feed can't run yet, if so (its setup, or a revision on a table not
+ * GET /v1/imports/feeds/:id/run-plan?dates=…: what a run of these dates would do now (the Run dialog shows exactly it)
+ * and why the feed can't run yet, if so (its setup, or a revision on a table not
  * prepared for revisions). Reads only.
  */
 export async function runPlan(id: string, q: ImportRunPlanQuery, now = new Date()): Promise<ImportRunPlanDto> {
   const [r] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
   if (!r) throw notFound("import feed");
-  const p = await planDates(db, r.spec as ImportFeedSpec, q.dates.split(","), now);
+  const p = await planDates(r.spec as ImportFeedSpec, q.dates.split(","), now);
   return { dates: p.plan.map((x) => x.date), plan: p.plan, blocked: (await runBlocked(db, r)) ?? p.prepare };
 }
 
@@ -127,21 +118,20 @@ export async function runPlan(id: string, q: ImportRunPlanQuery, now = new Date(
  * (ImportRunBody): each date's plan read from history (planDates) and the job told to read every date (`force`): the
  * engine loads a missing date, reads past a FAILED batch (its successful load supersedes it) and revises an imported
  * one; nothing is changed in staging here, so a request that fails leaves no trace there. 400 for a date outside the
- * feed's dates, 409 while the feed can't load, for a date a recon signed off (named), for a revision on a table not
+ * feed's dates, 409 while the feed can't load, for a revision on a table not
  * prepared, or while a run of it is already waiting. One import.run entry names each date's plan; what the run did is
  * its run row and its checks.
  */
 export async function runNow(ctx: Ctx, id: string, b: ImportRunBody, now = new Date()): Promise<ImportRunStartedDto> {
-  // the plan reads staging and the recons' sign-offs first, outside our transaction (it never waits on them); the run
-  // itself checks each date again on the rows it reads
+  // the plan reads staging first, outside our transaction (it never waits on it)
   const [before] = await db.select().from(importFeeds).where(eq(importFeeds.id, id));
   if (!before) throw notFound("import feed");
-  const p = await planDates(db, before.spec as ImportFeedSpec, b.dates, now);
+  const p = await planDates(before.spec as ImportFeedSpec, b.dates, now);
   return db.transaction(async (tx) => {
     const r = await lockFeed(tx, id);
     if (canonicalJson(r.spec) !== canonicalJson(before.spec)) throw new ApiError("invalid_state", "The feed changed while the run was planned. Open the dates again and start the run.");
     const plan = p.plan;
-    const blocked = (await runBlocked(tx, r)) ?? planRefusal(p);
+    const blocked = (await runBlocked(tx, r)) ?? p.prepare;
     if (blocked) throw new ApiError("invalid_state", blocked);
     const dates = plan.map((p) => p.date);
     const jobId = await enqueue(QUEUES.importsRun, { feedId: id, dates, dryRun: b.dryRun, force: true, userId: ctx.user.id } satisfies RunJob, { key: id, tx });

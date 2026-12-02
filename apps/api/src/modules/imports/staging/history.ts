@@ -162,7 +162,7 @@ export async function markImported(on: Tx, id: string, source: string, fileName:
 }
 
 /**
- * Closes this run's own claim without a version (a revision that changed nothing, a date a recon signed off): SUPERSEDED
+ * Closes this run's own claim without a version (a revision that changed nothing): SUPERSEDED
  * with why, no counts, so the date's state stays what its current versions say.
  */
 export async function closeClaim(on: Tx, id: string, why: string): Promise<void> {
@@ -183,12 +183,12 @@ export async function releaseFailed(on: Tx, source: string, fileName: BatchKey):
 }
 
 /**
- * What a run of `dates` does with each, from history (RUN_PLANS; `signed_off` is the recons' to say): a live or stale
+ * What a run of `dates` does with each, from history (RUN_PLANS): a live or stale
  * PROCESSING row = `held`, a FAILED one = `retry` (read again; also over an older IMPORTED), IMPORTED or RERUN =
  * `revise`, nothing current = `load`. `loaded` = an IMPORTED or RERUN version is current (its rows are revised, so the
  * table must be prepared for revisions). One read of the batches' current rows (SUPERSEDED ones aren't current).
  */
-export async function runPlans(on: Tx, source: string, prefix: string | null, dates: readonly string[]): Promise<Map<string, { plan: Exclude<RunPlan, "signed_off">; loaded: boolean; ids: string[] }>> {
+export async function runPlans(on: Tx, source: string, prefix: string | null, dates: readonly string[]): Promise<Map<string, { plan: RunPlan; loaded: boolean; ids: string[] }>> {
   const h = history();
   // prefix null: a file feed's batches, by their file date
   const rows = dates.length ? await on.select({ id: h.id, fileName: h.fileName, fileDate: h.fileDate, status: h.status }).from(h)

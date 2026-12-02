@@ -490,9 +490,6 @@
               "string",
               "null"
             ]
-          },
-          "signedOff": {
-            "type": "boolean"
           }
         },
         "required": [
@@ -500,8 +497,7 @@
           "state",
           "rows",
           "at",
-          "message",
-          "signedOff"
+          "message"
         ],
         "additionalProperties": false
       }

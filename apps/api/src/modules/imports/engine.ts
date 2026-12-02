@@ -2,8 +2,9 @@
 // fetch → hash → decide (history) → claim the PROCESSING row → map, validate, dedupe, then in one staging transaction
 // either load the date (its first version: insert, as import-host) or revise it (spec 2026-11-30 §8: an IMPORTED or
 // RERUN date read again is compared on the dedupe key, only what changed is written, nothing is removed: staging/load.ts
-// revise), mark IMPORTED; any failure rolls it back and marks the batch FAILED. A date a recon signed off isn't written
-// (signed-off.ts), nor is a revision that changed nothing: the claim closes without a version. A feed's query cards
+// revise), mark IMPORTED; any failure rolls it back and marks the batch FAILED. A revision that changed nothing isn't
+// written: the claim closes without a version. A date a recon signed off is read like any other (owner, 2 Dec): the
+// lock is the source's, which never stores a signed-off business date's rows (ingest). A feed's query cards
 // (owner 27 Nov) are read in order and load together as that one batch, each card's rows mapped through its own mapping;
 // a code found in the rows of two cards fails the date (it would load twice). Every outcome is one import_checks row
 // (NOT READY included, which history never records).
@@ -13,7 +14,7 @@ import type { ImportReportTotalsResult } from "@starterkit/shared/contracts/impo
 import type { ImportCodeRules, ImportDbFeedSpec, ImportFeedSpec, ImportFileFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
 import type { ImportZipReadMemberDto } from "@starterkit/shared/contracts/import-zip";
 import { FILE_ENGINE_LABEL, packageFileName, SOURCE_MEMBER, ZIP_MEMBERS_KEPT } from "@starterkit/shared/import-files";
-import { CONNECTION_FAILED, FILE_CHANGED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, MONITOR_DAYS, SIGNED_OFF_REASON } from "@starterkit/shared/imports";
+import { CONNECTION_FAILED, FILE_CHANGED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, MONITOR_DAYS } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import type { Tx } from "../../kernel/db";
@@ -33,12 +34,11 @@ import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
 import { codesInTwoCards, jakartaAt, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
-import { pairsOfRows, signedOffDates, signedOffNow, withMisDate } from "./signed-off";
 import {
-  type BatchKey, batchKeyOf, claim, closeClaim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, type Relook, type Remote, relookCandidates, REVISION, runPlans, SKIP_FAILED,
+  type BatchKey, batchKeyOf, claim, closeClaim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, type Relook, type Remote, relookCandidates, REVISION, SKIP_FAILED,
   SKIP_IMPORTED, updateRemote, versionsAfterClaim, yesterday,
 } from "./staging/history";
-import { datePairsOf, existingKeys, hasRows, imageOf, insertRows, keyOf, type Revision, revise } from "./staging/load";
+import { existingKeys, hasRows, imageOf, insertRows, keyOf, type Revision, revise } from "./staging/load";
 import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
 import { history } from "./staging/history-table";
 import { membersReady, revisionsReady, tableExists, writerLock, writeStamp } from "./staging/table";
@@ -51,9 +51,9 @@ export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" |
 
 /** A data-level failure of a date (an unverified code, an invalid row): its message is ours, without a stack. */
 class ImportFailure extends Error {}
-/** A date not written on purpose (a recon signed it off; a revision found nothing changed): the claim closes, no version. */
+/** A date not written on purpose (a revision found nothing changed): the claim closes, no version. */
 class NotWritten extends Error {
-  constructor(message: string, readonly kind: "signed_off" | "no_change", readonly counts: (Counts & { revision: Revision | null }) | null = null) { super(message); }
+  constructor(message: string, readonly kind: "no_change", readonly counts: (Counts & { revision: Revision | null }) | null = null) { super(message); }
 }
 
 /** Why a revision can't run on a table made before revisions (no deleted_at). */
@@ -339,7 +339,7 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
     const earlier = versions ? versions.map((v) => v.id) : d.replaceIds;
     // a version the date's state hangs on (set to rerun, failed): even an unchanged revision records a new one over it
     const mustRecord = versions ? versions.some((v) => v.status === "RERUN" || v.status === "FAILED") : true;
-    const counts = await load(on, st, spec, got, date, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
+    const counts = await load(st, spec, got, date, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
     const r = counts.revision;
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
       rows: counts.totalRows, inserted: counts.insertedRows, historyId, file, totals, reportDate, members,
@@ -370,11 +370,10 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
  * Every card's rows, in card order, each through its own mapping, are the one batch. A date whose versions hold rows
  * (or an IMPORTED or RERUN one) is revised (staging/load.ts revise): its rows must be unique on the dedupe key (two
  * different rows of one key fail the date: the key isn't the transaction's identity for this data; identical rows are
- * one, as a reversal's two rows are) and the table needs deleted_at. Before anything is written, the business dates its
- * rows carry, now and read again, are checked against the recons' sign-offs (`on` = ours). A dry run's transaction is
- * read-only and rolled back; it answers what it would have written.
+ * one, as a reversal's two rows are) and the table needs deleted_at. A dry run's transaction is read-only and rolled
+ * back; it answers what it would have written.
  */
-async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string, historyId: string | null, earlier: string[],
+async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, historyId: string | null, earlier: string[],
   o: { dryRun: boolean; mustRecord: boolean }): Promise<Loaded> {
   const table = spec.table!;
   const cards = got.cards;
@@ -463,10 +462,6 @@ async function load(on: Tx, st: Tx, spec: ImportFeedSpec, got: Got, date: string
       }
       const prepared = await revisionsReady(tx, table.name);
       if (revision && !prepared) throw new ImportFailure(PREPARE_FIRST);
-      // a business date a recon signed off isn't changed: the date's rows now and as read again
-      const pairs = withMisDate(date, [...(await datePairsOf(tx, table, earlier)).map((p) => ({ column: p.column, date: p.date })), ...pairsOfRows(spec, unique)]);
-      const signed = await signedOffDates(on, table.name, new Map([[date, pairs]]));
-      if (signed.size) throw new NotWritten(`${SIGNED_OFF_REASON} Nothing was written.`, "signed_off");
       const duplicateInFile = mapped.length - unique.length;
       // every stamp this load writes: the writer's clock now, under the writer lock (not the transaction's start)
       const stamp = o.dryRun ? null : await writeStamp(tx);
@@ -569,17 +564,11 @@ export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.n
   // a file feed also looks again at a date whose file may have been sent again (firstLooks): since yesterday (WIB)
   // (an imported date of the last MONITOR_DAYS: one changed the same day is revised, one changed later is said)
   const relook = spec.kind === "file" ? await relookCandidates(st, spec.historySource, p.failed, jakartaAt(shiftDate(appDate(now), -MONITOR_DAYS), "00:00")) : [];
-  // a date a recon signed off (a RERUN waiting for its rerun request, say) isn't read again on every scheduled run: it is
-  // left as it is, judged on the rows it holds now (one aggregate read), until the recon reopens it
   const dates = p.pending.map((x) => x.date);
-  const all = [...new Set([...dates, ...relook.map((c) => c.date)])];
-  const plans = await runPlans(st, spec.historySource, spec.kind === "db_host" ? spec.batchPrefix : null, all);
-  const signed = await signedOffNow(on, st, spec, new Map(all.map((d) => [d, plans.get(d)!.ids])));
-  if (signed.size) log.info({ feedId: feed.id, feed: feed.name, dates: [...signed] }, "import dates signed off left out");
-  let todo = dates.filter((d) => !signed.has(d));
+  let todo = [...dates];
   let looks: Map<string, Look> | undefined;
   if (spec.kind === "file") {
-    const f = await firstLooks(on, feed, spec, todo, relook.filter((c) => !signed.has(c.date)), o);
+    const f = await firstLooks(on, feed, spec, todo, relook, o);
     looks = f.looks;
     todo = [...new Set([...todo, ...f.taken])].sort();
   }
@@ -592,9 +581,7 @@ export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.n
     if (r === "SUCCESS") done.add(date);
   }
   const stillFailed = p.failed.filter((d) => !done.has(d));
-  const message = summary(outcomes, stillFailed);
-  const shown = [...signed].filter((d) => dates.includes(d));
-  return { ok: true, outcomes, stillFailed, message: shown.length ? `${message.slice(0, -1)}; ${shown.join(", ")} signed off in a recon, so final: left as they are.` : message };
+  return { ok: true, outcomes, stillFailed, message: summary(outcomes, stillFailed) };
 }
 
 /** Explicit dates (Run now, a range, a forced reimport); a file feed's looked at first, together (firstLooks). */
