@@ -167,8 +167,8 @@ function FeedCalendar({ d, busy }: { d: ImportFeedMonitorDto; busy: boolean }) {
   return (
     <Panel icon={CalendarIcon} title={monthLabel(d.month)} legend={DATE_LEGEND}
       description={manage
-        ? `Each ${term.lower} of the month, yesterday's outlined. Choose dates to run them now, or open a date's details for its batches and checks.`
-        : `Each ${term.lower} of the month, yesterday's outlined. Open a date for its batches and checks.`}
+        ? `Each ${term.lower} of the month, the newest (${day(d.date)}) outlined. Choose dates to run them now, or open a date's details for its batches and checks.`
+        : `Each ${term.lower} of the month, the newest (${day(d.date)}) outlined. Open a date for its batches and checks.`}
       actions={<div className="flex items-center gap-1">
         <BlockedButton type="button" variant="ghost" size="icon-sm" aria-label="Previous month" caption={false} reason={nav.prev.reason} onClick={() => go(nav.prev.month)}><Icon icon={ChevronLeftIcon} /></BlockedButton>
         <BlockedButton type="button" variant="ghost" size="icon-sm" aria-label="Next month" caption={false} reason={nav.next.reason} onClick={() => go(nav.next.month)}><Icon icon={ChevronRightIcon} /></BlockedButton>

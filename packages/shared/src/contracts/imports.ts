@@ -5,7 +5,7 @@ import {
 } from "../imports";
 import { parseCron } from "../cron";
 import {
-  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
+  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_DUE_DAYS_MIN, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
 } from "../import-files";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
@@ -165,10 +165,10 @@ export const ImportFileFeedSpec = z.strictObject({
   historySource: z.string().regex(HISTORY_SOURCE),
   startDate: isoDate,
   /**
-   * File date D is due `days` days after D (1 to FILE_DUE_DAYS_MAX: runs take dates up to yesterday, so a date can't be due
-   * on itself) at `time`, plus `graceMinutes` (the billers' file of D arrives on D + 1: days 1).
+   * File date D is due `days` days after D (FILE_DUE_DAYS_MIN 0 to FILE_DUE_DAYS_MAX) at `time`, plus `graceMinutes` (the
+   * billers' file of D arrives on D + 1: days 1; 0 = on D itself, and the feed's dates then run up to today: latestBatchDate).
    */
-  due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720), days: z.number().int().min(1).max(FILE_DUE_DAYS_MAX) }),
+  due: z.strictObject({ time: runTime, graceMinutes: z.number().int().min(0).max(720), days: z.number().int().min(FILE_DUE_DAYS_MIN).max(FILE_DUE_DAYS_MAX) }),
   location: ImportFileLocation.optional(),
   read: ImportFileRead.optional(),
   table: ImportFileTable.optional(),
@@ -274,6 +274,12 @@ export const ImportCheckDto = z.object({
   members: z.array(ImportZipReadMemberDto).nullable(),
   /** How many members it read in all (more than `members` lists past ZIP_MEMBERS_KEPT); null for a plain file. */
   membersTotal: z.number().int().nullable(),
+  /**
+   * The dates its rows held (information only, owner 2 Dec): each `date` column of the feed's table, in table order, with
+   * its earliest and latest value among the rows mapped (a File date's file may hold the day before: "transactions 1 Dec");
+   * a column with no value is left out. Null when no rows were mapped (not ready, failed before mapping, before 2 Dec).
+   */
+  dates: z.array(z.object({ column: z.string(), from: z.string(), to: z.string() })).nullable(),
 });
 export type ImportCheckDto = z.infer<typeof ImportCheckDto>;
 
@@ -326,7 +332,8 @@ export type ImportSchedulerDto = z.infer<typeof ImportSchedulerDto>;
 export const ImportIssuesDto = z.object({ count: z.number().int() });
 export type ImportIssuesDto = z.infer<typeof ImportIssuesDto>;
 
-// ---- Monitoring by exception (DEC-067, spec 2026-11-30 §6). D-1 = yesterday in Asia/Jakarta, the newest MIS date due.
+// ---- Monitoring by exception (DEC-067, spec 2026-11-30 §6). Each feed is watched up to its latest date
+// (latestBatchDate): yesterday in Asia/Jakarta (D-1), or today for a file feed due on its own File date (due.days 0).
 // A feed's recons are derived, never stored: the feed's table → the sources whose published version reads it → the
 // published recons using those sources, read only in the spaces the caller may open (a Superadmin: every space).
 
@@ -395,12 +402,15 @@ export type ImportConnectionHealthDto = z.infer<typeof ImportConnectionHealthDto
 /** GET /api/imports/monitoring: is there anything to do? */
 export const ImportMonitoringDto = z.object({
   now: z.string(),
-  /** D-1: the MIS date the summary counts. */
-  date: z.string(),
+  /**
+   * The date the summary counts when every feed's latest date is the same (D-1, or today when every feed is due on its own
+   * File date); null when they differ: each feed is then counted at its own latest date (yesterday's, today's).
+   */
+  date: z.string().nullable(),
   workerAlive: z.boolean(),
   /** Every feed (whatever the caller's spaces: feeds are global). */
   feeds: z.number().int(),
-  /** D-1 over every feed that had started by then, by state (every state present, 0 when none). */
+  /** Each feed's latest date over every feed that had started by then, by state (every state present, 0 when none). */
   summary: z.record(ImportDateState, z.number().int()),
   /** Needs attention, worst first; the badge (GET /api/imports/issues) is its length. */
   attention: z.array(ImportAttentionDto),
@@ -435,9 +445,9 @@ export const ImportMonitorFeedDto = z.object({
   table: z.string().nullable(),
   schedulerOn: z.boolean(),
   scheduler: ImportSchedulerDto,
-  /** D-1: its state, when it arrived (the first import), its due time. */
+  /** Its latest date (latestBatchDate: D-1, or today when due on its own File date): its state, when it arrived (the first import), its due time. */
   current: z.object({ date: z.string(), state: ImportDateState.nullable(), at: z.string().nullable(), due: z.string() }),
-  /** The last MONITOR_DAYS MIS dates, oldest first, ending at D-1; `state` null before the feed's start date. */
+  /** The last MONITOR_DAYS batch dates, oldest first, ending at its latest date; `state` null before the feed's start date. */
   strip: z.array(z.object({ date: z.string(), state: ImportDateState.nullable() })),
   /** When its newest arrived date arrived (within PUNCTUALITY_DAYS); null when none. */
   lastArrivalAt: z.string().nullable(),
@@ -508,11 +518,11 @@ export const ImportMonitorFeedRowDto = ImportMonitorFeedDto.extend({
 });
 export type ImportMonitorFeedRowDto = z.infer<typeof ImportMonitorFeedRowDto>;
 
-/** GET /api/imports/monitoring/feeds/{feedId}: `month` YYYY-MM, default D-1's month. */
+/** GET /api/imports/monitoring/feeds/{feedId}: `month` YYYY-MM, default the month of the feed's latest date. */
 export const ImportFeedMonitorQuery = z.object({ month: z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/).optional() });
 export type ImportFeedMonitorQuery = z.infer<typeof ImportFeedMonitorQuery>;
 
-/** One day of a feed's month calendar; `state` null before the feed's start date or after D-1. */
+/** One day of a feed's month calendar; `state` null before the feed's start date or after its latest date. */
 export const ImportCalendarDayDto = z.object({
   date: z.string(),
   state: ImportDateState.nullable(),
@@ -525,6 +535,7 @@ export type ImportCalendarDayDto = z.infer<typeof ImportCalendarDayDto>;
 /** The feed page's monitoring part: the feed, its recons the caller may see, its month calendar. */
 export const ImportFeedMonitorDto = z.object({
   now: z.string(),
+  /** The feed's latest date (latestBatchDate): the newest day of its calendar. */
   date: z.string(),
   feed: ImportMonitorFeedDto,
   /** The recons the caller may see that read it (by category order, then name). */
@@ -675,7 +686,7 @@ export const ImportSchedulerBody = z.strictObject({ on: z.boolean() });
 export type ImportSchedulerBody = z.infer<typeof ImportSchedulerBody>;
 /**
  * POST …/run: one run, now, of exactly these MIS dates (any of them, in any order; at most RUN_DATES_MAX; each from the
- * feed's first MIS date to yesterday, WIB). Whatever each date's state: not loaded = loaded, FAILED = read again,
+ * feed's first MIS date to its latest date, WIB: yesterday, or today for a file feed due on its own File date). Whatever each date's state: not loaded = loaded, FAILED = read again,
  * IMPORTED or RERUN = revised (read again and compared on the dedupe key: changed rows updated, new ones added, missing
  * ones marked deleted). A date signed off in a recon runs too: each source reading the table keeps its own signed-off
  * business dates final. `dryRun`: each date read, checked and compared, nothing written.

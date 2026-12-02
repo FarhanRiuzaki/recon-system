@@ -52,6 +52,7 @@ describe("the location and the reading", () => {
     expect(locationExample({ path: "CXRM010_MD{ddMMyyyy}*.TXT" }, "2026-10-04")).toBe("File date 4 Oct 2026 → CXRM010_MD04102026*.TXT");
     expect(locationOf({ ...LOCATION_DEFAULT, path: " /a/{yyMMdd}.txt ", ready: "0" })).toEqual({ path: "/a/{yyMMdd}.txt", readySeconds: 0 });
     expect(dueDayText(1)).toBe("the next day");
+    expect(dueDayText(0)).toBe("the same day");
   });
 
   it("a zip package (spec 2026-12-01 §6): its member pattern checked, resolved for a File date, its password asked for once", () => {

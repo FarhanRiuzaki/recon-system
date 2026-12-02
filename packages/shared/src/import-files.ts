@@ -26,11 +26,24 @@ export const FILE_COLUMNS_MAX = 500;
 export const FILE_PATH_MAX = 1024;
 /**
  * A file feed's batch date is its File date: the date written in the file's name (owner, 1 Dec: no offset from another
- * date). It is due `due.days` days after it (1 to FILE_DUE_DAYS_MAX, default 1: the billers' file of D arrives on D + 1;
- * runs take dates up to yesterday, so a date isn't due on itself).
+ * date). It is due `due.days` days after it (0 to FILE_DUE_DAYS_MAX, default 1: the billers' file of D arrives on D + 1;
+ * 0 = on D itself, owner 2 Dec: MERCHTXNR's file named 02122026 arrives on 2 Dec, holding 1 Dec's transactions).
  */
+export const FILE_DUE_DAYS_MIN = 0;
 export const FILE_DUE_DAYS_MAX = 7;
 export const FILE_DUE_DAYS_DEFAULT = 1;
+
+/** Whether a feed's batch date D is due on D itself: a file feed with `due.days` 0. A host feed's MIS date never is. */
+export const dueOnItsDate = (spec: { kind: FeedKind; due: { time: string; days?: number } }): boolean => spec.kind === "file" && spec.due.days === 0;
+
+/**
+ * The newest batch date a feed has on `today` (YYYY-MM-DD, Asia/Jakarta): today for a feed due on its own date
+ * (dueOnItsDate), else yesterday. Runs, the scheduler's pending dates, the calendar and Monitoring all stop at it.
+ */
+export function latestBatchDate(spec: { kind: FeedKind; due: { time: string; days?: number } }, today: string): string {
+  if (dueOnItsDate(spec)) return today;
+  return new Date(Date.parse(`${today}T00:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+}
 
 /** What a feed's batch date is called: a host feed's MIS date (the DWH's), a file feed's File date (the date in its file name). */
 export type BatchDateTerm = { label: string; lower: string; plural: string };

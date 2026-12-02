@@ -21,7 +21,7 @@ function Tick({ state, title }: { state: DateState | null; title?: string }) {
 }
 
 /**
- * A feed's last batch dates (MIS or File dates, by its kind) as thin ticks, oldest first, the newest (D-1) at the right: each tick's height and fill name
+ * A feed's last batch dates (MIS or File dates, by its kind) as thin ticks, oldest first, the newest (its latest date: D-1, or today when due on its own File date) at the right: each tick's height and fill name
  * its state (STRIP_TICK), in the state's status mark; hovering one gives its date and state. One image for assistive
  * tech, its text the counts by state and the newest date's state (stripText). StripKey explains the ticks.
  */

@@ -32,11 +32,11 @@ import { keepPackage, PackageBusyError, readPackage } from "./packages";
 import { fileSource } from "./zip";
 import { batchHash } from "./hash";
 import { compileAll, type CompiledMapping, mapRow } from "./mapping";
-import { codesInTwoCards, jakartaAt, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
+import { codesInTwoCards, type DateSpan, dateSpans, jakartaAt, latestDateOf, STILL_FAILED, twiceReadMessage, validateRow } from "./rules";
 import { importChecks, importFeeds, importRuns } from "./schema";
 import {
   type BatchKey, batchKeyOf, claim, closeClaim, type Counts, decide, IN_PROGRESS, markFailed, markImported, pendingDates, type Relook, type Remote, relookCandidates, REVISION, SKIP_FAILED,
-  SKIP_IMPORTED, updateRemote, versionsAfterClaim, yesterday,
+  SKIP_IMPORTED, updateRemote, versionsAfterClaim,
 } from "./staging/history";
 import { existingKeys, hasRows, imageOf, insertRows, keyOf, type Revision, revise } from "./staging/load";
 import { STAGING_REFUSED, STAGING_UNREACHABLE, stagingForJobs, stagingTarget } from "./staging/pool";
@@ -53,7 +53,7 @@ export type RunOpts = { force?: boolean; dryRun?: boolean; trigger: "schedule" |
 class ImportFailure extends Error {}
 /** A date not written on purpose (a revision found nothing changed): the claim closes, no version. */
 class NotWritten extends Error {
-  constructor(message: string, readonly kind: "no_change", readonly counts: (Counts & { revision: Revision | null }) | null = null) { super(message); }
+  constructor(message: string, readonly kind: "no_change", readonly counts: Loaded | null = null) { super(message); }
 }
 
 /** Why a revision can't run on a table made before revisions (no deleted_at). */
@@ -97,7 +97,10 @@ function messageOf(e: unknown): string {
 
 type CheckCounts = { rows?: number; inserted?: number; updated?: number; deleted?: number; unchanged?: number };
 async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "not_ready" | "imported" | "skipped" | "failed" | "dry_run",
-  more: CheckCounts & { historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null; totals?: ImportReportTotalsResult | null; reportDate?: string | null; members?: ImportZipReadMemberDto[] | null } = {}): Promise<void> {
+  more: CheckCounts & {
+    historyId?: string | null; message?: string | null; file?: { name: string; size: number; hash: string } | null; totals?: ImportReportTotalsResult | null; reportDate?: string | null;
+    members?: ImportZipReadMemberDto[] | null; dates?: DateSpan[] | null;
+  } = {}): Promise<void> {
   await on.insert(importChecks).values({
     id: Bun.randomUUIDv7(), feedId: feed.id, runId: o.runId ?? null, fileDate: date, trigger: o.trigger, result,
     rows: more.rows ?? null, inserted: more.inserted ?? null, updated: more.updated ?? null, deleted: more.deleted ?? null, unchanged: more.unchanged ?? null,
@@ -105,12 +108,14 @@ async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "n
     fileName: more.file?.name ?? null, fileSize: more.file?.size ?? null, fileHash: more.file?.hash ?? null, totals: more.totals ?? null, reportDate: more.reportDate ?? null,
     // a package's members, the first ZIP_MEMBERS_KEPT and how many in all
     members: more.members ? { list: more.members.slice(0, ZIP_MEMBERS_KEPT), total: more.members.length } : null,
+    dates: more.dates ?? null,
   });
 }
 
 /** What a load or a revision did, as the check row and its sentence say it. */
 /** `restored`: a first load's keys found deleted under another date and brought back into this one (a revision counts them in its own). */
-type Loaded = Counts & { revision: Revision | null; restored: number };
+/** `dates`: the date columns' earliest and latest values among the mapped rows (dateSpans: information only). */
+type Loaded = Counts & { revision: Revision | null; restored: number; dates?: DateSpan[] };
 function loadedText(c: Loaded, rerun: boolean): string {
   const tail = `${c.duplicateInFile} duplicate in the batch, ${c.alreadyInDb} already in the table${rerun ? "; rerun as asked" : ""}.`;
   const r = c.revision;
@@ -342,18 +347,18 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
     const counts = await load(st, spec, got, date, historyId, earlier, { dryRun: !!o.dryRun, mustRecord });
     const r = counts.revision;
     await check(on, feed, date, o, o.dryRun ? "dry_run" : "imported", {
-      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file, totals, reportDate, members,
+      rows: counts.totalRows, inserted: counts.insertedRows, historyId, file, totals, reportDate, members, dates: counts.dates,
       ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged } : counts.restored ? { updated: counts.restored } : {}),
       message: loadedText(counts, d.rerunIds.length > 0),
     });
-    log.info({ ...tag, historyId, ...counts, revision: undefined, ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged, restored: r.restored } : {}) },
+    log.info({ ...tag, historyId, ...counts, revision: undefined, dates: undefined, ...(r ? { updated: r.updated, deleted: r.deleted, unchanged: r.unchanged, restored: r.restored } : {}) },
       o.dryRun ? "import dry run" : r ? "import date revised" : "import date loaded");
     return o.dryRun ? "DRY_RUN" : "SUCCESS";
   } catch (e) {
     if (e instanceof NotWritten) {
       if (historyId) await closeClaim(st, historyId, e.message).catch(() => {}); // else reclaimed as stale after 60 minutes
       const r = e.counts?.revision;
-      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, historyId, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
+      await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, historyId, dates: e.counts?.dates, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
       log.info({ ...tag, kind: e.kind }, "import date not written");
       return "SKIPPED";
     }
@@ -391,6 +396,7 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
   }
   let result: Loaded | undefined;
   let noChange: NotWritten | undefined;
+  let dates: DateSpan[] = [];
   try {
     await st.transaction(async (tx) => {
       if (o.dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
@@ -421,6 +427,8 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
         throw new ImportFailure(`${[...problems.values()].reduce((a, b) => a + b, 0)} of ${total} rows can't be loaded: ${[...problems].map(([r, n]) => `${r} (${n})`).join("; ")}`);
       }
       if (invalid.length) throw new ImportFailure(`Validation failed: ${invalid.length} of ${total} rows invalid. First: ${invalid[0]}`);
+      // the dates the rows hold, for the date's details (a File date's file may hold the day before)
+      dates = dateSpans(table, mapped);
       // the table's one writer from here (writerLock): what is compared below can't change before it is written
       if (!o.dryRun) await writerLock(tx, table.name);
       const revision = await hasRows(tx, table, earlier) || await loadedBefore(tx, earlier);
@@ -467,7 +475,7 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
       const stamp = o.dryRun ? null : await writeStamp(tx);
       if (revision) {
         const r = await revise(tx, target, unique, earlier, o.dryRun ? null : historyId, stamp, QUIET);
-        const counts: Loaded = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: r.updated + r.deleted, revision: r, restored: 0 };
+        const counts: Loaded = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: r.updated + r.deleted, revision: r, restored: 0, dates };
         if (!o.dryRun && !o.mustRecord && r.inserted + r.updated + r.deleted === 0) {
           noChange = new NotWritten("No change: the source gives the same rows as the imported version. Nothing was written.", "no_change", counts);
           tx.rollback();
@@ -491,7 +499,7 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
     if (noChange) throw noChange;
     if (!o.dryRun) throw e;
   }
-  return result!;
+  return { ...result!, dates };
 }
 
 /** Whether one of `ids` is IMPORTED or RERUN (a date loaded before, maybe of no row: it is revised, not loaded). */
@@ -553,14 +561,17 @@ async function firstLooks(on: Tx, feed: FeedRow, spec: ImportFileFeedSpec, dates
   return { looks, taken };
 }
 
-/** Every date history says still needs work, from the feed's start date to yesterday (engine.py `run_pending`). */
+/**
+ * Every date history says still needs work, from the feed's start date to its latest date (engine.py `run_pending`):
+ * yesterday, or today for a file feed due on its own File date (latestDateOf; its file not there yet = not ready).
+ */
 export async function runPending(on: Tx, feed: FeedRow, o: RunOpts, now = Date.now()): Promise<RunSummary> {
   const spec = feed.spec as ImportFeedSpec;
   const st = stagingForJobs();
   if (!spec.table || !(await tableExists(st, spec.table.name))) {
     return { ok: false, outcomes: [], stillFailed: [], message: `The target table ${spec.table?.name ?? "(none)"} doesn't exist in the staging database: create or adopt it.` };
   }
-  const p = await pendingDates(st, spec.historySource, spec.startDate, yesterday(now));
+  const p = await pendingDates(st, spec.historySource, spec.startDate, latestDateOf(spec, now));
   // a file feed also looks again at a date whose file may have been sent again (firstLooks): since yesterday (WIB)
   // (an imported date of the last MONITOR_DAYS: one changed the same day is revised, one changed later is said)
   const relook = spec.kind === "file" ? await relookCandidates(st, spec.historySource, p.failed, jakartaAt(shiftDate(appDate(now), -MONITOR_DAYS), "00:00")) : [];

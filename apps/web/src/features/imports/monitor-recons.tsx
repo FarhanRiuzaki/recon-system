@@ -47,8 +47,8 @@ const STATE_OPTIONS = DATE_STATES_WORST_FIRST.map((s) => ({ value: s, label: dat
 const SCHEDULER_OPTIONS = SCHEDULER_STATES.map((s) => ({ value: s, label: schedulerChip(s).label }));
 const stateLabel = (v: string) => STATE_OPTIONS.find((o) => o.value === v)?.label ?? v;
 const schedulerLabel = (v: string) => SCHEDULER_OPTIONS.find((o) => o.value === v)?.label ?? v;
-/** "Date 29 Nov", or "yesterday's date" before the overview has said which (feeds of both kinds: a neutral word). */
-const misName = (date: string | null) => (date ? `Date ${formatDate(appDayStart(date))}` : "yesterday's date");
+/** "Date 29 Nov", or "latest date" when the overview names no one date (feeds' latest dates differ: today for a file due on its own date; or not read yet). */
+const misName = (date: string | null) => (date ? `Date ${formatDate(appDayStart(date))}` : "latest date");
 
 /** A recon's group: its category, Uncategorized last (the API sorts the list by them). */
 export const reconGroup = (r: Pick<ImportMonitorReconDto, "category">) => ({ key: r.category?.id ?? "none", label: r.category?.name ?? UNCATEGORIZED_LABEL });
@@ -102,7 +102,7 @@ function columns(date: string | null): Column<ImportMonitorReconDto>[] {
       </span>
     ) },
     { key: "worst", header: "State", sortable: true, mobile: "meta", className: TOP,
-      help: `The worst state among its feeds for ${misName(date)}. Ready once every feed's date has arrived, on time or late.`,
+      help: `The worst state among its feeds for ${date ? misName(date) : "each feed's latest date"}. Ready once every feed's date has arrived, on time or late.`,
       cell: (r) => (
         <span className="grid justify-items-start">
           <span className={LINE}><StatusChip {...dateChip(r.state)} /></span>

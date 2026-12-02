@@ -62,7 +62,7 @@ export const ARRIVED_STATES: readonly DateState[] = ["imported", "late"];
 
 // ---- Monitoring by exception (DEC-067, docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md §6)
 
-/** MIS dates a feed's punctuality is judged over (median arrival, share on time), the newest being yesterday. */
+/** MIS dates a feed's punctuality is judged over (median arrival, share on time), the newest being its latest date (latestBatchDate). */
 export const PUNCTUALITY_DAYS = 30;
 /**
  * What a Needs attention item is about, worst first (the list's order): the worker down, dates past due and not loaded,

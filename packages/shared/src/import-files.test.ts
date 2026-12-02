@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchDateTerm, billerFileParts, defaultFileHistorySource, isZipName, locationProblem, memberPatternProblem, nameMatches, packageFileName, resolveLocation, resolveMember, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
+import { batchDateTerm, billerFileParts, defaultFileHistorySource, dueOnItsDate, latestBatchDate, isZipName, locationProblem, memberPatternProblem, nameMatches, packageFileName, resolveLocation, resolveMember, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
 
 describe("a file feed's location (spec 2026-12-01 §5)", () => {
   it("date tokens take the File date (the date in the file's name, no offset), in any order of yyyy, yy, MM, dd and separators", () => {
@@ -76,5 +76,18 @@ describe("a zip package's members (spec 2026-12-01 §6)", () => {
     expect(name.length).toBeLessThanOrEqual(1000);
     expect(name.startsWith("PKG.zip: MEMBER_000.TXT, ")).toBe(true);
     expect(name).toMatch(/ \(\+\d+ more\)$/);
+  });
+});
+
+describe("a feed's latest date (owner, 2 Dec: a file feed may be due on its own File date)", () => {
+  const due = (days?: number) => ({ time: "09:00", graceMinutes: 30, ...(days === undefined ? {} : { days }) });
+  it("today for a file feed due on its File date (days 0), else yesterday: the billers (days 1), later days, every host feed", () => {
+    expect(latestBatchDate({ kind: "file", due: due(0) }, "2026-12-02")).toBe("2026-12-02");
+    expect(latestBatchDate({ kind: "file", due: due(1) }, "2026-12-02")).toBe("2026-12-01");
+    expect(latestBatchDate({ kind: "file", due: due(3) }, "2026-03-01")).toBe("2026-02-28");
+    expect(latestBatchDate({ kind: "db_host", due: due() }, "2027-01-01")).toBe("2026-12-31");
+    expect(latestBatchDate({ kind: "db_host", due: due(0) }, "2026-12-02")).toBe("2026-12-01");
+    expect([dueOnItsDate({ kind: "file", due: due(0) }), dueOnItsDate({ kind: "file", due: due(1) }), dueOnItsDate({ kind: "db_host", due: due(0) })]).toEqual([true, false, false]);
+    expect(billerFileParts("kai").due.days).toBe(1);
   });
 });

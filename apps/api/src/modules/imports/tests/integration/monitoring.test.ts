@@ -21,7 +21,7 @@ import { users } from "../../../users";
 import type { Ctx } from "../../../auth";
 import { connectionHealth, feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections as sectionsOf } from "../../monitoring";
 import { jakartaAt } from "../../rules";
-import { importConnections, importFeeds, importHeartbeat, importRuns } from "../../schema";
+import { importChecks, importConnections, importFeeds, importHeartbeat, importRuns } from "../../schema";
 
 // 2026-11-05 10:00 WIB: D-1 = 2026-11-04, due 2026-11-05 07:00 WIB (06:30 + 30 min) = 00:00Z
 const NOW = new Date("2026-11-05T03:00:00Z");
@@ -292,6 +292,63 @@ describe("GET /v1/imports/monitoring/feeds/{id}", () => {
     expect((await feedPage(sa, "x")).status).toBe(404);
     expect((await feedPage(sa, Bun.randomUUIDv7())).status).toBe(404);
     expect((await feedPage(await signIn("viewer"), feed.kai)).status).toBe(403);
+  });
+});
+
+describe("a file feed due on its own File date (due.days 0, owner 2 Dec): watched up to today", () => {
+  // today = 2026-11-05: its File date is due at 09:00 + 30 min WIB = 02:30Z; NOW is 10:00 WIB, BEFORE 08:00 WIB
+  const BEFORE = new Date("2026-11-05T01:00:00Z");
+  const TODAY = "2026-11-05";
+  let merch: string;
+  beforeEach(async () => {
+    merch = Bun.randomUUIDv7();
+    await db.insert(importFeeds).values({
+      id: merch, name: "MERCHTXNR", kind: "file",
+      spec: { kind: "file", historySource: "MERCHTXNR", startDate: "2026-11-03", due: { time: "09:00", graceMinutes: 30, days: 0 } },
+    });
+    // 3 and 4 Nov arrived on their own day, on time
+    await historyRow({ source: "MERCHTXNR", date: "2026-11-03", status: "IMPORTED", rows: 4, createdAt: "2026-11-03T01:40:00Z" });
+    await historyRow({ source: "MERCHTXNR", date: "2026-11-04", status: "IMPORTED", rows: 5, createdAt: "2026-11-04T01:40:00Z" });
+  });
+  const feedIn = async (now: Date) => (await feedListPage(as.sa, ImportMonitorFeedQuery.parse({ pageSize: 100 }), now)).items.find((f) => f.id === merch)!;
+
+  it("before its due time today's File date is Waiting (Not ready after a look without the file), never Missing; after it, Missing and in Needs attention", async () => {
+    const early = await feedIn(BEFORE);
+    expect(early.current).toMatchObject({ date: TODAY, state: "waiting", due: "2026-11-05T02:30:00.000Z" });
+    expect(early.strip.at(-1)).toEqual({ date: TODAY, state: "waiting" });
+    expect(early.strip.at(-2)).toEqual({ date: "2026-11-04", state: "imported" });
+    // the host feeds keep D-1: the summary counts each feed at its own latest date and names no one date
+    const m = await monitoring(as.sa, BEFORE);
+    expect(m.date).toBeNull();
+    expect(m.summary.waiting).toBe(1);
+    expect(m.attention.some((i) => i.feed?.id === merch)).toBe(false);
+    await db.insert(importChecks).values({ id: Bun.randomUUIDv7(), feedId: merch, fileDate: TODAY, at: new Date("2026-11-05T00:30:00Z"), trigger: "schedule", result: "not_ready", message: "No file." });
+    expect((await feedIn(BEFORE)).current.state).toBe("not_ready");
+    // past 09:30 WIB without the file: missing, in Needs attention with today's File date
+    expect((await feedIn(NOW)).current.state).toBe("missing");
+    const late = await monitoring(as.sa, NOW);
+    expect(late.attention.find((i) => i.feed?.id === merch)).toMatchObject({ kind: "missing", dates: [TODAY], since: "2026-11-05T02:30:00.000Z", message: "1 file date past due and not loaded: 2026-11-05." });
+    // the host feeds are unchanged: D-1 (4 Nov), their states as before
+    expect((await feedIn(NOW)).punctuality).toMatchObject({ counted: 3, onTime: 2 });
+    const garuda = (await feedListPage(as.sa, ImportMonitorFeedQuery.parse({}), NOW)).items.find((f) => f.id === feed.garuda)!;
+    expect(garuda.current).toMatchObject({ date: "2026-11-04", state: "late" });
+  });
+
+  it("loaded today by its due time: Imported; after it: Late", async () => {
+    await historyRow({ source: "MERCHTXNR", date: TODAY, status: "IMPORTED", rows: 6, createdAt: "2026-11-05T02:00:00Z" }); // 09:00 WIB
+    expect((await feedIn(NOW)).current).toMatchObject({ date: TODAY, state: "imported" });
+    await resetStaging();
+    await historyRow({ source: "MERCHTXNR", date: TODAY, status: "IMPORTED", rows: 6, createdAt: "2026-11-05T02:45:00Z" }); // 09:45 WIB
+    expect((await feedIn(NOW)).current.state).toBe("late");
+  });
+
+  it("its calendar runs to today (choosable), tomorrow has no state; a host feed's stops at yesterday", async () => {
+    const r = await feedMonitor(as.sa, merch, ImportFeedMonitorQuery.parse({}), BEFORE);
+    expect([r.date, r.month]).toEqual([TODAY, "2026-11"]);
+    expect(r.days.slice(2, 6).map((d) => [d.date, d.state])).toEqual([["2026-11-03", "imported"], ["2026-11-04", "imported"], [TODAY, "waiting"], ["2026-11-06", null]]);
+    const host = await feedMonitor(as.sa, feed.garuda, ImportFeedMonitorQuery.parse({}), BEFORE);
+    expect(host.date).toBe("2026-11-04");
+    expect(host.days.find((d) => d.date === TODAY)!.state).toBeNull();
   });
 });
 

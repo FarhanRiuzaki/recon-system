@@ -13,7 +13,7 @@ import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { api } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl } from "./feed-api";
-import { checkChip, checkRowsText, DATE_DESCRIPTION, dateChip, historyChip, historyRowsText, triggerLabel } from "./import-model";
+import { checkChip, checkRowsText, DATE_DESCRIPTION, datesReadText, dateChip, historyChip, historyRowsText, triggerLabel } from "./import-model";
 import { MANAGE_REASON } from "./monitoring-model";
 import { IMPORTS_KEY, useFeedDate } from "./use-imports";
 import { batchDateTerm, type FeedKind } from "@starterkit/shared/import-files";
@@ -99,6 +99,7 @@ export function DateDialog({ feedId, feedName, kind, date, onClose }: { feedId: 
                           </span>
                         )}
                         {c.rows !== null && <span className="text-caption text-fg-3">Rows: {checkRowsText(c)}</span>}
+                        {datesReadText(date, c.dates, term) && <span className="text-caption text-fg-3">Dates read: {datesReadText(date, c.dates, term)}</span>}
                         {c.reportDate && <span className="text-caption text-fg-3">Report date in the file: {formatDate(appDayStart(c.reportDate))} {c.reportDate.slice(0, 4)}</span>}
                         {c.totals && !c.totals.mismatch && <span className="text-caption text-fg-3">Totals check: {c.totals.message}</span>}
                         {c.message && <span className="text-caption break-words text-fg-3">{c.message}</span>}

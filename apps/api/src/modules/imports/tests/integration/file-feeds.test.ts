@@ -590,3 +590,70 @@ describe("parity with import-biller (spec 2026-12-01 §12)", () => {
     expect((await hist()).map((h) => h.status)).toEqual(["IMPORTED"]);
   });
 });
+
+describe("due day 0 (owner, 2 Dec): the file of File date D arrives on D itself", () => {
+  const T = "2026-11-03"; // today, in the scheduled runs below
+  const fileOf = (d: string) => `${d.replaceAll("-", "")}/MEGA_KAI_${d.replaceAll("-", "")}.txt`;
+  const kaiOf = (d: string) => KAI_FILE.replaceAll("20261102", d.replaceAll("-", ""));
+  const sameDay = (more: Partial<ImportFileFeedSpec> = {}) => spec({ due: { ...KAI.due, days: 0 }, ...more });
+  const scheduled = { trigger: "schedule" as const };
+  const dates = (p: Promise<Response>) => json<{ dates: string[] }>(p).then((x) => x.dates);
+  const error = async (p: Promise<Response>) => { const r = await p; return [r.status, ((await r.json()) as { error: { message: string } }).error.message] as const; };
+
+  it("the contract: 0 to 7 days (default 1, the billers' own), 8 or -1 is 400", async () => {
+    expect(KAI.due.days).toBe(1);
+    for (const [days, status] of [[0, 201], [-1, 400], [8, 400]] as const) {
+      const r = await call("POST", "/v1/imports/feeds", { token: sa, body: { name: `Due ${days}`, spec: spec({ historySource: `DUE_${days < 0 ? "M" : days}`, due: { ...KAI.due, days } }) } });
+      expect([days, r.status]).toEqual([days, status]);
+    }
+  });
+
+  it("the scheduler takes today's File date: not ready before its file is there, loaded once it is; a due-1 feed (the billers) stops at yesterday", async () => {
+    const f = await feedOf(sameDay({ startDate: T }));
+    const morning = Date.parse("2026-11-03T01:00:00Z"); // 08:00 WIB on T
+    expect((await runPending(db, f, scheduled, morning)).outcomes).toEqual(["NOT_READY"]);
+    await ftp.put(fileOf(T), kaiOf(T));
+    expect((await runPending(db, f, scheduled, morning + 3_600_000)).outcomes).toEqual(["SUCCESS"]);
+    expect((await hist()).map((h) => [h.file_date, h.status])).toEqual([[T, "IMPORTED"]]);
+    expect((await runPending(db, f, scheduled, morning + 7_200_000)).outcomes).toEqual([]);
+    // the same feed due the next day (as the billers are): today's file waits for tomorrow
+    await db.update(importFeeds).set({ spec: { ...(f.spec as ImportFileFeedSpec), startDate: "2026-11-04", due: { ...KAI.due, days: 1 } } }).where(eq(importFeeds.id, f.id));
+    const [due1] = await db.select().from(importFeeds).where(eq(importFeeds.id, f.id));
+    await ftp.put(fileOf("2026-11-04"), kaiOf("2026-11-04"));
+    expect((await runPending(db, due1 as FeedRow, scheduled, Date.parse("2026-11-04T08:00:00Z"))).outcomes).toEqual([]);
+    expect((await runPending(db, due1 as FeedRow, scheduled, Date.parse("2026-11-05T08:00:00Z"))).outcomes).toEqual(["SUCCESS"]);
+  });
+
+  it("the run plan and POST …/run take today for a due-0 feed and refuse it for a due-1 one; tomorrow is refused for both", async () => {
+    const today = appDate(Date.now());
+    const tomorrow = shiftDate(today, 1);
+    const f = await feedOf(sameDay({ startDate: shiftDate(today, -3) }));
+    const plan = (qs: string) => call("GET", `/v1/imports/feeds/${f.id}/run-plan?dates=${qs}`, { token: sa });
+    expect(await dates(plan(today))).toEqual([today]);
+    expect(await error(plan(tomorrow))).toEqual([400, `Run file dates from ${shiftDate(today, -3)} (the feed's first) to ${today} (today): ${tomorrow} is outside.`]);
+    const run = await call("POST", `/v1/imports/feeds/${f.id}/run`, { token: sa, body: { dates: [today], dryRun: true } });
+    expect(run.status).toBe(202);
+    expect((await json<{ plan: { date: string }[] }>(run)).plan.map((p) => p.date)).toEqual([today]);
+    // due the next day (the billers): today isn't theirs yet
+    const s = { ...(f.spec as ImportFileFeedSpec), due: { ...KAI.due, days: 1 } };
+    expect((await call("PATCH", `/v1/imports/feeds/${f.id}`, { token: sa, body: { spec: s } })).status).toBe(200);
+    expect(await error(plan(today))).toEqual([400, `Run file dates from ${shiftDate(today, -3)} (the feed's first) to ${shiftDate(today, -1)} (yesterday): ${today} is outside.`]);
+    expect(await dates(plan(shiftDate(today, -1)))).toEqual([shiftDate(today, -1)]);
+    expect((await call("POST", `/v1/imports/feeds/${f.id}/run`, { token: sa, body: { dates: [today] } })).status).toBe(400);
+  });
+
+  it("the date's details say which transaction dates the loaded file held (each check, information only)", async () => {
+    const f = await feedOf(sameDay({ startDate: T }));
+    // the file named for T holds the day before's transactions, and one of T
+    await ftp.put(fileOf(T), KAI_FILE.replace("20261102 09:15:00", "20261103 00:15:00"));
+    expect(await processDate(db, f, T, manual)).toBe("SUCCESS");
+    const d = await json<{ checks: { result: string; dates: unknown }[] }>(call("GET", `/v1/imports/feeds/${f.id}/dates/${T}`, { token: sa }));
+    expect(d.checks.map((c) => [c.result, c.dates])).toEqual([["imported", [{ column: "date", from: "2026-11-02", to: "2026-11-03" }]]]);
+    // a look that found no file mapped nothing: no dates
+    expect(await processDate(db, f, "2026-11-04", manual)).toBe("NOT_READY");
+    expect((await checks()).at(-1)!.dates).toBeNull();
+    // the same file again: skipped before mapping, no dates either
+    expect(await processDate(db, f, T, manual)).toBe("SKIPPED");
+    expect((await checks()).at(-1)!.dates).toBeNull();
+  });
+});

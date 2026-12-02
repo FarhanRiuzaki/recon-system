@@ -129,6 +129,8 @@ export const importChecks = pgTable("import_checks", {
   reportDate: date("report_date"),
   /** A zip package's members this check read (spec 2026-12-01 §6): `{ list: ImportZipReadMemberDto[] (the first ZIP_MEMBERS_KEPT), total }`; null otherwise. */
   members: jsonb("members"),
+  /** The dates its mapped rows held (information only, owner 2 Dec): `[{ column, from, to }]` per date column (rules.ts dateSpans); null when no rows were mapped. */
+  dates: jsonb("dates"),
   message: text("message"),
   userId: uuid("user_id"),
 }, (t) => [

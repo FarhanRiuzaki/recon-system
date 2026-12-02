@@ -339,6 +339,36 @@
                 "type": "null"
               }
             ]
+          },
+          "dates": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "column": {
+                      "type": "string"
+                    },
+                    "from": {
+                      "type": "string"
+                    },
+                    "to": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "column",
+                    "from",
+                    "to"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -360,7 +390,8 @@
           "totals",
           "reportDate",
           "members",
-          "membersTotal"
+          "membersTotal",
+          "dates"
         ],
         "additionalProperties": false
       }

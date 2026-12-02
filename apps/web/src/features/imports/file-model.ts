@@ -145,7 +145,7 @@ export function locationExample(d: Pick<LocationDraft, "path">, fileDate: string
 }
 
 /** When a File date is due, in words: "the next day", "3 days later". */
-export const dueDayText = (days: number): string => (days === 1 ? "the next day" : `${days} days later`);
+export const dueDayText = (days: number): string => (days === 0 ? "the same day" : days === 1 ? "the next day" : `${days} days later`);
 
 // ---- How it is read
 

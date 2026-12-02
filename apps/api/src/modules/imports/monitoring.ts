@@ -2,7 +2,8 @@
 // §6): the first screen answers "is there anything to do?". Built on monitor.ts `snapshot` (one read of every feed's
 // dates and scheduler) and derive.ts (a feed's recons as the caller may see them).
 //
-// - GET /v1/imports/monitoring: D-1's states over every feed, Needs attention worst first, the Connections panel.
+// - GET /v1/imports/monitoring: each feed's latest date's state (D-1, or today for a file feed due on its own File
+//   date: latestDateOf), Needs attention worst first, the Connections panel.
 // - GET /v1/imports/issues: the badge = Needs attention's length (the same items; no recon names needed to count them).
 // - GET /v1/imports/monitoring/recons (+ /facets): pages over recons the caller may see that read a feed, grouped by
 //   Recon category; each with all its feeds. Paged in memory: the rows are derived across modules and the staging
@@ -44,17 +45,23 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 /** The date snap of `date`, or undefined (before the feed's start date, or outside the window). */
 const at = (f: FeedSnap, date: string) => f.dates.find((d) => d.date === date);
 
-/** A feed in Monitoring: D-1, the last MONITOR_DAYS dates, its last arrival and its punctuality (PUNCTUALITY_DAYS). */
+/** A feed's last `n` dates, oldest first, ending at its latest date. */
+const lastDates = (f: FeedSnap, n: number) => Array.from({ length: n }, (_, i) => shiftDate(f.latest, i - (n - 1)));
+
+/**
+ * A feed in Monitoring: its latest date (D-1, or today when due on its own File date), the last MONITOR_DAYS dates
+ * ending there, its last arrival and its punctuality (PUNCTUALITY_DAYS).
+ */
 export function feedDto(snap: Snapshot, f: FeedSnap): ImportMonitorFeedDto {
-  const d1 = at(f, snap.to);
-  const strip = snap.window.slice(-MONITOR_DAYS).map((date) => ({ date, state: at(f, date)?.state ?? null }));
-  const judged = f.dates.filter((d) => d.date > shiftDate(snap.to, -PUNCTUALITY_DAYS));
+  const d1 = at(f, f.latest);
+  const strip = lastDates(f, MONITOR_DAYS).map((date) => ({ date, state: at(f, date)?.state ?? null }));
+  const judged = f.dates.filter((d) => d.date > shiftDate(f.latest, -PUNCTUALITY_DAYS));
   const lastArrival = judged.map((d) => d.arrival).filter((a): a is Date => a !== null).sort((a, b) => b.getTime() - a.getTime())[0] ?? null;
   return {
     id: f.id, name: f.name, kind: f.spec.kind, historySource: f.spec.historySource, table: f.table, schedulerOn: f.schedulerOn, scheduler: f.scheduler,
     current: {
-      date: snap.to, state: d1?.state ?? null, at: d1?.arrival?.toISOString() ?? null,
-      due: (d1?.due ?? dueOf(snap.to, f.spec.due)).toISOString(),
+      date: f.latest, state: d1?.state ?? null, at: d1?.arrival?.toISOString() ?? null,
+      due: (d1?.due ?? dueOf(f.latest, f.spec.due)).toISOString(),
     },
     strip, lastArrivalAt: lastArrival?.toISOString() ?? null, punctuality: punctuality(judged, snap.now),
   };
@@ -78,8 +85,9 @@ export function attention(snap: Snapshot, connections: ImportConnectionHealthDto
   if (!snap.workerAlive && snap.feeds.some((f) => f.schedulerOn)) {
     add(null, { kind: "worker_down", since: null, message: "The import worker hasn't checked in for over 3 minutes, so no scheduled run can start.", action: "open" });
   }
-  const recent = new Set(snap.window.slice(-MONITOR_DAYS));
   for (const f of snap.feeds) {
+    // each feed's own last MONITOR_DAYS dates, up to its latest date
+    const recent = new Set(lastDates(f, MONITOR_DAYS));
     const dates = f.dates.filter((d) => recent.has(d.date));
     // a file feed's batch date is its File date (owner, 1 Dec); a host feed's says "date" as before
     const what = f.spec.kind === "file" ? batchDateTerm("file").lower : "date";
@@ -113,9 +121,9 @@ export function attention(snap: Snapshot, connections: ImportConnectionHealthDto
         message: `The file of ${days} changed on the server after it was loaded; run the ${changed.length === 1 ? what : `${what}s`} to load the new version.`,
       });
     }
-    const d1 = at(f, snap.to);
+    const d1 = at(f, f.latest);
     if (d1?.state === "late" && d1.arrival) {
-      add(f, { kind: "late", dates: [snap.to], since: d1.due.toISOString(), action: "open", message: `${snap.to} arrived at ${hhmm(d1.arrival)}, after its due time ${hhmm(d1.due)}.` });
+      add(f, { kind: "late", dates: [f.latest], since: d1.due.toISOString(), action: "open", message: `${f.latest} arrived at ${hhmm(d1.arrival)}, after its due time ${hhmm(d1.due)}.` });
     }
   }
   for (const c of connections.filter((x) => x.often)) {
@@ -181,11 +189,13 @@ export async function monitoring(ctx: Ctx, now = new Date()): Promise<ImportMoni
   const [derived, connections] = await Promise.all([derive(ctx, snap.feeds), connectionHealth(now)]);
   const summary = Object.fromEntries(DATE_STATES.map((s) => [s, 0])) as Record<DateState, number>;
   for (const f of snap.feeds) {
-    const d = at(f, snap.to);
+    const d = at(f, f.latest);
     if (d) summary[d.state]++;
   }
+  // each feed counts at its own latest date (D-1, or today when due on its own File date): one date when they agree
+  const latest = new Set(snap.feeds.map((f) => f.latest));
   return {
-    now: now.toISOString(), date: snap.to, workerAlive: snap.workerAlive, feeds: snap.feeds.length, summary,
+    now: now.toISOString(), date: latest.size === 1 ? [...latest][0]! : null, workerAlive: snap.workerAlive, feeds: snap.feeds.length, summary,
     attention: attention(snap, connections, derived), connections,
   };
 }
@@ -210,7 +220,7 @@ const like = (q: string | undefined) => {
   return t ? (s: string | null | undefined) => !!s && s.toLowerCase().includes(t) : null;
 };
 
-/** A feed's D-1 state and scheduler state against the filters. */
+/** A feed's latest date's state and scheduler state against the filters. */
 const feedMatches = (f: ImportMonitorFeedDto, q: Pick<Filters, "state" | "scheduler">) => has(q.state, f.current.state) && has(q.scheduler, f.scheduler.state);
 
 type Row = ImportMonitorReconDto & { rank: number };
@@ -312,7 +322,7 @@ function feedsFiltered(rows: FeedListRow[], q: FeedFilters, skip?: "state" | "sc
 
 const byFeedName = (a: FeedListRow, b: FeedListRow) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
-/** GET /v1/imports/monitoring/by-feed: one page of feeds; `worst` (default) = the worst D-1 first, then A–Z; `name` = A–Z. */
+/** GET /v1/imports/monitoring/by-feed: one page of feeds; `worst` (default) = the worst latest date first, then A–Z; `name` = A–Z. */
 export async function feedListPage(ctx: Ctx, q: ImportMonitorFeedQuery, now = new Date()): Promise<Page<ImportMonitorFeedRowDto>> {
   const s = q.sort ?? "worst";
   const dir = s.startsWith("-") ? -1 : 1;
@@ -361,10 +371,11 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
   const snap = await snapshot(now, { only: id });
   const f = snap.feeds[0];
   if (!f) throw notFound("import feed");
-  const month = q.month ?? snap.to.slice(0, 7);
+  // the calendar stops at the feed's latest date (today for a feed due on its own File date)
+  const month = q.month ?? f.latest.slice(0, 7);
   const first = `${month}-01`;
   const last = `${month}-${String(MONTH_DAYS(month)).padStart(2, "0")}`;
-  const to = last < snap.to ? last : snap.to;
+  const to = last < f.latest ? last : f.latest;
   const cal = to < first ? null : await snapshot(now, { only: id, to, days: dayDiff(first, to) + 1 });
   const [row] = await db.select({ id: importFeeds.id, kind: importFeeds.kind, spec: importFeeds.spec, tableState: importFeeds.tableState }).from(importFeeds).where(eq(importFeeds.id, id));
   const days: ImportCalendarDayDto[] = Array.from({ length: MONTH_DAYS(month) }, (_, i) => {
@@ -375,7 +386,7 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
   const derived = await derive(ctx, [f]);
   const recons = derived.reconsOf.get(f.id) ?? [];
   return {
-    now: now.toISOString(), date: snap.to, feed: feedDto(snap, f),
+    now: now.toISOString(), date: f.latest, feed: feedDto(snap, f),
     recons: recons.map((r) => ({ id: r.id, name: r.name, space: r.space, category: r.category })),
     hidden: !recons.length && !!f.table && derived.readAnywhere.has(f.table), runBlocked: row ? await runBlocked(db, row) : null, month, days,
   };

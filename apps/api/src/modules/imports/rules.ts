@@ -1,7 +1,8 @@
 // Pure rules of the Import section (unit-tested).
 import type { ImportFeedPatchBody, ImportFeedSpec, ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { nextRuns, parseCron, runsBetween } from "@starterkit/shared/cron";
-import { shiftDate } from "@starterkit/ui/lib/format";
+import { latestBatchDate } from "@starterkit/shared/import-files";
+import { appDate, shiftDate } from "@starterkit/ui/lib/format";
 import {
   ATTENTION_KINDS, type AttentionKind, canonicalJson, CONNECTION_FAILED, type CheckResult, DATE_STATES_WORST_FIRST, type DateState, HEARTBEAT_STALE_SECONDS,
   type HistoryStatus, LOCK_STALE_MINUTES, REFUSAL_ALERT_MIN_ATTEMPTS, REFUSAL_ALERT_SHARE, type RunStatus, type SchedulerState, START_GRACE_MINUTES,
@@ -78,6 +79,14 @@ export const jakartaAt = (date: string, hhmm: string): Date => new Date(`${date}
  */
 export const dueOf = (date: string, due: { time: string; graceMinutes: number; days?: number }): Date =>
   new Date(jakartaAt(shiftDate(date, due.days ?? 1), due.time).getTime() + due.graceMinutes * MIN);
+
+/**
+ * The newest batch date a feed has at `now` (Asia/Jakarta): today for a file feed due on its own File date (due.days 0),
+ * else yesterday. The one rule runs (planDates), the scheduler's pending dates and Monitoring (its states, calendar,
+ * strip, punctuality and Needs attention) stop at; a date of it is Waiting (or Not ready) until its due time and grace.
+ */
+export const latestDateOf = (spec: Pick<ImportFeedSpec, "kind" | "due">, now: Date | number): string =>
+  latestBatchDate(spec, appDate(typeof now === "number" ? now : now.getTime()));
 
 export type HistoryVersion = {
   status: HistoryStatus; totalRows: number | null; errorMessage: string | null; createdAt: Date; finishedAt: Date | null; updatedAt: Date;
@@ -292,6 +301,31 @@ export function twiceReadMessage(column: string, twice: readonly { code: string;
 type TableDef = NonNullable<ImportFeedSpec["table"]>;
 const REAL_DATE = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && new Date(Date.parse(`${v}T00:00:00Z`)).toISOString().startsWith(v);
 const INT_RANGE = { integer: [-2147483648n, 2147483647n], bigint: [-9223372036854775808n, 9223372036854775807n] } as const;
+
+/** A `date` column's earliest and latest value among a batch's rows (ImportCheckDto `dates`). */
+export type DateSpan = { column: string; from: string; to: string };
+
+/**
+ * The dates mapped rows hold (information only, owner 2 Dec: a File date's file may hold the day before): each `date`
+ * column of `table`, in table order, with its earliest and latest value; a column without a value is left out. One pass,
+ * no query: the rows are in memory once mapped and validated (YYYY-MM-DD, so text order is date order).
+ */
+export function dateSpans(table: TableDef, rows: readonly Record<string, string | null>[]): DateSpan[] {
+  const out: DateSpan[] = [];
+  for (const c of table.columns) {
+    if (c.type !== "date") continue;
+    let from: string | null = null;
+    let to: string | null = null;
+    for (const r of rows) {
+      const v = r[c.name];
+      if (!v || !REAL_DATE(v)) continue;
+      if (from === null || v < from) from = v;
+      if (to === null || v > to) to = v;
+    }
+    if (from !== null && to !== null) out.push({ column: c.name, from, to });
+  }
+  return out;
+}
 
 /** What is wrong with `values` for `table`, one sentence per problem; empty = valid. */
 export function validateRow(values: Record<string, string | null>, table: TableDef): string[] {

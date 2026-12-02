@@ -17,13 +17,17 @@ const day = (d: string) => formatDate(appDayStart(d));
 /** Items shown before "Show all": the worst first, so the rest can wait a click. */
 const FIRST = 6;
 
-/** "All 12 feeds are complete for 29 Nov." or, while some aren't due yet, how many are. */
+/**
+ * "All 12 feeds are complete for 29 Nov." or, while some aren't due yet, how many are. Feeds whose latest dates differ
+ * (a file feed due on its own File date: today) say "for their latest dates".
+ */
 export function completeText(m: Pick<ImportMonitoringDto, "summary" | "date">): string {
   const total = Object.values(m.summary).reduce((a, n) => a + n, 0);
   const arrived = ARRIVED_STATES.reduce((a, s) => a + (m.summary[s] ?? 0), 0);
-  if (total === 0) return `No feed is due for ${day(m.date)} yet.`;
-  if (arrived === total) return total === 1 ? `The 1 feed is complete for ${day(m.date)}.` : `All ${formatNumber(total)} feeds are complete for ${day(m.date)}.`;
-  return `${formatNumber(arrived)} of ${plural(total, "feed is", "feeds are")} complete for ${day(m.date)}; the others aren't due yet.`;
+  const of = m.date ? `for ${day(m.date)}` : total === 1 ? "for its latest date" : "for their latest dates";
+  if (total === 0) return m.date ? `No feed is due for ${day(m.date)} yet.` : "No feed is due yet.";
+  if (arrived === total) return total === 1 ? `The 1 feed is complete ${of}.` : `All ${formatNumber(total)} feeds are complete ${of}.`;
+  return `${formatNumber(arrived)} of ${plural(total, "feed is", "feeds are")} complete ${of}; the others aren't due yet.`;
 }
 
 /**
@@ -31,7 +35,7 @@ export function completeText(m: Pick<ImportMonitoringDto, "summary" | "date">): 
  * Recon › Feed), since when and the message. The panel only points (owner, 30 Nov): each item is one link to its feed's
  * page under Monitoring, its missing, failed or late dates already chosen on the calendar there, where the run, the
  * logs and Release are; a database refusing connections links to the Connections panel. The sidebar badge counts the
- * same list. Empty: every feed's yesterday is in, or not due yet.
+ * same list. Empty: every feed's latest date is in, or not due yet.
  */
 export function AttentionPanel({ m }: { m: ImportMonitoringDto }) {
   const [all, setAll] = useState(false);

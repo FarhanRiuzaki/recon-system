@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test";
 import { CONNECTION_FAILED } from "@starterkit/shared/imports";
 import {
-  arrivalOf, attentionOrder, dateState, dueOf, type HistoryVersion, jakartaAt, punctuality, readsTable, refusedOften, type RunEnded, runFailure, type RunSeen, schedulerState,
+  arrivalOf, attentionOrder, dateSpans, dateState, dueOf, type HistoryVersion, jakartaAt, latestDateOf, punctuality, readsTable, refusedOften, type RunEnded, runFailure, type RunSeen, schedulerState,
   slotsBetween, STILL_FAILED, worstState,
 } from "../../rules";
 
@@ -19,6 +19,46 @@ describe("dueOf and jakartaAt", () => {
     expect(due.toISOString()).toBe("2026-11-03T23:30:00.000Z");
     expect(jakartaAt("2026-11-30", "06:30").toISOString()).toBe("2026-11-29T23:30:00.000Z");
     expect(dueOf("2026-11-30", { time: "06:00", graceMinutes: 0 }).toISOString()).toBe("2026-11-30T23:00:00.000Z");
+  });
+});
+
+describe("due day 0 (owner, 2 Dec): the latest date and the due time of a File date due on itself", () => {
+  const file = (days: number) => ({ kind: "file" as const, due: { time: "09:00", graceMinutes: 30, days } });
+  const host = { kind: "db_host" as const, due: { time: "06:30", graceMinutes: 30 } };
+  // 2026-12-02 00:30 WIB is 2026-12-01T17:30Z: the date in Asia/Jakarta, not UTC's
+  const now = t("2026-12-01T17:30:00Z");
+  it("latestDateOf: today (WIB) for a file feed due on its File date, yesterday for the billers (days 1) and every host feed", () => {
+    expect([latestDateOf(file(0), now), latestDateOf(file(1), now), latestDateOf(file(2), now), latestDateOf(host, now)]).toEqual(["2026-12-02", "2026-12-01", "2026-12-01", "2026-12-01"]);
+    expect(latestDateOf(file(0), now.getTime())).toBe("2026-12-02");
+  });
+  it("dueOf: days 0 is due on the date itself; the billers' File date and a MIS date the next day", () => {
+    expect(dueOf("2026-12-02", file(0).due).toISOString()).toBe("2026-12-02T02:30:00.000Z");
+    expect(dueOf("2026-12-02", file(1).due).toISOString()).toBe("2026-12-03T02:30:00.000Z");
+    expect(dueOf("2026-12-02", host.due).toISOString()).toBe("2026-12-03T00:00:00.000Z");
+    // today's File date before its due time and grace: waiting, as D-1 is before its own
+    const due = dueOf("2026-12-02", file(0).due);
+    expect(dateState({ versions: [], lastCheck: null, due, now: t("2026-12-02T02:00:00Z") }).state).toBe("waiting");
+    expect(dateState({ versions: [], lastCheck: null, due, now: t("2026-12-02T02:31:00Z") }).state).toBe("missing");
+  });
+});
+
+describe("dateSpans (the dates a check's rows held, information only)", () => {
+  const table = {
+    name: "stg_merch", dedupe: [{ column: "ref", normalize: false }],
+    columns: [
+      { name: "ref", type: "varchar" as const, required: true }, { name: "trx_date", type: "date" as const, required: true },
+      { name: "settled", type: "date" as const, required: false }, { name: "empty_date", type: "date" as const, required: false },
+      { name: "at", type: "timestamptz" as const, required: false },
+    ],
+  };
+  it("each date column's earliest and latest value, in table order; a column without a value is left out; not a date column", () => {
+    const rows = [
+      { ref: "a", trx_date: "2026-12-01", settled: null, empty_date: null, at: "2026-11-01T00:00:00Z" },
+      { ref: "b", trx_date: "2026-11-30", settled: "2026-12-02", empty_date: null, at: null },
+      { ref: "c", trx_date: "2026-12-01", settled: "2026-12-02", empty_date: null, at: null },
+    ];
+    expect(dateSpans(table, rows)).toEqual([{ column: "trx_date", from: "2026-11-30", to: "2026-12-01" }, { column: "settled", from: "2026-12-02", to: "2026-12-02" }]);
+    expect(dateSpans(table, [])).toEqual([]);
   });
 });
 

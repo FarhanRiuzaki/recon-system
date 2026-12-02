@@ -21,7 +21,7 @@ import { feedUrl, saveSpec } from "./feed-api";
 import { schedulerSwitch, schedulerSwitchChip } from "./import-model";
 import { monitorFeedHref } from "./monitoring-model";
 import { LeaveGuard } from "./leave-guard";
-import { batchDateTerm, type FeedKind } from "@starterkit/shared/import-files";
+import { batchDateTerm, dueOnItsDate, type FeedKind } from "@starterkit/shared/import-files";
 
 const MAX_CRONS = 5;
 const DEFAULT_CRON = "30 6,8 * * *";
@@ -71,8 +71,10 @@ export const stuckProblem = (max: string) => (/^\d+$/.test(max) && Number(max) >
 export const scheduleProblem = (crons: readonly string[], max: string) => cronsProblem(crons) ?? stuckProblem(max);
 
 /** When the feed runs (its crons, in words, with the next runs) and when a run counts as stuck, as two form sections. */
-export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn, kind = "db_host" }: {
+export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn, kind = "db_host", sameDay = false }: {
   crons: string[]; onCrons: (crons: string[]) => void; max: string; onMax: (max: string) => void; schedulerOn: boolean; kind?: FeedKind;
+  /** A file feed due on its own File date (due.days 0): its runs take dates up to today. */
+  sameDay?: boolean;
 }) {
   const words = crons.map((c) => describeCron(c));
   const upcoming = cronsProblem(crons) ? [] : nextOf(crons, 4);
@@ -95,7 +97,7 @@ export function ScheduleFields({ crons, onCrons, max, onMax, schedulerOn, kind =
   return (
     <>
       <FormSection title="When it runs"
-        description={`Each run loads every ${batchDateTerm(kind).lower} not imported yet, from the first one to yesterday, and the dates set to rerun. A run with nothing new only checks. Times are ${APP_TIME_ZONE_LABEL}.`}>
+        description={`Each run loads every ${batchDateTerm(kind).lower} not imported yet, from the first one to ${sameDay ? "today (its file arrives on its own date)" : "yesterday"}, and the dates set to rerun. A run with nothing new only checks. Times are ${APP_TIME_ZONE_LABEL}.`}>
         <div className="grid gap-4">
           {crons.map((c, i) => (
             <div key={ids[i] ?? i} className="flex items-start gap-3">
@@ -180,7 +182,7 @@ function ScheduleForm({ feed, manage }: { feed: ImportFeedDto; manage: boolean }
     <Panel bodyClassName="md:p-6">
       <form noValidate onSubmit={(e) => void save(e)} aria-label="Schedule">
         <fieldset disabled={busy} className="contents">
-          <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={feed.schedulerOn} kind={feed.kind} />
+          <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={feed.schedulerOn} kind={feed.kind} sameDay={dueOnItsDate(feed.spec)} />
         </fieldset>
         {error && <p role="alert" className="mb-4 text-body-sm text-down-ink">{error}</p>}
           <FormFooter className="md:-mx-6 md:-mb-6 md:px-6"

@@ -2,12 +2,12 @@
 
 // A feed's settings as fields, one implementation for the New feed wizard and the Settings tab (same rules, same words):
 // its name, the batch dates it keeps complete (a host feed's MIS dates, a file feed's File dates: batchDateTerm) and when
-// one is due (a file feed: N days after its File date), and how its batches are named in the staging history.
+// one is due (a file feed: N days after its File date, 0 = the same day), and how its batches are named in the staging history.
 import { Field, InputAffix, TimeInput, type useForm } from "@starterkit/ui/ds";
 import { rules, type Rule, type Schema } from "@starterkit/ui/lib/validate";
 import { Input } from "@starterkit/ui/ui/input";
 import type { ImportFeedDto, ImportFeedSpec } from "@starterkit/shared/contracts/imports";
-import { batchDateTerm, FILE_DUE_DAYS_DEFAULT, FILE_DUE_DAYS_MAX } from "@starterkit/shared/import-files";
+import { batchDateTerm, FILE_DUE_DAYS_DEFAULT, FILE_DUE_DAYS_MAX, FILE_DUE_DAYS_MIN } from "@starterkit/shared/import-files";
 import { BATCH_PREFIX, HISTORY_SOURCE, RUN_TIME } from "@starterkit/shared/imports";
 
 export type SettingsValues = { name: string; historySource: string; batchPrefix: string; startDate: string; dueTime: string; graceMinutes: string; dueDays: string };
@@ -17,7 +17,8 @@ type Form = ReturnType<typeof useForm<SettingsValues>>;
 export const HOST_BATCH_PREFIX = "HISTORY_TLHIST";
 const pattern = (re: RegExp, message: string): Rule => (value) => (typeof value === "string" && value !== "" && !re.test(value.trim()) ? message : null);
 const minutes: Rule = (value) => (typeof value === "string" && value !== "" && (!/^\d{1,3}$/.test(value.trim()) || Number(value) > 720) ? "Use whole minutes, 0 to 720." : null);
-const dueDays: Rule = (value) => (typeof value === "string" && (!/^\d$/.test(value.trim()) || Number(value) < 1 || Number(value) > FILE_DUE_DAYS_MAX) ? `Use whole days, 1 to ${FILE_DUE_DAYS_MAX}.` : null);
+const dueDays: Rule = (value) => (typeof value === "string" && (!/^\d$/.test(value.trim()) || Number(value) < FILE_DUE_DAYS_MIN || Number(value) > FILE_DUE_DAYS_MAX)
+  ? `Use whole days, ${FILE_DUE_DAYS_MIN} to ${FILE_DUE_DAYS_MAX}.` : null);
 
 export const SETTINGS_SCHEMA: Schema<SettingsValues> = {
   name: [rules.required("Enter a name for the feed."), rules.maxLength(100)],
@@ -55,20 +56,25 @@ export function NameField({ f }: { f: Form }) {
   );
 }
 
-/** The first batch date, and when a batch date is due (late or missing after it): a host feed's MIS date the next day, a file feed's File date N days after it. */
+/**
+ * The first batch date, and when a batch date is due (late or missing after it): a host feed's MIS date the next day, a
+ * file feed's File date N days after it, or on the File date itself (0: its dates then run up to today, not yesterday).
+ */
 export function DateFields({ f, kind = "db_host" }: { f: Form; kind?: ImportFeedSpec["kind"] }) {
   const term = batchDateTerm(kind);
-  const days = Number(f.values.dueDays);
-  const when = kind === "file" && days > 1 ? `on D + ${days}` : "on D + 1";
+  const raw = f.values.dueDays.trim();
+  const days = kind === "file" && /^\d$/.test(raw) ? Number(raw) : 1;
+  const when = days === 0 ? "on D itself, the same day as its File date" : `on D + ${days}`;
+  const newest = days === 0 ? "today" : "yesterday";
   return (
     <>
       <Field id={f.id("startDate")} label={`First ${term.lower}`} required error={f.error("startDate")}
-        note="The first date the feed keeps complete. Monitoring watches every date from it to yesterday; earlier dates are never read.">
+        note={`The first date the feed keeps complete. Monitoring watches every date from it to ${newest}; earlier dates are never read.`}>
         <Input {...f.text("startDate")} type="date" className="md:w-44" />
       </Field>
       <div className="grid gap-4 md:grid-cols-3">
         {kind === "file" && (
-          <Field id={f.id("dueDays")} label="Due day" required error={f.error("dueDays")} note="Days after the File date the file is due, 1 to 7: 1 when the file of D arrives on D + 1.">
+          <Field id={f.id("dueDays")} label="Due day" required error={f.error("dueDays")} note={`Days after the File date the file is due, ${FILE_DUE_DAYS_MIN} to ${FILE_DUE_DAYS_MAX}: 1 when the file of D arrives on D + 1; 0 when it arrives the same day as its File date (its dates then run up to today).`}>
             <InputAffix {...f.text("dueDays")} inputMode="numeric" suffix="days" className="md:w-36" />
           </Field>
         )}

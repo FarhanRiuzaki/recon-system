@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { batchDateTerm } from "@starterkit/shared/import-files";
 import { ATTENTION_KINDS, CHECK_RESULTS, DATE_STATES, HISTORY_STATUSES, RUN_STATUSES, SCHEDULER_STATES } from "@starterkit/shared/imports";
 import {
   STRIP_TICK, ATTENTION_LEGEND, ATTENTION_SINCE, attentionChip, CONNECTION_LEGEND, connectionChip, connectionHealth, CONNECTIONS_FLOOR, CONNECTIONS_NOTE, refusedText,
-  checkChip, DATE_LEGEND, dateChip, historyChip, historyRowsText, rowsText, runChip, SCHEDULER_LEGEND, SCHEDULER_SWITCH_LEGEND, schedulerChip,
+  checkChip, DATE_LEGEND, dateChip, datesReadText, historyChip, historyRowsText, rowsText, runChip, SCHEDULER_LEGEND, SCHEDULER_SWITCH_LEGEND, schedulerChip,
   schedulerSwitch, schedulerSwitchChip, triggerLabel,
 } from "./import-model";
 
@@ -75,5 +76,17 @@ describe("monitoring words (DEC-067)", () => {
   it("visible copy names no internal table or database", () => {
     const words = [...ATTENTION_LEGEND, ...CONNECTION_LEGEND].map((l) => l.description).join(" ") + CONNECTIONS_NOTE + CONNECTIONS_FLOOR;
     expect(words).not.toMatch(/stg|recon_engine_import|import_file_history|e\.g\./);
+  });
+});
+
+describe("the dates a check's rows held (owner, 2 Dec: information only)", () => {
+  const file = batchDateTerm("file");
+  it("one date column: its day or range beside the File date; several: each named; none: nothing to say", () => {
+    expect(datesReadText("2026-12-02", [{ column: "trx_date", from: "2026-12-01", to: "2026-12-01" }], file)).toBe("File date 2 Dec · transactions 1 Dec");
+    expect(datesReadText("2026-12-02", [{ column: "trx_date", from: "2026-11-30", to: "2026-12-01" }], file)).toBe("File date 2 Dec · transactions 30 Nov – 1 Dec");
+    expect(datesReadText("2026-12-02", [{ column: "trx_date", from: "2026-12-01", to: "2026-12-01" }, { column: "settled", from: "2026-12-02", to: "2026-12-02" }], file))
+      .toBe("File date 2 Dec · trx_date 1 Dec, settled 2 Dec");
+    expect(datesReadText("2026-12-01", [{ column: "date", from: "2026-12-01", to: "2026-12-01" }], batchDateTerm("db_host"))).toBe("MIS date 1 Dec · transactions 1 Dec");
+    expect([datesReadText("2026-12-02", null, file), datesReadText("2026-12-02", [], file)]).toEqual([null, null]);
   });
 });

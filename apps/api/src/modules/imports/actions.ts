@@ -2,7 +2,7 @@
 // (each loaded, retried or revised as its state asks, or a dry run) and its plan beforehand, Rerun and Retry a date,
 // Release a stuck run or a lock left. Each writes its activity entry; history
 // changes go to the staging database, the rest to ours.
-import { batchDateTerm } from "@starterkit/shared/import-files";
+import { batchDateTerm, dueOnItsDate } from "@starterkit/shared/import-files";
 import { and, eq, sql } from "drizzle-orm";
 import type { ImportActionDto, ImportDateBody, ImportFeedDto, ImportFeedSpec, ImportReleaseBody, ImportRunBody, ImportRunPlanDto, ImportRunPlanQuery, ImportRunStartedDto } from "@starterkit/shared/contracts/imports";
 import { canonicalJson, HEARTBEAT_STALE_SECONDS, type RunPlan } from "@starterkit/shared/imports";
@@ -13,11 +13,11 @@ import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
 import { connected, reach } from "./service";
 import { PREPARE_FIRST, type RunJob } from "./engine";
-import { blockers, NO_SCHEDULE } from "./rules";
+import { blockers, latestDateOf, NO_SCHEDULE } from "./rules";
 import { importFeeds, importRuns } from "./schema";
 import { feedById } from "./service";
 import { prefixOf } from "./rules";
-import { batchKeyOf, releaseFailed, releaseLock, runPlans, setRerun, yesterday } from "./staging/history";
+import { batchKeyOf, releaseFailed, releaseLock, runPlans, setRerun } from "./staging/history";
 import { staging } from "./staging/pool";
 import { revisionsReady, tableExists } from "./staging/table";
 
@@ -82,15 +82,16 @@ type Planned = { plan: ImportRunStartedDto["plan"]; prepare: string | null };
  * recon signed off is no exception (owner, 2 Dec): a feed's table may serve several recons, and the lock is each
  * source's, which keeps a signed-off business date's rows out of its records. `prepare` = why a date already loaded
  * can't be revised yet (the table has no deleted_at), or null. A date twice, before the feed's first MIS date or after
- * yesterday (WIB) is 400.
+ * its latest date (latestDateOf: yesterday, WIB, or today for a file feed due on its own File date) is 400.
  */
 async function planDates(spec: ImportFeedSpec, asked: readonly string[], now: Date): Promise<Planned> {
   const dates = [...asked].sort();
   const term = batchDateTerm(spec.kind);
   if (new Set(dates).size !== dates.length) throw new ApiError("bad_request", `Each ${term.lower} once.`);
-  const last = yesterday(now.getTime());
+  const last = latestDateOf(spec, now);
+  const newest = dueOnItsDate(spec) ? "today" : "yesterday";
   const outside = dates.filter((d) => d < spec.startDate || d > last);
-  if (outside.length) throw new ApiError("bad_request", `Run ${term.plural} from ${spec.startDate} (the feed's first) to ${last} (yesterday): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
+  if (outside.length) throw new ApiError("bad_request", `Run ${term.plural} from ${spec.startDate} (the feed's first) to ${last} (${newest}): ${outside.join(", ")} ${outside.length === 1 ? "is" : "are"} outside.`);
   const st = staging();
   const plans = await runPlans(st, spec.historySource, prefixOf(spec), dates);
   const loaded = dates.filter((d) => plans.get(d)!.loaded);

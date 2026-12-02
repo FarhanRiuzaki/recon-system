@@ -8,7 +8,8 @@ export type HostFeed = ImportFeedDto & { spec: ImportDbFeedSpec };
 export type FileFeed = ImportFeedDto & { spec: ImportFileFeedSpec };
 export const isFileFeed = (f: ImportFeedDto): f is FileFeed => f.spec.kind === "file";
 import { type AttentionKind, type CheckResult, type DateState, type DbTarget, type HistoryStatus, REFUSAL_ALERT_MIN_ATTEMPTS, REFUSAL_ALERT_SHARE, type RunStatus, type SchedulerState } from "@starterkit/shared/imports";
-import { formatNumber, formatPercent, plural } from "@starterkit/ui/lib/format";
+import { appDayStart, formatDate, formatNumber, formatPercent, plural } from "@starterkit/ui/lib/format";
+import type { BatchDateTerm } from "@starterkit/shared/import-files";
 import type { Health, StatusTone } from "@starterkit/ui/lib/status";
 import { statusChip, statusChips, type StatusChipData } from "@/lib/shared/categories";
 
@@ -114,6 +115,19 @@ export function rowsText(read: number | null, inserted: number | null, replaced:
 export function checkRowsText(c: Pick<ImportCheckDto, "rows" | "inserted" | "replaced" | "updated" | "deleted" | "unchanged">): string {
   if (c.rows === null || c.updated === null) return rowsText(c.rows, c.inserted, c.replaced);
   return `${formatNumber(c.rows)} read, ${formatNumber(c.inserted ?? 0)} added, ${formatNumber(c.updated)} updated, ${formatNumber(c.deleted ?? 0)} marked deleted, ${formatNumber(c.unchanged ?? 0)} the same`;
+}
+
+/**
+ * The dates a check's rows held, beside the batch date (owner, 2 Dec: information only): "File date 2 Dec · transactions
+ * 1 Dec", a range "30 Nov – 1 Dec"; several date columns are each named ("date 1 Dec, settled 2 Dec"). Null when the
+ * check mapped no rows (or the table has no date column).
+ */
+export function datesReadText(date: string, dates: ImportCheckDto["dates"], term: BatchDateTerm): string | null {
+  if (!dates?.length) return null;
+  const day = (d: string) => formatDate(appDayStart(d));
+  const span = (s: { from: string; to: string }) => (s.from === s.to ? day(s.from) : `${day(s.from)} – ${day(s.to)}`);
+  const read = dates.length === 1 ? `transactions ${span(dates[0]!)}` : dates.map((s) => `${s.column} ${span(s)}`).join(", ");
+  return `${term.label} ${day(date)} · ${read}`;
 }
 
 /** A check's totals compared, short (the check log): "40 of 40 match", "Doesn't match", or – when the file has no totals check. */
@@ -233,7 +247,7 @@ export const STRIP_TICK: Record<DateState, { height: "full" | "three" | "half" |
   waiting: { height: "quarter", fill: "hollow" },
 };
 /** How to read a strip, in words (the strip key's caption). */
-export const STRIP_NOTE = "Oldest on the left, yesterday on the right. A solid tick loaded, a hollow one didn't; its height and colour say which state.";
+export const STRIP_NOTE = "Oldest on the left, the newest date on the right (yesterday, or today for a file feed due on its own File date). A solid tick loaded, a hollow one didn't; its height and colour say which state.";
 
 /** The colour a chip's tone draws on a strip tick or a bar segment: its status mark (unknown draws the stopped mark, ≥ 3:1 on card, as StatusChip). */
 export const markColor = (tone: StatusTone): string => MARK[tone as Health];

@@ -101,7 +101,7 @@ export function CreateFileFeed() {
   /** What a preview sends while settings aren't valid yet: stand-ins that change nothing the file read. */
   const previewSpec = () => base({
     ...values, historySource: HISTORY_SOURCE.test(values.historySource) ? values.historySource : "PREVIEW_FILE", startDate: values.startDate || "2000-01-01",
-    dueTime: RUN_TIME.test(values.dueTime) ? values.dueTime : "15:00", graceMinutes: /^\d{1,3}$/.test(values.graceMinutes) ? values.graceMinutes : "60", dueDays: /^[1-7]$/.test(values.dueDays) ? values.dueDays : "1",
+    dueTime: RUN_TIME.test(values.dueTime) ? values.dueTime : "15:00", graceMinutes: /^\d{1,3}$/.test(values.graceMinutes) ? values.graceMinutes : "60", dueDays: /^[0-7]$/.test(values.dueDays) ? values.dueDays : "1",
   });
   const dirty = !done && !!(values.name || conn.host || loc.path || read || draft.rows.length);
   const guard = useLeaveGuard(dirty && !busy);
@@ -307,7 +307,7 @@ export function CreateFileFeed() {
           )}
           {step === 4 && (
             <Panel bodyClassName="md:p-6">
-              <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={false} kind="file" />
+              <ScheduleFields crons={crons} onCrons={setCrons} max={max} onMax={setMax} schedulerOn={false} kind="file" sameDay={values.dueDays.trim() === "0"} />
             </Panel>
           )}
           {step === 5 && (

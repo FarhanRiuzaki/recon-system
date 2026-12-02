@@ -367,7 +367,7 @@ page header's values are cleared at the next page header, and a record keeps the
 may declare `decimal` "," (detect finds it): values and total lines read with it. The separator and total-number scans are
 plain loops (linear). `splitComposite` keeps a minus followed by a space as the number's sign ("1,234.00- CR");
 `readDate` takes one or two digits for day and month in every form with separators. File feeds are due 1 to 7 days after
-their File date (runs take dates up to yesterday, so 0 is refused). `0099` refuses, naming the feeds, when a stored file
+their File date (runs took dates up to yesterday, so 0 was refused; since 2 Dec 0 is allowed again: §19). `0099` refuses, naming the feeds, when a stored file
 feed has an offset other than 0, and carries its rollback SQL in a comment; the new code never reads `offsetDays`, so a
 spec stored before 0099 still runs (`file-feeds.test.ts`); stage 1's worker does read it, so it is stopped while 0099 runs.
 Proposed specs measure 2.5 to 6.8 KB on the eight samples, far under the 64 KB body limit: no larger limit needed.
@@ -510,3 +510,30 @@ traversal names, members, detect, a computer sample, preview, Prepare for zip me
 
 **Left for later:** a password for a zip picked on the computer; a zip inside a zip; methods other than stored and deflate
 (deflate64, bzip2, LZMA, zstd); sharing a download between feeds signed in as different users (each downloads its own).
+
+## 19. Due day 0 (owner, 2 Dec)
+
+A file feed's `due.days` may be **0**: the file named for File date D arrives on D itself (MERCHTXNR: the file named
+02122026 arrives on 2 Dec and holds 1 Dec's transactions). The billers keep `days: 1`; host feeds are unchanged (MIS
+date D is due on D + 1, their dates stop at yesterday).
+
+- **One rule for the newest date.** `latestBatchDate(spec, today)` (`packages/shared/src/import-files.ts`; the API's
+  `latestDateOf(spec, now)` in `rules.ts`): today (WIB) for a file feed with `due.days` 0, else yesterday. Everything that
+  stopped at yesterday stops at it: the run plan and POST …/run (a date after it is 400), the scheduler's pending dates
+  (`runPending`: today's date is looked for, not ready until its file is there), Monitoring's snapshot (each feed's dates
+  end at its own latest date: its state, the 14-date strip, punctuality, Needs attention's missing / late / failed /
+  file changed), the feed's calendar (its newest day, "not due yet" after it, the default month).
+- **Before its due time** today's date is Waiting (or Not ready after a look that found no file), never Missing: the
+  same `dateState` rule as D-1's, against `dueOf(D, due)` = D at the due time plus the grace.
+- **Monitoring's summary** counts each feed at its own latest date (yesterday's, or today's for a feed due on its File
+  date). Chosen over keeping one D-1 for every feed because a due-0 feed's yesterday is no longer its newest date: counting
+  it there would call a feed complete while today's file is still owed. `ImportMonitoringDto.date` is that date when
+  every feed's is the same (the card says "Date 1 Dec", as before), else null and the card says "Latest dates".
+- **Transaction dates read** (information only). Each check that mapped rows stores, per `date` column of the feed's
+  table, the earliest and latest value among them (`import_checks.dates`, migration `0104_import_check_dates`; computed
+  in memory from the mapped rows by `dateSpans`, no extra query, kept per check so a revision's file is described as it
+  was). Chosen over reading the stg rows back at open time: the rows are revised later, a table may lack a recognisable
+  business date column, and the stored span costs nothing at load. The date's details say "File date 2 Dec ·
+  transactions 1 Dec" (a range "30 Nov – 1 Dec"; several date columns each named).
+- **Screens.** The Due day field takes 0 to 7 ("0 when it arrives the same day as its File date"); the schedule says
+  its runs take dates "up to today"; the calendar says which date is the newest.

@@ -9,6 +9,13 @@ import { batchDateTerm, type BatchDateTerm } from "@starterkit/shared/import-fil
 
 const day = (d: string) => formatDate(appDayStart(d));
 
+/** Monitoring's summary title: "Date 1 Dec" when every feed's latest date is that one, else "Latest dates" (the API's `date` null). */
+export const summaryTitle = (date: string | null) => (date ? `Date ${day(date)}` : "Latest dates");
+/** What the summary counts: one date, or each feed's own (yesterday's, today's for a file feed due on its own File date). */
+export const summaryText = (date: string | null) => (date
+  ? "Every feed by the state of that date."
+  : "Every feed by the state of its latest date: yesterday's, or today's for a file feed whose file arrives on its own File date.");
+
 /** A feed's page under Monitoring (its calendar, punctuality, logs and recons). */
 export const monitorFeedHref = (id: string) => `/imports/monitoring/${encodeURIComponent(id)}`;
 /** The Connections panel's anchor on Monitoring. */
@@ -153,7 +160,7 @@ export function dayNote(d: Pick<ImportCalendarDayDto, "rows" | "at">): string | 
   return null;
 }
 
-/** The previous and next month of a feed's calendar, and why one is off: no later month past D-1's, none before the feed's first MIS date. */
+/** The previous and next month of a feed's calendar, and why one is off: no later month past its latest date's (`date`), none before the feed's first MIS date. */
 export function monthNav(month: string, date: string, days: readonly ImportCalendarDayDto[], term: BatchDateTerm = HOST_TERM) {
   const latest = date.slice(0, 7);
   const started = days.some((d) => d.state !== null) || month > latest;
@@ -170,14 +177,15 @@ export const monthLabel = (month: string) => monthFmt.format(Date.parse(`${month
 // ---- Choosing dates on a feed's calendar (DEC-067).
 
 /**
- * Why a calendar day can't be chosen for a run, or null: a day after yesterday isn't due, one before the feed's first MIS
+ * Why a calendar day can't be chosen for a run, or null: a day after the feed's latest date (`newest`: yesterday, or today
+ * for a file feed due on its own File date) isn't due, one before the feed's first MIS
  * date has nothing to load (both have no state), and a day whose batch a stopped run holds is released first. A day a
  * recon signed off can be chosen like any other (owner, 2 Dec): each source reading the table keeps it final.
  */
 export function dayBlock(x: { date: string; state: DateState | null }, newest: string, lockDate: string | null, term: BatchDateTerm = HOST_TERM): string | null {
   if (x.date === lockDate) return "A run that stopped holds a batch of this date. Release it from the date's details first.";
   if (x.state) return null;
-  return x.date > newest ? `Not due yet: yesterday is the newest ${term.lower}.` : `Before the feed's first ${term.lower}.`;
+  return x.date > newest ? `Not due yet: ${day(newest)} is the newest ${term.lower}.` : `Before the feed's first ${term.lower}.`;
 }
 
 /**

@@ -3,7 +3,8 @@ import type { ImportAttentionDto, ImportCalendarDayDto } from "@starterkit/share
 import { appDayStart } from "@starterkit/ui/lib/format";
 import { batchDateTerm } from "@starterkit/shared/import-files";
 import { readyText, reconGroup } from "./monitor-recons";
-import { arrivalText, attentionHref, clockText, datesLabel, dueAfter, MIXED_TERM, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText } from "./monitoring-model";
+import { arrivalText, attentionHref, clockText, datesLabel, dueAfter, MIXED_TERM, datesOf, dayBlock, dayNote, monitorFeedHref, monthNav, monthWeeks, pathParts, pickDays, planOf, punctualityText, shiftMonth, stripText, summaryText, summaryTitle } from "./monitoring-model";
+import { completeText } from "./attention-panel";
 
 const F = { id: "f1", name: "GL balances" };
 const item = (a: Partial<ImportAttentionDto>): ImportAttentionDto => ({
@@ -39,7 +40,7 @@ describe("running dates: each date's plan from its state, the choice on a feed's
     expect([datesLabel([{ date: "2026-11-29" }]), datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }])]).toEqual(["29 Nov", "2 MIS dates"]);
   });
   it("dayBlock: not due after yesterday, nothing before the first MIS date, a held batch released first; a day a recon signed off is choosable (owner, 2 Dec)", () => {
-    expect(dayBlock({ date: "2026-11-30", state: null }, "2026-11-29", null)).toBe("Not due yet: yesterday is the newest MIS date.");
+    expect(dayBlock({ date: "2026-11-30", state: null }, "2026-11-29", null)).toBe("Not due yet: 29 Nov is the newest MIS date.");
     expect(dayBlock({ date: "2026-11-01", state: null }, "2026-11-29", null)).toBe("Before the feed's first MIS date.");
     expect(dayBlock({ date: "2026-11-20", state: "missing" }, "2026-11-29", "2026-11-20")).toContain("Release it");
     expect(dayBlock({ date: "2026-11-20", state: "imported" }, "2026-11-29", null)).toBeNull();
@@ -152,7 +153,7 @@ describe("a feed's batch date in words (owner, 1 Dec: a host feed's MIS date, a 
   it("calendar, run and punctuality texts take the feed's term", () => {
     expect(datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }], file)).toBe("2 file dates");
     expect(datesLabel([{ date: "2026-11-28" }, { date: "2026-11-29" }])).toBe("2 MIS dates");
-    expect(dayBlock({ date: "2026-12-05", state: null }, "2026-11-30", null, file)).toBe("Not due yet: yesterday is the newest file date.");
+    expect(dayBlock({ date: "2026-12-05", state: null }, "2026-11-30", null, file)).toBe("Not due yet: 30 Nov is the newest file date.");
     expect(clockText(-30, file)).toBe("23:30 on the file date");
     expect(punctualityText({ counted: 30, onTime: 27, share: 0.9, medianMinutes: 460 }, MIXED_TERM)!.basis).toBe("27 of 30 dates");
   });
@@ -161,5 +162,26 @@ describe("a feed's batch date in words (owner, 1 Dec: a host feed's MIS date, a 
     expect(dueAfter("2026-11-29", "2026-11-30T08:00:00.000Z", file)).toBe("the day after the file date");
     expect(dueAfter("2026-11-29", "2026-11-29T08:00:00.000Z", file)).toBe("on the file date");
     expect(dueAfter("2026-11-29", "2026-12-01T08:00:00.000Z")).toBe("2 days after the MIS date");
+  });
+});
+
+describe("due day 0 (owner, 2 Dec): a file feed watched up to today", () => {
+  const file = batchDateTerm("file");
+  it("the calendar: today (the feed's newest date, the API's `date`) is choosable, tomorrow not due yet; a host feed's newest stays yesterday", () => {
+    const today = "2026-12-02";
+    expect(dayBlock({ date: today, state: "waiting" }, today, null, file)).toBeNull();
+    expect(dayBlock({ date: "2026-12-03", state: null }, today, null, file)).toBe("Not due yet: 2 Dec is the newest file date.");
+    expect(dayBlock({ date: today, state: null }, "2026-12-01", null)).toBe("Not due yet: 1 Dec is the newest MIS date.");
+    expect(monthNav("2026-12", today, [], file).next.reason).toBe("2 Dec is the newest file date.");
+    expect(dueAfter(today, "2026-12-02T02:30:00.000Z", file)).toBe("on the file date");
+  });
+  it("the summary: one date names it; feeds whose latest dates differ are counted at their own and say so", () => {
+    const summary = { waiting: 1, not_ready: 0, imported: 3, late: 0, missing: 0, failed: 0, rerun: 0 };
+    expect([summaryTitle("2026-12-01"), summaryTitle(null)]).toEqual(["Date 1 Dec", "Latest dates"]);
+    expect(summaryText(null)).toContain("today's for a file feed");
+    expect(completeText({ summary, date: null })).toBe("3 of 4 feeds are complete for their latest dates; the others aren't due yet.");
+    expect(completeText({ summary: { ...summary, waiting: 0 }, date: null })).toBe("All 3 feeds are complete for their latest dates.");
+    expect(completeText({ summary: { ...summary, waiting: 0 }, date: "2026-12-01" })).toBe("All 3 feeds are complete for 1 Dec.");
+    expect(completeText({ summary: { ...summary, waiting: 0, imported: 0 }, date: null })).toBe("No feed is due yet.");
   });
 });

@@ -17,11 +17,14 @@ import { db } from "../../kernel/db";
 import { notFound } from "../../kernel/errors";
 import { one, pageQuery, sortSql } from "../../kernel/pagination";
 import { users } from "../users";
-import { arrivalOf, type Cell, type CheckSeen, dateState, dueOf, type HistoryVersion, type RunEnded, schedulerState } from "./rules";
+import { arrivalOf, type Cell, type CheckSeen, type DateSpan, dateState, dueOf, type HistoryVersion, latestDateOf, type RunEnded, schedulerState } from "./rules";
 import { importChecks, importFeeds, importHeartbeat, importRuns } from "./schema";
 import { history } from "./staging/history-table";
 import { staging } from "./staging/pool";
 import { BEAT_KEY } from "./worker";
+
+/** Days from `from` to `to` (YYYY-MM-DD); 0 when the same day, negative when `to` is earlier. */
+const dayCount = (from: string, to: string) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
 
 /** A worker whose minute is older than this is down (the beat is every minute). */
 const BEAT_STALE_MS = 3 * 60_000;
@@ -45,6 +48,7 @@ const checkDto = (r: CheckRow): ImportCheckDto => ({
   reportDate: r.reportDate ?? null,
   members: (r.members as { list: ImportZipReadMemberDto[] } | null)?.list ?? null,
   membersTotal: (r.members as { total: number } | null)?.total ?? null,
+  dates: (r.dates as DateSpan[] | null) ?? null,
 });
 type HistoryRow = ReturnType<typeof history>["$inferSelect"];
 const historyDto = (r: HistoryRow): ImportHistoryDto => ({
@@ -74,26 +78,33 @@ export type DateSnap = Cell & { date: string; due: Date; arrival: Date | null; c
 /** One feed as Monitoring sees it. */
 export type FeedSnap = {
   id: string; name: string; spec: ImportFeedSpec; schedulerOn: boolean;
+  /** Its latest date (latestDateOf): yesterday, or today for a file feed due on its own File date. No date after it is judged. */
+  latest: string;
   /** Its staging table, lower case (what sources are matched on); null before one is defined. */
   table: string | null;
-  /** Every date of the window from the feed's start date, oldest first. */
+  /** Every date of the window from the feed's start date to its latest date, oldest first. */
   dates: DateSnap[];
   scheduler: ImportSchedulerDto;
 };
+/** `to` = the newest date of the window; `window` = its dates, oldest first. */
 export type Snapshot = { now: Date; to: string; window: string[]; workerAlive: boolean; feeds: FeedSnap[] };
 
-/** D-1: yesterday in Asia/Jakarta, the newest MIS date due today. */
-export const yesterdayOf = (now: Date): string => shiftDate(appDate(now.getTime()), -1);
-
 /**
- * Every feed (or `only`) over the `days` MIS dates ending at `to` (default D-1): each date's state, due time and arrival,
- * and the scheduler's state; 409 when staging isn't set up (the pages say so).
+ * Every feed (or `only`) over the window of MIS dates: each date's state, due time and arrival, and the scheduler's state;
+ * 409 when staging isn't set up (the pages say so). By default the window holds the `days` dates ending at each feed's
+ * own latest date (latestDateOf: D-1, or today for a feed due on its File date), so it ends at the newest of them and
+ * starts `days - 1` dates before the oldest; with `to`, it is the `days` dates ending at `to`. A feed's dates stop at its
+ * latest date either way.
  */
 export async function snapshot(now: Date, o: { to?: string; days?: number; only?: string } = {}): Promise<Snapshot> {
   const feeds = await db.select().from(importFeeds).where(o.only ? eq(importFeeds.id, o.only) : undefined).orderBy(sql`lower(${importFeeds.name})`, importFeeds.id);
-  const to = o.to ?? yesterdayOf(now);
+  const latests = new Map(feeds.map((f) => [f.id, latestDateOf(f.spec as ImportFeedSpec, now)]));
+  const yesterday = shiftDate(appDate(now.getTime()), -1);
+  const ends = latests.size ? [...latests.values()].sort() : [yesterday];
+  const to = o.to ?? ends.at(-1)!;
   const days = o.days ?? Math.max(MONITOR_DAYS, PUNCTUALITY_DAYS);
-  const window = Array.from({ length: days }, (_, i) => shiftDate(to, i - (days - 1)));
+  const from = shiftDate(o.to ? to : ends[0]!, -(days - 1));
+  const window = Array.from({ length: dayCount(from, to) + 1 }, (_, i) => shiftDate(from, i));
   const st = staging(); // 409 when staging isn't set up
   const h = history();
   const specs = new Map(feeds.map((f) => [f.id, f.spec as ImportFeedSpec]));
@@ -132,7 +143,8 @@ export async function snapshot(now: Date, o: { to?: string; days?: number; only?
   });
   const out = feeds.map((f): FeedSnap => {
     const spec = specs.get(f.id)!;
-    const dates = window.filter((d) => d >= spec.startDate).map((d): DateSnap => {
+    const newest = latests.get(f.id)!;
+    const dates = window.filter((d) => d >= spec.startDate && d <= newest).map((d): DateSnap => {
       const vs = versions.filter((v) => v.source === spec.historySource && v.fileDate === d).map(version);
       const due = dueOf(d, spec.due);
       const last = checks.find((c) => c.feedId === f.id && c.fileDate === d);
@@ -146,7 +158,7 @@ export async function snapshot(now: Date, o: { to?: string; days?: number; only?
     });
     const last = lastRuns.find((r) => r.run.feedId === f.id);
     return {
-      id: f.id, name: f.name, spec, schedulerOn: f.schedulerOn, table: spec.table?.name.toLowerCase() ?? null, dates,
+      id: f.id, name: f.name, spec, schedulerOn: f.schedulerOn, latest: newest, table: spec.table?.name.toLowerCase() ?? null, dates,
       scheduler: {
         state: s.state, lockDate: s.lockDate ?? null, message: s.message, nextRun: s.nextRun?.toISOString() ?? null,
         lastRun: last ? runDto({ ...last.run, byName: last.byName }) : null, since: s.since?.toISOString() ?? null, runId: s.runId ?? null,
