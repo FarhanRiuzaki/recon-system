@@ -1,46 +1,22 @@
 "use client";
 
-import { type AriaAttributes, cloneElement, type ReactElement, type ReactNode, useEffect, useReducer, useRef, useState } from "react";
-import { BlockedButton, Checkbox, EditorRow, EditToggle, Facts, Field, InfoTip, Notice, RequiredNote, Segmented } from "@starterkit/ui/ds";
+import { useEffect, useReducer, useRef, useState } from "react";
+import { BlockedButton, Checkbox, Facts, Field, InfoTip, Notice, RequiredNote, Segmented } from "@starterkit/ui/ds";
 import { plural } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, FailedIcon, RemoveIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
+import { Table, TableBody, TableCell, TableRow } from "@starterkit/ui/ui/table";
 import { BILLER_FILE_PRESETS, type BillerKey, type FeedKind, FILE_MAPPING_VALUES, type FileMappingKey, fileRef } from "@starterkit/shared/import-files";
 import { COLUMN_TYPES, type ColumnType } from "@starterkit/shared/imports";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
+import { Cap, NameField, ROW_CARDS, ROW_TOP, type RowHead, RowHeads, STICK_CELL } from "./column-rows";
 import {
   addRow, billerLayout, type CardRef, cardToFix, cleared, type ColumnRow, type DraftErrors, editRow, exprIn, fileValueOf, FIRST_CARD, fromQuery, hostLayout, queryColumnOf, readColumn,
-  removeRow, rowIdOf, sameSources, setSource, SIZE_LABEL, SIZE_NOTE, sizeKind, suggestedFileValue, SYSTEM_COLUMNS_TEXT, type TableDraft, toggleDedupe, toggleNormalize, typeText,
+  removeRow, sameSources, setSource, SIZE_LABEL, sizeKind, suggestedFileValue, SYSTEM_COLUMNS_TEXT, type TableDraft, toggleDedupe, toggleNormalize, typeText,
 } from "./table-model";
-
-type Control = ReactElement<{ "aria-describedby"?: string; "aria-invalid"?: AriaAttributes["aria-invalid"]; "aria-required"?: AriaAttributes["aria-required"] }>;
-
-/**
- * One labelled control on the EditorRow grid (design-system §5.19): the label in the lead, the control with its error
- * and note in the main column, wired as Field wires them (`aria-describedby`, `aria-invalid`, `aria-required`).
- */
-function EditorField({ id, label, error, note, required, optional, help, children }: {
-  id: string; label: string; error?: string; note?: ReactNode; required?: boolean; optional?: boolean; help?: ReactNode; children: Control;
-}) {
-  const describedBy = [error ? `${id}-error` : null, note ? `${id}-note` : null].filter(Boolean).join(" ") || undefined;
-  return (
-    <EditorRow lead={
-      <span className="flex min-h-8 items-center gap-1">
-        <label htmlFor={id} className="text-label text-fg">{label}{required && <span aria-hidden="true" className="ml-0.5 text-destructive">*</span>}{optional && <span className="font-normal text-fg-3"> (optional)</span>}</label>
-        {help && <InfoTip label={label}>{help}</InfoTip>}
-      </span>
-    }>
-      <div className="grid gap-2">
-        {cloneElement(children, { "aria-describedby": describedBy, ...(error ? { "aria-invalid": true } : {}), ...(required ? { "aria-required": true } : {}) })}
-        {error && <p id={`${id}-error`} className="flex animate-enter items-start gap-1.5 text-body-sm text-down-ink"><Icon icon={FailedIcon} className="mt-0.5 size-3.5 shrink-0" />{error}</p>}
-        {note && <span id={`${id}-note`} className="text-caption text-fg-3">{note}</span>}
-      </div>
-    </EditorRow>
-  );
-}
 
 const EXPR = "__expr";
 /** A Source option that reads a file value (`\file:date` → file.date): a backslash no column name of a file has. */
@@ -82,27 +58,6 @@ function SourceText({ expr }: { expr: string }) {
   if (col) return <>From <span className="font-mono text-mono text-fg">{col}</span></>;
   if (file) return <>{fileLabel(file)} <span className="font-mono text-mono text-fg">{fileRef(file)}</span></>;
   return <>Expression <span className="font-mono text-mono break-all text-fg">{expr}</span></>;
-}
-
-/**
- * A column read back in one line: name; type, required, dedupe key, allowed values; its source in the card shown
- * (`expr`), and, for a card after the first, whether it differs from the first card's (`differs`: that card's name).
- */
-function ColumnLine({ r, keyAt, normalize, expr, differs }: { r: ColumnRow; keyAt: number; normalize: boolean; expr: string; differs?: string | null }) {
-  const facts = [
-    r.required ? "Required" : null,
-    keyAt >= 0 ? `Dedupe key ${keyAt + 1}${normalize ? ", trimmed, any case" : ""}` : null,
-    r.allowed.trim() ? `Only ${r.allowed.split(",").map((x) => x.trim()).filter(Boolean).join(", ")}` : null,
-  ].filter(Boolean);
-  return (
-    <div className="grid min-w-0 gap-x-4 gap-y-0.5 md:grid-cols-[minmax(0,13rem)_minmax(0,1fr)]">
-      {r.name.trim() ? <span className="truncate font-mono text-mono text-fg" title={r.name}>{r.name}</span> : <span className="text-body-sm text-fg-3">Unnamed column</span>}
-      <span className="min-w-0 text-body-sm text-fg-2">
-        <span className="font-mono text-mono text-fg">{typeText(r)}</span>{facts.map((f) => <span key={f}> · {f}</span>)}
-      </span>
-      <span className="min-w-0 text-body-sm text-fg-2 md:col-start-2">Source: <SourceText expr={expr} />{differs && <span className="text-fg-3"> · differs from {differs}</span>}</span>
-    </div>
-  );
 }
 
 /** The dedupe key in its order, read back (also where a dedupe key error points). */
@@ -159,9 +114,9 @@ export type TableMappingEditorProps = {
   /** The card shown, when the caller keeps it (Test mapping shows the same one); else the editor keeps it. */
   card?: string;
   onCard?: (id: string) => void;
-  /** Problems to show (`validateDraft`), once a save was tried; their rows stay open. */
+  /** Problems to show (`validateDraft`), once a save was tried, each under its control. */
   errors?: DraftErrors;
-  /** Raise to open the rows with a problem and move focus to the first one (a blocked save). */
+  /** Raise to move focus to the first problem (a blocked save), showing the query card it is in. */
   reveal?: number;
   /** The table exists (created or adopted): its name and columns stay; only each column's source changes. */
   fixed?: boolean;
@@ -173,15 +128,47 @@ export type TableMappingEditorProps = {
   kind?: FeedKind;
 };
 
+/** A problem under a cell's control: `<control id>-error`, which the control names in its `aria-describedby`. */
+function CellError({ id, error }: { id: string; error?: string }) {
+  if (!error) return null;
+  return <p id={`${id}-error`} className="flex max-w-80 animate-enter items-start gap-1.5 text-body-sm text-down-ink"><Icon icon={FailedIcon} className="mt-0.5 size-3.5 shrink-0" />{error}</p>;
+}
+const describedBy = (...ids: (string | false | null | undefined)[]) => ids.filter(Boolean).join(" ") || undefined;
+
+/** Why a setting can't change once the table exists, beside its check box. */
+const FIXED_REQUIRED = "Fixed once the table is created or adopted.";
+const FIXED_KEY = "Fixed once the table is created or adopted: change it with Change dedupe key under Staging table.";
+
+/**
+ * What each setting of a column is, behind its header's ⓘ (and the card's label below 1280 px), as the Sources wizard's
+ * Columns headers. The source's header names the card shown when there are two or more.
+ */
+function headsOf(source: string, file: boolean, actions: boolean): RowHead[] {
+  return [
+    ["Column", "The column's name in the staging table: lower case letters, digits and _. Fixed once the table is created or adopted.", "xl:w-56 xl:min-w-56"],
+    ["Type", "The column's type in the table, with its size: a varchar's length (empty for any), a char's length (such as 1), a numeric's digits and decimals (such as 18,2; empty for any number)."],
+    [source, file
+      ? "Where the value comes from: a column of the file, a value of the file itself (its date, its name …) or an expression. Empty: no value."
+      : "Where the value comes from: a column of the query or an expression. Empty: no value.", "xl:min-w-64"],
+    ["Allowed values", "The values the column may hold, separated by commas, such as D, C. Empty: any value."],
+    ["Required", "A required column needs a source in every query card."],
+    ["Dedupe key", "The columns that together name one row: a row whose key is already in the table isn't loaded again. Trimmed, any case compares a value without the spaces around it and in any letter case."],
+    ...(actions ? [["", "Remove"] as const] : []),
+  ];
+}
+
 /**
  * The new staging table and where each column's value comes from (owner 27 Nov: the query first, then the fields of
  * the new table). The table name; a start (the query's columns, the host-biller layout, or none; asked first when it
- * replaces columns); one line per column, read back, that opens to edit on the EditorRow grid (name, type, size,
- * source, expression, allowed values, required, dedupe key); the dedupe key in its order. Controlled: it keeps only
- * which rows are open. Focus follows: an added row's name, the next row after a remove, the first problem on `reveal`.
+ * replaces columns); one row per column with every setting in place, as the Sources wizard lists a source's columns
+ * (column-rows.tsx; owner 2 Dec: no Edit, nothing hidden): name, type and size, source (and its expression), allowed
+ * values, required, dedupe key; the dedupe key in its order under it. Nothing opens or closes. Controlled. Focus
+ * follows: an added row's name, the row now in a removed one's place, the first problem on `reveal`.
  * Query cards: the columns are one list, each column's source is per card; with two or more cards "Sources from" picks
  * the card whose sources show and change (its own tested columns feed the picker), a card after the first says where
  * it differs from the first, and a card with every source the first card's says so. One card looks as it always did.
+ * A table that exists (`fixed`) keeps its name and columns: only each source changes, the rest reads back, its check
+ * boxes saying why; a reader (`readOnly`) sees the same rows read back.
  */
 export function TableMappingEditor({ value: d, onChange, queryColumns, cards: given, card: shownCard, onCard, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm", kind = "db_host" }: TableMappingEditorProps) {
   const file = kind === "file";
@@ -192,14 +179,13 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
   const setCard = onCard ?? setOwnCard;
   const multi = cards.length > 1;
   const columnsOf = queryColumns[card.id] ?? [];
-  const lineOf = (r: ColumnRow) => {
-    const expr = exprIn(r, card.id);
-    return { expr, differs: multi && card.id !== first.id && expr.trim() !== exprIn(r, first.id).trim() ? first.name : null };
-  };
-  const [open, setOpen] = useState<ReadonlySet<string>>(() => new Set());
+  const editable = !readOnly;
+  const shape = editable && !fixed; // the columns themselves change (not only their sources)
+  const sourceHead = multi ? `Source in ${card.name}` : "Source";
+  const heads = headsOf(sourceHead, file, shape);
   const [replacing, setReplacing] = useState<Start | null>(null);
   const replaced = useRef(false);
-  const listRef = useRef<HTMLOListElement>(null);
+  const listRef = useRef<HTMLTableSectionElement>(null);
   const addRef = useRef<HTMLButtonElement>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   // where focus goes once the change is on screen (a new object each time, so the same target again counts)
@@ -208,81 +194,53 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
     if (!want) return;
     const id = setTimeout(() => {
       if (want.row === undefined) { rootRef.current?.querySelector<HTMLElement>(want.on)?.focus(); return; }
-      const items = listRef.current?.children;
-      const item = items?.[want.row] ?? items?.[want.row - 1];
-      (item?.querySelector<HTMLElement>(want.on) ?? addRef.current ?? rootRef.current?.querySelector<HTMLElement>("[data-start] button"))?.focus();
+      const rows = listRef.current?.children;
+      const row = rows?.[want.row] ?? rows?.[want.row - 1];
+      (row?.querySelector<HTMLElement>(want.on) ?? addRef.current ?? rootRef.current?.querySelector<HTMLElement>("[data-start] button"))?.focus();
     }, 0); // a task later: a closing dialog puts focus back on its trigger first
     return () => clearTimeout(id);
   }, [want]);
 
-  const problemRows = new Set(Object.keys(errors).map(rowIdOf).filter((x): x is string => !!x));
   const [seen, setSeen] = useState(reveal);
   if (reveal !== seen) {
     setSeen(reveal);
-    if (problemRows.size) setOpen(new Set([...open, ...problemRows]));
     // a required column without a source in a card other than the one shown: show that card (its error names it); a
     // caller that keeps the card does this itself when it raises `reveal` (cardToFix)
     const to = onCard ? null : cardToFix(d, cards, card.id);
     if (to) setOwnCard(to);
     focus({ on: '[aria-invalid="true"], [data-invalid]' });
   }
-  const isOpen = (id: string) => open.has(id) || problemRows.has(id);
-  const toggle = (id: string, i: number) => {
-    if (isOpen(id) && problemRows.has(id)) { focus({ row: i, on: '[aria-invalid="true"]' }); return; } // fix it first, as Done on a level does
-    const next = new Set(open);
-    if (next.has(id)) next.delete(id); else next.add(id);
-    setOpen(next);
-    focus({ row: i, on: next.has(id) ? '[data-focus="done"]' : '[data-focus="edit"]' });
-  };
-
-  if (readOnly) {
-    return (
-      <div className="grid gap-4">
-        <Facts items={[["Table name", d.name ? <span className="font-mono text-mono">{d.name}</span> : <span className="text-fg-3">Not named yet</span>]]} />
-        {multi && d.rows.length > 0 && <CardSwitch cards={cards} value={card.id} onChange={setCard} />}
-        {d.rows.length ? (
-          <ol aria-label="Columns and their sources" className="grid divide-y divide-line">
-            {d.rows.map((r) => {
-              const keyAt = d.dedupe.findIndex((k) => k.id === r.id);
-              return <li key={r.id} className="py-2.5 first:pt-0 last:pb-0"><ColumnLine r={r} keyAt={keyAt} normalize={!!d.dedupe[keyAt]?.normalize} {...lineOf(r)} /></li>;
-            })}
-          </ol>
-        ) : <p className="text-body-sm text-fg-3">No columns yet. They show here once someone who manages imports defines the table.</p>}
-        {d.rows.length > 0 && <DedupeLine d={d} idPrefix={idPrefix} />}
-      </div>
-    );
-  }
 
   const apply = (k: Start) => {
     const ids = cards.map((c) => c.id);
     const biller = billerOf(k);
     onChange(k === "query" ? fromQuery(d, columnsOf, ids) : k === "host" ? hostLayout(d, ids) : biller ? billerLayout(d, biller) : cleared(d));
-    setOpen(new Set());
-    focus({ row: 0, on: '[data-focus="edit"]' });
+    focus({ row: 0, on: '[data-focus="name"]' });
   };
   const start = (k: Start) => (d.rows.length ? setReplacing(k) : apply(k));
   const edit = (id: string, patch: Partial<Omit<ColumnRow, "id">>) => onChange(editRow(d, id, patch));
   const remove = (id: string, i: number) => {
     onChange(removeRow(d, id));
-    focus({ row: i, on: '[data-focus="edit"]' });
+    focus({ row: i, on: '[data-focus="name"]' });
   };
   const add = () => {
-    const next = addRow(d);
-    onChange(next);
-    setOpen(new Set([...open, next.rows.at(-1)!.id]));
+    onChange(addRow(d));
     focus({ row: d.rows.length, on: '[data-focus="name"]' });
   };
+  const pickNote = columnsOf.length ? null : file ? "Read a sample of the file to pick from its columns." : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns.";
 
   return (
     <div ref={rootRef} className="grid gap-4">
-      {!fixed && <RequiredNote />}
-      <Field id={`${idPrefix}-name`} label="Table name" required={!fixed} error={errors.name}
-        note={fixed ? "Fixed once the table is created or adopted." : file ? "stg_ and a name, in lower case, such as stg_kai_biller." : "stg_, the biller and _host, in lower case, such as stg_kai_host."}>
-        <Input id={`${idPrefix}-name`} value={d.name} readOnly={fixed} onChange={(e) => onChange({ ...d, name: e.target.value })}
-          autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono md:max-w-96" />
-      </Field>
+      {shape && <RequiredNote />}
+      {editable ? (
+        <Field id={`${idPrefix}-name`} label="Table name" required={!fixed} error={errors.name}
+          note={fixed ? "Fixed once the table is created or adopted." : file ? "stg_ and a name, in lower case, such as stg_kai_biller." : "stg_, the biller and _host, in lower case, such as stg_kai_host."}>
+          <Input id={`${idPrefix}-name`} value={d.name} readOnly={fixed} onChange={(e) => onChange({ ...d, name: e.target.value })}
+            autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono md:max-w-96" />
+        </Field>
+      ) : <Facts items={[["Table name", d.name ? <span className="font-mono text-mono">{d.name}</span> : <span className="text-fg-3">Not named yet</span>]]} />}
 
-      {!fixed && (
+      {shape && (
         <div data-start role="group" aria-labelledby={`${idPrefix}-start`} className="flex flex-wrap items-center gap-2">
           <span id={`${idPrefix}-start`} className="text-body-sm text-fg-2">{d.rows.length ? "Start again from" : "Start from"}</span>
           <BlockedButton type="button" variant="secondary"
@@ -298,133 +256,169 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
         </div>
       )}
 
-      <div id={`${idPrefix}-columns`} tabIndex={-1} data-invalid={errors.columns ? true : undefined} className="grid gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-primary">
-        <h3 className="text-label text-fg">Columns <span className="font-normal text-fg-3 tabular">{d.rows.length}</span></h3>
-        <p className="text-caption text-fg-3">Every table also gets {SYSTEM_COLUMNS_TEXT} on its own.</p>
-        {errors.columns && <p className="flex items-start gap-1.5 text-body-sm text-down-ink"><Icon icon={FailedIcon} className="mt-0.5 size-3.5 shrink-0" />{errors.columns}</p>}
-      </div>
+      {editable && (
+        <div id={`${idPrefix}-columns`} tabIndex={-1} data-invalid={errors.columns ? true : undefined} className="grid gap-2 rounded-sm outline-none focus-visible:outline-2 focus-visible:outline-solid focus-visible:outline-primary">
+          <h3 className="text-label text-fg">Columns <span className="font-normal text-fg-3 tabular">{d.rows.length}</span></h3>
+          <p className="text-caption text-fg-3">Every table also gets {SYSTEM_COLUMNS_TEXT} on its own.{d.rows.length > 0 && pickNote ? ` ${pickNote}` : ""}</p>
+          {errors.columns && <p className="flex items-start gap-1.5 text-body-sm text-down-ink"><Icon icon={FailedIcon} className="mt-0.5 size-3.5 shrink-0" />{errors.columns}</p>}
+        </div>
+      )}
 
       {multi && d.rows.length > 0 && (
         <div className="grid gap-2">
           <CardSwitch cards={cards} value={card.id} onChange={setCard} />
-          {card.id !== first.id && sameSources(d, card.id, first.id) && (
+          {editable && card.id !== first.id && sameSources(d, card.id, first.id) && (
             <Notice>{card.name} has the same source as {first.name} for every column: change only the ones its rows read differently.</Notice>
           )}
         </div>
       )}
 
-      {d.rows.length > 0 && (
-        <ol ref={listRef} aria-label="Columns and their sources" className="grid divide-y divide-line border-y border-line">
-          {d.rows.map((r, i) => {
-            const keyAt = d.dedupe.findIndex((k) => k.id === r.id);
-            const key = d.dedupe[keyAt];
-            const shown = isOpen(r.id);
-            const id = `${idPrefix}-${r.id}`;
-            const err = (f: string) => errors[`${r.id}-${f}`];
-            const label = r.name.trim() || `column ${i + 1}`;
-            const line = lineOf(r);
-            const expr = line.expr;
-            const col = queryColumnOf(expr);
-            const fileValue = file ? fileValueOf(expr) : null;
-            const pick = col !== null && (columnsOf.includes(col) || !columnsOf.length) ? col : fileValue ? `${FILE_PICK}${fileValue}` : expr.trim() === "" ? "" : EXPR;
-            // a file feed's column named like a file value (file_date) without a source yet: offer that value
-            const suggest = file && expr.trim() === "" ? suggestedFileValue(r.name) : null;
-            const sources = columnsOf.length ? columnsOf : col ? [col] : [];
-            const size = sizeKind(r.type);
-            return (
-              <li key={r.id} data-row={r.id} className="grid gap-3 py-3">
-                <div className="flex items-start gap-2">
-                  <div className="min-w-0 flex-1 pt-1"><ColumnLine r={r} keyAt={keyAt} normalize={!!key?.normalize} {...line} /></div>
-                  <span className="flex shrink-0 items-center gap-1">
-                    <EditToggle open={shown} onToggle={() => toggle(r.id, i)} name={label} data-focus={shown ? "done" : "edit"} />
-                    {!fixed && (
-                      <Button type="button" size="icon" variant="remove" aria-label={`Remove ${label}`} onClick={() => remove(r.id, i)}><Icon icon={RemoveIcon} /></Button>
-                    )}
-                  </span>
-                </div>
-                {shown && (
-                  <div className="grid animate-fade gap-3 rounded-md bg-tray p-3" role="group" aria-label={`Edit ${label}`}>
-                    {!fixed && <>
-                      <EditorField id={`${id}-name`} label="Name" required error={err("name")} note="Lower case letters, digits and _.">
-                        <Input id={`${id}-name`} data-focus="name" value={r.name} onChange={(e) => edit(r.id, { name: e.target.value })}
-                          autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono md:max-w-80" />
-                      </EditorField>
-                      <EditorField id={`${id}-type`} label="Type">
-                        <Select id={`${id}-type`} value={r.type} className="md:max-w-48" onChange={(e) => edit(r.id, { type: e.target.value as ColumnType })}>
-                          {COLUMN_TYPES.map((x) => <option key={x} value={x}>{x}</option>)}
-                        </Select>
-                      </EditorField>
-                      {size && (
-                        <EditorField id={`${id}-size`} label={SIZE_LABEL[size]} required={size === "required-length"} optional={size !== "required-length"} error={err("size")} note={SIZE_NOTE[size]}>
-                          <Input id={`${id}-size`} value={r.size} inputMode={size === "digits" ? "text" : "numeric"} placeholder={size === "digits" ? "18,2" : undefined}
-                            onChange={(e) => edit(r.id, { size: e.target.value })} autoComplete="off" className="md:max-w-32" />
-                        </EditorField>
-                      )}
-                    </>}
-                    <EditorField id={`${id}-source`} label={multi ? `Source in ${card.name}` : "Source"} required={r.required} error={err("source")}
-                      note={columnsOf.length && !suggest ? undefined : <>
-                        {columnsOf.length ? null : file ? "Read a sample of the file to pick from its columns." : multi ? `Test ${card.name} above to pick from its columns.` : "Test the query above to pick from its columns."}
-                        {suggest && <>{columnsOf.length ? "" : " "}Its name reads like a value of the file itself:{" "}
-                          <Button type="button" variant="link" className="h-auto p-0 text-caption" onClick={() => onChange(setSource(d, r.id, card.id, fileRef(suggest)))}>
-                            Use {fileLabel(suggest)} (<span className="font-mono">{fileRef(suggest)}</span>)
-                          </Button></>}
-                      </>}>
-                      <Select id={`${id}-source`} value={pick} className="md:max-w-80"
-                        onChange={(e) => {
-                          const v = e.target.value;
-                          onChange(setSource(d, r.id, card.id, v === EXPR ? (expr || readColumn(columnsOf[0] ?? "X")) : v.startsWith(FILE_PICK) ? fileRef(v.slice(FILE_PICK.length) as FileMappingKey) : v ? readColumn(v) : ""));
-                        }}>
-                        <option value="">Empty</option>
-                        {file && sources.length > 0 ? <optgroup label="The file's columns">{sources.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup> : sources.map((c) => <option key={c} value={c}>{c}</option>)}
-                        {file && (
-                          <optgroup label="The file itself">
-                            {FILE_MAPPING_VALUES.map((v) => <option key={v.key} value={`${FILE_PICK}${v.key}`}>{v.label} ({fileRef(v.key)})</option>)}
-                          </optgroup>
-                        )}
-                        <option value={EXPR}>An expression</option>
-                      </Select>
-                    </EditorField>
-                    {pick === EXPR && (
-                      <EditorField id={`${id}-expr`} label="Expression" help={file ? FILE_EXPRESSION_HELP : EXPRESSION_HELP}>
-                        <Input id={`${id}-expr`} value={expr} onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value))} maxLength={1000}
-                          autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono" />
-                      </EditorField>
-                    )}
-                    {!fixed && <>
-                      <EditorField id={`${id}-allowed`} label="Allowed values" optional error={err("allowed")} note="Separated by commas, such as D, C. Leave it empty for any value.">
-                        <Input id={`${id}-allowed`} value={r.allowed} onChange={(e) => edit(r.id, { allowed: e.target.value })} autoComplete="off" spellCheck={false} className="md:max-w-80" />
-                      </EditorField>
-                      <EditorRow lead={<span id={`${id}-rules`} className="flex min-h-8 items-center text-label text-fg">Rules</span>}>
-                        <div role="group" aria-labelledby={`${id}-rules`} className="flex flex-wrap items-center gap-x-6 gap-y-1">
-                          <span className="flex min-h-8 items-center gap-2">
-                            <Checkbox id={`${id}-required`} checked={r.required} label={`${label} is required`} onToggle={() => edit(r.id, { required: !r.required })} />
-                            <label htmlFor={`${id}-required`} className="cursor-pointer text-body-sm text-fg">Required</label>
+      {d.rows.length > 0 ? (
+        <div className="min-w-0 rounded-md border border-line">
+          <Table aria-label="Columns and their sources" className={`${ROW_CARDS} ${ROW_TOP}`}>
+            <RowHeads heads={heads} />
+            <TableBody ref={listRef}>
+              {d.rows.map((r, i) => {
+                const keyAt = d.dedupe.findIndex((k) => k.id === r.id);
+                const key = d.dedupe[keyAt];
+                const id = `${idPrefix}-${r.id}`;
+                const err = (f: string) => errors[`${r.id}-${f}`];
+                const label = r.name.trim() || `column ${i + 1}`;
+                const expr = exprIn(r, card.id);
+                const differs = multi && card.id !== first.id && expr.trim() !== exprIn(r, first.id).trim() ? first.name : null;
+                const col = queryColumnOf(expr);
+                const fileValue = file ? fileValueOf(expr) : null;
+                const pick = col !== null && (columnsOf.includes(col) || !columnsOf.length) ? col : fileValue ? `${FILE_PICK}${fileValue}` : expr.trim() === "" ? "" : EXPR;
+                // a file feed's column named like a file value (file_date) without a source yet: offer that value
+                const suggest = file && editable && expr.trim() === "" ? suggestedFileValue(r.name) : null;
+                const sources = columnsOf.length ? columnsOf : col ? [col] : [];
+                const size = sizeKind(r.type);
+                const allowed = r.allowed.split(",").map((x) => x.trim()).filter(Boolean);
+                return (
+                  <TableRow key={r.id} data-row={r.id}>
+                    <TableCell className={`max-xl:col-span-2 ${STICK_CELL}`}>
+                      {shape ? (
+                        <span className="grid gap-1">
+                          <NameField id={`${id}-name`} data-focus="name" aria-label={`Name of column ${i + 1}`} value={r.name} onValue={(v) => edit(r.id, { name: v })}
+                            aria-required aria-invalid={!!err("name") || undefined} aria-describedby={describedBy(!!err("name") && `${id}-name-error`)} />
+                          <CellError id={`${id}-name`} error={err("name")} />
+                        </span>
+                      ) : r.name.trim()
+                        ? <span className="font-mono text-mono break-all text-fg max-xl:text-label">{r.name}</span>
+                        : <span className="text-body-sm text-fg-3">Unnamed column</span>}
+                    </TableCell>
+                    <TableCell className="max-xl:col-span-2">
+                      <Cap heads={heads}>Type</Cap>
+                      {shape ? (
+                        <span className="grid gap-1">
+                          <span className="flex items-center gap-2">
+                            <Select id={`${id}-type`} aria-label={`Type of ${label}`} value={r.type} className="w-32 shrink-0" onChange={(e) => edit(r.id, { type: e.target.value as ColumnType })}>
+                              {COLUMN_TYPES.map((x) => <option key={x} value={x}>{x}</option>)}
+                            </Select>
+                            {size && (
+                              <Input id={`${id}-size`} aria-label={`${SIZE_LABEL[size]} of ${label}`} value={r.size} inputMode={size === "digits" ? "text" : "numeric"} placeholder={size === "digits" ? "18,2" : undefined}
+                                aria-required={size === "required-length" || undefined} aria-invalid={!!err("size") || undefined} aria-describedby={describedBy(!!err("size") && `${id}-size-error`)}
+                                onChange={(e) => edit(r.id, { size: e.target.value })} autoComplete="off" className="w-20" />
+                            )}
                           </span>
-                          <span className="flex min-h-8 items-center gap-2">
-                            <Checkbox id={`${id}-key`} checked={keyAt >= 0} label={`${label} in the dedupe key`} onToggle={() => onChange(toggleDedupe(d, r.id))} />
-                            <label htmlFor={`${id}-key`} className="cursor-pointer text-body-sm text-fg">In the dedupe key</label>
-                          </span>
-                          {key && (
-                            <span className="flex min-h-8 items-center gap-2">
-                              <Checkbox id={`${id}-normalize`} checked={key.normalize} label={`Compare ${label} trimmed, in any case`} onToggle={() => onChange(toggleNormalize(d, r.id))} />
-                              <label htmlFor={`${id}-normalize`} className="cursor-pointer text-body-sm text-fg">Trimmed, any case</label>
+                          <CellError id={`${id}-size`} error={err("size")} />
+                        </span>
+                      ) : <span className="font-mono text-mono text-fg">{typeText(r)}</span>}
+                    </TableCell>
+                    <TableCell className="max-xl:col-span-2">
+                      <Cap heads={heads}>{sourceHead}</Cap>
+                      {editable ? (
+                        <span className="grid gap-1.5">
+                          <Select id={`${id}-source`} aria-label={`${sourceHead} of ${label}`} value={pick} className="w-full xl:min-w-56" aria-required={r.required || undefined}
+                            aria-invalid={!!err("source") || undefined} aria-describedby={describedBy(!!err("source") && `${id}-source-error`, !!suggest && `${id}-source-note`)}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              onChange(setSource(d, r.id, card.id, v === EXPR ? (expr || readColumn(columnsOf[0] ?? "X")) : v.startsWith(FILE_PICK) ? fileRef(v.slice(FILE_PICK.length) as FileMappingKey) : v ? readColumn(v) : ""));
+                            }}>
+                            <option value="">Empty</option>
+                            {file && sources.length > 0 ? <optgroup label="The file's columns">{sources.map((c) => <option key={c} value={c}>{c}</option>)}</optgroup> : sources.map((c) => <option key={c} value={c}>{c}</option>)}
+                            {file && (
+                              <optgroup label="The file itself">
+                                {FILE_MAPPING_VALUES.map((v) => <option key={v.key} value={`${FILE_PICK}${v.key}`}>{v.label} ({fileRef(v.key)})</option>)}
+                              </optgroup>
+                            )}
+                            <option value={EXPR}>An expression</option>
+                          </Select>
+                          {pick === EXPR && (
+                            <span className="flex items-center gap-1">
+                              <Input id={`${id}-expr`} aria-label={`Expression of ${label}`} value={expr} onChange={(e) => onChange(setSource(d, r.id, card.id, e.target.value))} maxLength={1000}
+                                autoComplete="off" spellCheck={false} autoCapitalize="none" className="font-mono" />
+                              <InfoTip label="Expression">{file ? FILE_EXPRESSION_HELP : EXPRESSION_HELP}</InfoTip>
                             </span>
                           )}
-                        </div>
-                      </EditorRow>
-                    </>}
-                  </div>
-                )}
-              </li>
-            );
-          })}
-        </ol>
-      )}
+                          <CellError id={`${id}-source`} error={err("source")} />
+                          {suggest && (
+                            <span id={`${id}-source-note`} className="text-caption text-fg-3">
+                              Its name reads like a value of the file itself:{" "}
+                              <Button type="button" variant="link" className="h-auto p-0 text-caption" onClick={() => onChange(setSource(d, r.id, card.id, fileRef(suggest)))}>
+                                Use {fileLabel(suggest)} (<span className="font-mono">{fileRef(suggest)}</span>)
+                              </Button>
+                            </span>
+                          )}
+                          {differs && <span className="text-caption text-fg-3">Differs from {differs}</span>}
+                        </span>
+                      ) : (
+                        <span className="text-body-sm text-fg-2"><SourceText expr={expr} />{differs && <span className="text-fg-3"> · differs from {differs}</span>}</span>
+                      )}
+                    </TableCell>
+                    <TableCell className="max-xl:col-span-2">
+                      <Cap heads={heads}>Allowed values</Cap>
+                      {shape ? (
+                        <span className="grid gap-1">
+                          <Input id={`${id}-allowed`} aria-label={`Allowed values of ${label}`} value={r.allowed} onChange={(e) => edit(r.id, { allowed: e.target.value })} autoComplete="off" spellCheck={false}
+                            aria-invalid={!!err("allowed") || undefined} aria-describedby={describedBy(!!err("allowed") && `${id}-allowed-error`)} className="xl:min-w-36" />
+                          <CellError id={`${id}-allowed`} error={err("allowed")} />
+                        </span>
+                      ) : <span className="text-body-sm text-fg-2">{allowed.length ? <span className="font-mono text-mono">{allowed.join(", ")}</span> : <span className="text-fg-3">Any value</span>}</span>}
+                    </TableCell>
+                    <TableCell>
+                      <span className="inline-flex min-h-8 items-center gap-2">
+                        <Checkbox id={`${id}-required`} checked={r.required} label={`${label} is required`} readOnly={readOnly} reason={editable && fixed ? FIXED_REQUIRED : undefined}
+                          onToggle={() => edit(r.id, { required: !r.required })} />
+                        <Cap heads={heads} inline>Required</Cap>
+                      </span>
+                    </TableCell>
+                    <TableCell className={key ? "max-xl:col-span-2" : undefined}>
+                      <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                        <span className="inline-flex min-h-8 items-center gap-2">
+                          <Checkbox id={`${id}-key`} checked={keyAt >= 0} label={`${label} in the dedupe key`} readOnly={readOnly} reason={editable && fixed ? FIXED_KEY : undefined}
+                            onToggle={() => onChange(toggleDedupe(d, r.id))} />
+                          <Cap heads={heads} inline>Dedupe key</Cap>
+                          {keyAt >= 0 && <span className="text-caption text-fg-3 tabular"><span className="sr-only">Position </span>{keyAt + 1}</span>}
+                        </span>
+                        {key && (
+                          <span className="inline-flex min-h-8 items-center gap-2">
+                            <Checkbox id={`${id}-normalize`} checked={key.normalize} label={`Compare ${label} trimmed, in any case`} readOnly={readOnly} reason={editable && fixed ? FIXED_KEY : undefined}
+                              onToggle={() => onChange(toggleNormalize(d, r.id))} />
+                            <label htmlFor={`${id}-normalize`} className="cursor-pointer text-body-sm whitespace-nowrap text-fg">Trimmed, any case</label>
+                          </span>
+                        )}
+                      </span>
+                    </TableCell>
+                    {shape && (
+                      <TableCell className="max-xl:col-span-2 xl:w-0">
+                        <span className="flex justify-end">
+                          <Button type="button" size="icon" variant="remove" aria-label={`Remove ${label}`} onClick={() => remove(r.id, i)}><Icon icon={RemoveIcon} /></Button>
+                        </span>
+                      </TableCell>
+                    )}
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
+        </div>
+      ) : readOnly ? <p className="text-body-sm text-fg-3">No columns yet. They show here once someone who manages imports defines the table.</p> : null}
 
-      {!fixed && (
+      {shape && (
         <div><Button ref={addRef} type="button" variant="create" onClick={add}><Icon icon={AddIcon} />Add column</Button></div>
       )}
-      {d.rows.length > 0 && <DedupeLine d={d} idPrefix={idPrefix} error={errors.dedupe} />}
+      {d.rows.length > 0 && <DedupeLine d={d} idPrefix={idPrefix} error={editable ? errors.dedupe : undefined} />}
 
       {replacing && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setReplacing(null); }} auditFields={false} reasons={[]} destructive
@@ -434,9 +428,9 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
           impact={["Edits to the columns are lost.", file ? "The table name stays as it is." : "The table name and the code rules stay as they are."]}
           actionLabel={replacing === "empty" ? "Clear columns" : "Replace columns"}
           onCloseAutoFocus={(e) => {
-            // replaced: the first new column (or Add column when none); kept: the start buttons
+            // replaced: the first new column's name (or Add column when none); kept: the start buttons
             e.preventDefault();
-            focus(replaced.current ? { row: 0, on: '[data-focus="edit"]' } : { on: "[data-start] button" });
+            focus(replaced.current ? { row: 0, on: '[data-focus="name"]' } : { on: "[data-start] button" });
             replaced.current = false;
           }}
           onConfirm={async () => { replaced.current = true; apply(replacing); setReplacing(null); }} />
@@ -444,4 +438,3 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
     </div>
   );
 }
-

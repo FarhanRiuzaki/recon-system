@@ -43,7 +43,7 @@ const initialDraft = (feed: HostFeed): TableDraft =>
 
 /**
  * Table and mapping (owner 27 Nov: query first, then the fields of the new table): test the query for its columns;
- * define the new staging table, one line per column with its source (TableMappingEditor); the code rules that gate a
+ * define the new staging table, one row per column with its settings and source in place (TableMappingEditor); the code rules that gate a
  * date (CodeRulesEditor); Save; Test mapping on what is on screen; then the table itself: Create it, or Adopt one that
  * exists, and once it exists Add a column. The tab remounts when the feed or its table changes (feed-page.tsx key).
  * Query cards: each card has its own tested columns, sources and Test mapping; the tab shows one card at a time, the

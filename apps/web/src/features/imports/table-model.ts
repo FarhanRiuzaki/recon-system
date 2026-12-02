@@ -419,6 +419,5 @@ export function errorLabels(d: TableDraft): Record<string, string> {
   return out;
 }
 
-/** The size field's label and note per kind of size. */
+/** The size field's name per kind of size (what each takes: the Type header's ⓘ). */
 export const SIZE_LABEL = { length: "Length", "required-length": "Length", digits: "Digits, decimals" } as const;
-export const SIZE_NOTE = { length: "Leave it empty for any length.", "required-length": "Such as 1.", digits: "Such as 18,2. Leave it empty for any number." } as const;

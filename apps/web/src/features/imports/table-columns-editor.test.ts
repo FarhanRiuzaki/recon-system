@@ -45,24 +45,47 @@ const button = (el: Element, name: RegExp) => [...el.querySelectorAll("button")]
 afterEach(() => { act(() => root?.unmount()); root = null; document.body.innerHTML = ""; });
 
 describe("TableMappingEditor", () => {
-  it("read-only reads every column back as text, never as a control", async () => {
+  it("read-only reads every column back in its row, never as a control to type in or press", async () => {
     const el = await render({ readOnly: true });
-    expect(el.querySelectorAll("input, select, button")).toHaveLength(0);
+    expect(el.querySelectorAll("input, select, textarea")).toHaveLength(0);
+    expect([...el.querySelectorAll('[role="checkbox"]')].every((c) => c.getAttribute("aria-readonly") === "true")).toBe(true);
+    expect([...el.querySelectorAll("button:not([role=checkbox])")].every((b) => b.getAttribute("aria-label")?.startsWith("About "))).toBe(true);
     expect(el.textContent).toContain("stg_kai_host");
     expect(el.textContent).toContain("numeric(18,2)");
-    expect(el.textContent).toContain("Dedupe key 1, trimmed, any case");
+    expect(el.textContent).toContain("From TLBF15");
+    expect(el.querySelector('[aria-label="ref_id in the dedupe key"]')!.getAttribute("aria-checked")).toBe("true");
     expect(el.textContent).toContain("Dedupe key: ref_id (trimmed, any case), amount");
   });
 
-  it("an open column labels every control where it can be seen, the check boxes included", async () => {
+  it("one row per column with every setting in place and named: no Edit, nothing to open", async () => {
     const el = await render();
-    await click(button(el, /Edit\s*ref_id/));
-    const labels = [...el.querySelectorAll("label")].map((l) => [l.textContent, l.getAttribute("for")]);
-    for (const text of ["Name*", "Type", "Length (optional)", "Source*", "Allowed values (optional)", "Required", "In the dedupe key", "Trimmed, any case"]) {
-      const at = labels.find(([t]) => t === text);
-      expect(at, text).toBeTruthy();
-      expect(el.querySelector(`#${CSS.escape(at![1]!)}`), text).toBeTruthy();
-    }
+    expect(button(el, /^Edit\b/)).toBeUndefined();
+    expect(el.querySelector("[aria-expanded]:not([aria-label^='About'])")).toBeNull();
+    const rows = [...el.querySelectorAll('table[aria-label="Columns and their sources"] tbody tr')];
+    expect(rows.map((r) => r.getAttribute("data-row"))).toEqual(["c1", "c2", "c3"]);
+    const named = (r: Element) => [...r.querySelectorAll("[aria-label]")].map((x) => x.getAttribute("aria-label"));
+    expect(named(rows[0]!)).toEqual(expect.arrayContaining([
+      "Name of column 1", "Type of ref_id", "Length of ref_id", "Source of ref_id", "Allowed values of ref_id", "ref_id is required", "ref_id in the dedupe key", "Compare ref_id trimmed, in any case", "Remove ref_id",
+    ]));
+    // a numeric takes digits and decimals; a column outside the dedupe key has no "trimmed" choice
+    expect(named(rows[1]!)).toContain("Digits, decimals of amount");
+    expect(named(rows[2]!)).not.toContain("Compare remark trimmed, in any case");
+    // a type without a size has no size field
+    const type = el.querySelector<HTMLSelectElement>("#tm-c3-type")!;
+    await act(async () => { type.value = "date"; type.dispatchEvent(new Event("change", { bubbles: true })); });
+    expect(el.querySelector("#tm-c3-size")).toBeNull();
+    // an expression shows its field in the row
+    expect(el.querySelector<HTMLInputElement>("#tm-c2-expr")!.value).toBe("scale(row.TLBF04, -2)");
+  });
+
+  it("the dedupe key in its order: ticking adds a column at the end, its position shown in the row", async () => {
+    const el = await render();
+    await click(el.querySelector('[aria-label="remark in the dedupe key"]'));
+    expect(seen.last.dedupe.map((k) => k.id)).toEqual(["c1", "c2", "c3"]);
+    expect(el.querySelector('[data-row="c3"]')!.textContent).toContain("Position 3");
+    await click(el.querySelector('[aria-label="Compare remark trimmed, in any case"]'));
+    expect(seen.last.dedupe[2]).toEqual({ id: "c3", normalize: true });
+    expect(el.textContent).toContain("Dedupe key: ref_id (trimmed, any case), amount, remark (trimmed, any case)");
   });
 
   it("a removed column leaves the dedupe key, and focus moves to the column now in its place", async () => {
@@ -70,24 +93,23 @@ describe("TableMappingEditor", () => {
     await click(button(el, /^Remove ref_id$/));
     expect(seen.last.rows.map((r) => r.name)).toEqual(["amount", "remark"]);
     expect(seen.last.dedupe).toEqual([{ id: "c2", normalize: false }]);
-    expect(document.activeElement?.closest("li")?.getAttribute("data-row")).toBe("c2");
+    expect(document.activeElement?.id).toBe("tm-c2-name");
     await click(button(el, /^Remove remark$/));
-    expect(document.activeElement?.closest("li")?.getAttribute("data-row")).toBe("c2");
+    expect(document.activeElement?.id).toBe("tm-c2-name");
   });
 
   it("renaming a column keeps it in the dedupe key", async () => {
     const el = await render();
-    await click(button(el, /Edit\s*ref_id/));
-    const input = el.querySelector<HTMLInputElement>("#tm-c1-name")!;
+    const input = el.querySelector<HTMLTextAreaElement>("#tm-c1-name")!;
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "reference");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "reference");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(seen.last.dedupe[0]).toEqual({ id: "c1", normalize: true });
     expect(el.textContent).toContain("Dedupe key: reference (trimmed, any case), amount");
   });
 
-  it("Add column opens the new column with focus in its name; a blocked save opens problems and focuses the first", async () => {
+  it("Add column puts focus in the new column's name; a blocked save focuses the first problem, shown under its control", async () => {
     const el = await render({ check: true });
     await click(button(el, /^Add column$/));
     expect(document.activeElement?.id).toBe("tm-c4-name");
@@ -96,23 +118,33 @@ describe("TableMappingEditor", () => {
     await act(async () => root!.render(h(Harness, { check: true, reveal: 1, onDraft: record })));
     await act(tick);
     expect(document.activeElement?.getAttribute("aria-invalid")).toBe("true");
+    expect(document.activeElement?.id).toBe("tm-c4-name");
+    expect(el.querySelector("#tm-c4-name-error")?.textContent).toBeTruthy();
+    expect(el.querySelector("#tm-c4-name")?.getAttribute("aria-describedby")).toBe("tm-c4-name-error");
   });
 
-  it("a created table keeps its columns: only the source of a column changes", async () => {
+  it("a created or adopted table keeps its columns: only the source of a column changes, the rest read back with the reason", async () => {
     const el = await render({ fixed: true });
     expect(button(el, /^Remove/)).toBeUndefined();
     expect(button(el, /^Add column$/)).toBeUndefined();
-    await click(button(el, /Edit\s*amount/));
     expect(el.querySelector("#tm-c2-name")).toBeNull();
+    expect(el.querySelector("#tm-c2-type")).toBeNull();
+    expect(el.querySelector("#tm-c2-allowed")).toBeNull();
+    expect(el.querySelector('[data-row="c2"]')!.textContent).toContain("numeric(18,2)");
     expect(el.querySelector("#tm-c2-source")).toBeTruthy();
     expect(el.querySelector<HTMLInputElement>("#tm-name")?.readOnly).toBe(true);
+    const key = el.querySelector("#tm-c1-key")!;
+    expect(key.getAttribute("aria-readonly")).toBe("true");
+    expect(document.getElementById(key.getAttribute("aria-describedby")!)?.textContent).toMatch(/^Fixed once the table is created or adopted: change it with Change dedupe key/);
+    await click(key);
+    expect(seen.last.dedupe).toEqual(draftOf(SPEC).dedupe);
   });
 
   it("one card: no card switch, the source field as it always was", async () => {
     const el = await render();
     expect(el.querySelector('[role="radiogroup"]')).toBeNull();
-    await click(button(el, /Edit\s*ref_id/));
-    expect(el.querySelector('label[for="tm-c1-source"]')!.textContent).toBe("Source*");
+    expect(el.querySelector("#tm-c1-source")!.getAttribute("aria-label")).toBe("Source of ref_id");
+    expect(el.querySelector("#tm-c1-source")!.getAttribute("aria-required")).toBe("true");
   });
 
   it("two cards: Sources from switches the card whose sources show and change; a card like the first says so", async () => {
@@ -123,15 +155,14 @@ describe("TableMappingEditor", () => {
     expect(el.textContent).not.toContain("has the same source as");
     await click(radios[1]);
     expect(el.textContent).toContain("DWH codes has the same source as Host codes for every column");
-    await click(button(el, /Edit\s*ref_id/));
-    expect(el.querySelector('label[for="tm-c1-source"]')!.textContent).toBe("Source in DWH codes*");
+    expect(el.querySelector("#tm-c1-source")!.getAttribute("aria-label")).toBe("Source in DWH codes of ref_id");
     // its own tested columns feed the picker
     const select = el.querySelector<HTMLSelectElement>("#tm-c1-source")!;
     expect([...select.options].map((o) => o.value)).toContain("TLBDS1");
     await act(async () => { select.value = "TLBDS1"; select.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(exprIn(seen.last.rows[0]!, "q2")).toBe("row.TLBDS1");
     expect(exprIn(seen.last.rows[0]!, "q1")).toBe("row.TLBF15");
-    expect(el.textContent).toContain("differs from Host codes");
+    expect(el.textContent).toContain("Differs from Host codes");
     expect(el.textContent).not.toContain("has the same source as");
   });
 
@@ -159,7 +190,6 @@ describe("TableMappingEditor", () => {
   it("a file feed's source offers the file's own values (file.*), one per option; a host feed's doesn't", async () => {
     const start = draftOf({ ...SPEC, queries: [{ id: FILE_CARD.id, name: FILE_CARD.name, query: "", mapping: [{ column: "ref_id", expr: "row.col_01" }] }] } as unknown as ImportFeedSpec);
     const el = await render({ start, kind: "file", cards: [FILE_CARD], queryColumns: { file: ["col_01", "col_02"] } });
-    await click(button(el, /Edit\s*remark/));
     const select = el.querySelector<HTMLSelectElement>("#tm-c3-source")!;
     const group = [...select.querySelectorAll("optgroup")].find((g) => g.label === "The file itself")!;
     expect([...group.querySelectorAll("option")].map((o) => o.textContent)).toEqual(["File date (file.date)", "File name (file.name)", "Zip member (file.member)", "Report date (file.reportDate)"]);
@@ -167,10 +197,9 @@ describe("TableMappingEditor", () => {
     await act(async () => { select.value = member.value; select.dispatchEvent(new Event("change", { bubbles: true })); });
     expect(exprIn(seen.last.rows[2]!, "file")).toBe("file.member");
     expect(select.value).toBe(member.value);
-    expect(el.textContent).toContain("Source: Zip member file.member");
+
     act(() => root?.unmount());
     const host = await render();
-    await click(button(host, /Edit\s*remark/));
     expect(host.querySelector("#tm-c3-source optgroup")).toBeNull();
     expect(host.querySelector("#tm-c3-source")!.textContent).not.toContain("file.");
   });
@@ -179,10 +208,10 @@ describe("TableMappingEditor", () => {
     const start = draftOf({ ...SPEC, queries: [{ id: FILE_CARD.id, name: FILE_CARD.name, query: "", mapping: [] }] } as unknown as ImportFeedSpec);
     const el = await render({ start, kind: "file", cards: [FILE_CARD], queryColumns: { file: ["col_01"] } });
     await click(button(el, /^Add column$/));
-    const input = el.querySelector<HTMLInputElement>("#tm-c4-name")!;
+    const input = el.querySelector<HTMLTextAreaElement>("#tm-c4-name")!;
     expect(button(el, /^Use File date/)).toBeUndefined();
     await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "file_date");
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(input, "file_date");
       input.dispatchEvent(new Event("input", { bubbles: true }));
     });
     expect(el.querySelector("#tm-c4-source-note")!.textContent).toContain("Its name reads like a value of the file itself");
