@@ -59,7 +59,6 @@ export function MonitoringPage() {
           <Summary m={m} t={tables.shown} />
           <AttentionPanel m={m} />
         </div>
-        <ConnectionsPanel connections={m.connections} />
       </> : (
         <Panel><Failure title="Couldn't load monitoring" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel>
       )}
@@ -67,6 +66,8 @@ export function MonitoringPage() {
         <MonitorRecons tables={tables} date={m?.date ?? null} />
       </FilterSurface>
       <ArrivalsTimeline />
+      {/* the database connections last (owner, 2 Dec): the feeds come straight after the summary */}
+      {m ? <ConnectionsPanel connections={m.connections} /> : null}
       <RunWatchers />
     </div>
   );
