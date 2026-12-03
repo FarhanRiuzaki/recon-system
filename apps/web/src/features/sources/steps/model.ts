@@ -78,7 +78,7 @@ export function lookupControl(path: string): string | null {
   const form = /^form\.(table|columns|where|pick)/.exec(rest);
   if (form) return at(`form.${form[1]}`);
   if (rest === "form") return at("form.table");
-  const own = /^(name|connection|query|required|keys|columns)\b/.exec(rest);
+  const own = /^(name|connection|query|required|keys|columns|timeoutSeconds)\b/.exec(rest);
   return at(own ? own[1]! : "name");
 }
 

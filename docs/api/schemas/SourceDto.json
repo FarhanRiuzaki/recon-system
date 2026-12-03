@@ -1235,6 +1235,11 @@
                           "required": {
                             "type": "boolean"
                           },
+                          "timeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 5,
+                            "maximum": 300
+                          },
                           "form": {
                             "type": "object",
                             "properties": {
@@ -2694,6 +2699,11 @@
                           },
                           "required": {
                             "type": "boolean"
+                          },
+                          "timeoutSeconds": {
+                            "type": "integer",
+                            "minimum": 5,
+                            "maximum": 300
                           },
                           "form": {
                             "type": "object",

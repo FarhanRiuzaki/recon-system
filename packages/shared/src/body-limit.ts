@@ -33,6 +33,8 @@ export const inboxDeadlineMs = (method: string, path: string): number | null => 
   // an Import report detect reads up to 8 MB from a file server and detects in a thread; a zip package's detect, members
   // and preview download the date's zip first: a minute, their API deadlines under it
   if (method === "POST" && (REPORT_DETECT_PATH.test(p) || FILE_READ_PATH.test(p))) return REPORT_DETECT_DEADLINE_MS;
+  // a source version's preview runs the lookups on "Test on the sample": a lookup query may take up to a minute
+  if (method === "POST" && SOURCE_PREVIEW_PATH.test(p)) return LOOKUP_TEST_DEADLINE_MS;
   return (method === "POST" && (INBOX_UPLOAD_PATH.test(p) || SOURCE_DETECT_PATH.test(p) || REPORT_SAMPLE_PATH.test(p))) || (method === "GET" && INBOX_DOWNLOAD_PATH.test(p)) ? 300_000 : null;
 };
 
@@ -49,3 +51,13 @@ const REPORT_DETECT_PATH = /^\/v1\/imports\/(?:file-detect\/report|feeds\/[0-9a-
 export const REPORT_DETECT_DEADLINE_MS = 60_000;
 /** The Import file reads that may download a date's zip (spec 2026-12-01 §6): detect, members, preview; the same minute. */
 const FILE_READ_PATH = /^\/v1\/imports\/(?:file-detect|file-members|feeds\/preview|feeds\/[0-9a-fA-F-]{36}\/(?:detect|members|file-preview))$/;
+
+/**
+ * POST …/sources/{id}/versions/{id}/preview: "Test on the sample" waits up to LOOKUP_TEST_SECONDS (60 s,
+ * packages/shared/src/lookups.ts) for each lookup query; the web waits the same minute as the report detect routes,
+ * the API's own deadline for the whole test just under it (58 s, LOOKUP_TEST_DEADLINE_SECONDS in
+ * apps/api/src/modules/sources/rules.ts), so the API always answers first. The live preview runs no lookup and keeps
+ * the API's 8 s.
+ */
+const SOURCE_PREVIEW_PATH = /^\/v1\/spaces\/[0-9a-fA-F-]{36}\/sources\/[0-9a-fA-F-]{36}\/versions\/[0-9a-fA-F-]{36}\/preview$/;
+export const LOOKUP_TEST_DEADLINE_MS = REPORT_DETECT_DEADLINE_MS;

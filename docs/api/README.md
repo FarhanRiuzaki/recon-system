@@ -196,12 +196,14 @@ Dashboard and both audit GET endpoints accept either an inclusive calendar pair 
   answers its server to a source admin or config checker, its engine to other roles, never the password), its keys
   (`as`, a CEL `from` over the row after the computed columns, `type`), one SELECT reading `:keys` (bound as parameters,
   each key row numbered `_k`; the answer carries `k._k` back and is joined on it), the columns it brings
-  (`lookup.<name>.<column>` to `keep` and the mapping; never the business date) and `required` (no match skips the
-  row, counted as `lookupSkipped`). Lookups are a source admin's, as the input is. Every SELECT a person writes (a
+  (`lookup.<name>.<column>` to `keep` and the mapping; never the business date) `required` (no match skips the
+  row, counted as `lookupSkipped`) and an optional `timeoutSeconds` (a whole number 5–300, the time one batch may take;
+  left out = 60 s, nothing written into the stored spec, so a version saved before it keeps its hash). Lookups are a source admin's, as the input is. Every SELECT a person writes (a
   source's own, a lookup's) is checked SELECT-only token by token at every save and before every run; PostgreSQL runs it
   READ ONLY; SQL Server is sent nothing but the checked SELECT (the checker is its protection, with a read-only
   login). At run time each lookup runs per batch of 500 keys (fewer
-  on SQL Server: keys × key columns ≤ 2,000 parameters), `LOOKUP_TIMEOUT_MS` (30 s) a query on the worker; a key value
+  on SQL Server: keys × key columns ≤ 2,000 parameters), each batch bounded by the lookup's `timeoutSeconds` (5–300, 60 s when left out; Test on
+  the sample waits at most 60 s a query and 58 s in all, under the web's 60 s for the preview route); a key value
   the other database's type can't hold quarantines its row; a missing column, a `_k` not sent, two rows for one key, a
   SQL error, a timeout, or a required lookup finding none of 20+ keys fails the pull (nothing of the page stored, the
   cursor where it was) or the file (recorded failed, read again after 15 minutes, then hourly). On a mutable source a

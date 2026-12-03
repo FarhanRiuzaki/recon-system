@@ -2,6 +2,7 @@
 // field type a database column starts as, the field an API error names, and a version's changes against another.
 // The API checks every spec again (refines, CEL, kind, calendar); this only shapes what the user edits and reads.
 import type { FieldSpec, LookupConnectionDto, SourceColumnsDto, SourceCondition, SourceLookup, SourceSpec, ValueRef } from "@starterkit/shared/contracts/sources";
+import { LOOKUP_TIMEOUT_DEFAULT_SECONDS } from "@starterkit/shared/lookups";
 import { amountUnit, type AmountUnit, ATTR_NAME, type DbEngine, type FIELD_TYPES } from "@starterkit/shared/sources";
 import { APP_TIME_ZONE_LABEL, formatNumber } from "@starterkit/ui/lib/format";
 import { lookbackText, readWhenValue, scheduleText, specWatermarkKind, type WatermarkKind } from "./source-text";
@@ -203,7 +204,8 @@ export const lookupServers = (list: readonly LookupConnectionDto[] | undefined):
   }));
 /**
  * A lookup in the words of the review step and the version diff, one row per part: where it asks, the keys it sends,
- * the query, the columns it brings and what happens without a match.
+ * the query, the columns it brings, what happens without a match and its query timeout (60 s when left out, so a version
+ * that never set it shows no change against one that set 60).
  */
 /** How a key is sent, as the rows say it (text, the default, says nothing); kept here so a version page loads no more. */
 const KEY_TYPE: Record<string, string> = { integer: "whole number", decimal: "decimal number", date: "date" };
@@ -214,6 +216,7 @@ export function lookupRows(l: SourceLookup, servers: LookupServers = new Map()):
     { key: "query", label: "Query", value: l.query },
     { key: "columns", label: "Brings", value: l.columns.length ? l.columns.join(", ") : "No column: only whether a row matches" },
     { key: "required", label: "Without a match", value: l.required ? "The row is skipped" : "The row is kept, its lookup values empty" },
+    { key: "timeout", label: "Query timeout", value: `${formatNumber(l.timeoutSeconds ?? LOOKUP_TIMEOUT_DEFAULT_SECONDS)} s a batch` },
   ];
 }
 

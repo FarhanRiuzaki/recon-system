@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import type { SourceLookup, SourceSpec } from "@starterkit/shared/contracts/sources";
 import { formStillWrites } from "@starterkit/shared/lookups";
 import {
-  identProblem, KEY_NO_REASON, lookupErrorLabel, lookupProblems, newLookup, normIdent, plainSql, removeLookup, renameLookup, rowOf, rowRef, setUse, syncLookup, lookupUseOf, withForm,
+  identProblem, KEY_NO_REASON, lookupErrorLabel, lookupProblems, newLookup, normIdent, plainSql, removeLookup, renameLookup, rowOf, rowRef, sampleTestSummary, setUse, syncLookup, lookupUseOf, withForm,
+  withTimeout,
 } from "./lookups-model";
 import { ctl, errorPlace, lookupControl, mappingProblems, previewLookupError, STEP, stepStatuses } from "./model";
 
@@ -198,5 +199,57 @@ describe("keys and columns read from the SQL (SQL mode)", () => {
   it("nothing to change answers the same spec (no edit, no save)", () => {
     const s = syncLookup(owner({ lookups: [sqlLookup(OWNER_SQL)] }), 0);
     expect(syncLookup(s, 0)).toBe(s);
+  });
+});
+
+describe("a lookup's query timeout (owner, 3 Dec)", () => {
+  const base = (): SourceLookup => ({ ...newLookup(spec()), connection: "c1", form: undefined, query: "SELECT k._k FROM :keys k JOIN t ON t.a = k.auth_code", columns: [] });
+  it("as typed: whole seconds kept, the default (60) or an empty field left out of the spec, so it hashes as before", () => {
+    expect(withTimeout(base(), "120").timeoutSeconds).toBe(120);
+    expect("timeoutSeconds" in withTimeout({ ...base(), timeoutSeconds: 120 }, "60")).toBe(false);
+    expect("timeoutSeconds" in withTimeout({ ...base(), timeoutSeconds: 120 }, "")).toBe(false);
+    expect(withTimeout(base(), "3").timeoutSeconds).toBe(3); // kept as typed: Next says why at the field
+  });
+  it("out of 5–300 stops Next at the field, named in the error summary; the API's error lands there too", () => {
+    const at = ctl("lookups.0.timeoutSeconds");
+    for (const n of [4, 301, 0]) expect(lookupProblems({ ...spec(), lookups: [{ ...base(), timeoutSeconds: n }] })).toEqual([{ id: at, reason: "Enter 5 to 300 seconds." }]);
+    for (const n of [5, 60, 300]) expect(lookupProblems({ ...spec(), lookups: [{ ...base(), timeoutSeconds: n }] })).toEqual([]);
+    expect(lookupProblems({ ...spec(), lookups: [base()] })).toEqual([]);
+    expect(lookupErrorLabel({ lookups: [base()] }, at)).toBe("Lookup lookup_1, query timeout");
+    expect(lookupControl("lookups.0.timeoutSeconds")).toBe(at);
+    expect(errorPlace("lookups.0.timeoutSeconds", STEP.fields, () => null)).toEqual({ step: STEP.lookups, id: at });
+  });
+});
+
+describe("Test on the sample's summary (owner, 3 Dec: how many rows passed)", () => {
+  type Result = Parameters<typeof sampleTestSummary>[1];
+  const result = (o: Record<string, unknown> = {}, lk: Record<string, unknown> = {}): Result => ({
+    lines: 200, ok: 66, skipped: 0, quarantined: 33, deleted: 0, columns: [], records: [],
+    quarantine: Array.from({ length: 33 }, (_, i) => ({ line: i + 1, cells: [], reasons: (i < 30 ? { disc_amount: "more than 2 decimal places" } : { _row: "The row has 3 columns; 4 were expected" }) as Record<string, string> })),
+    ...o,
+    lookups: { skipped: 101, each: [{ name: "lookup_1", sent: 180, matched: 79 }], rows: [{ line: 1, outcome: "kept" as const, by: null, values: {} }, { line: 2, outcome: "skipped" as const, by: "lookup_1", values: { lookup_1: null } }], ...lk },
+  }) as Result;
+  const one = { lookups: [{ ...newLookup(spec()), required: true }] };
+  it("one sentence with every outcome: kept, skipped by its lookup (no match), quarantined; the reasons grouped with counts", () => {
+    const s = sampleTestSummary(one, result());
+    expect(s.sentence).toBe("200 sample rows: 66 kept, 101 skipped by lookup_1 (no match), 33 quarantined");
+    expect(s.skippedBy).toEqual([{ name: "lookup_1", count: 101 }]);
+    expect(s.reasons).toEqual([{ reason: "disc_amount: more than 2 decimal places", count: 30 }, { reason: "The row has 3 columns; 4 were expected", count: 3 }]);
+    expect(s.reasonsPartial).toBe(false);
+    expect(s.counts).toEqual({ kept: 1, skipped: 1, left_out: 0, quarantined: 0 });
+  });
+  it("rows left out by the conditions and deleted ones are said too; nothing skipped says none", () => {
+    const s = sampleTestSummary(one, result({ ok: 150, skipped: 10, quarantined: 0, deleted: 40, quarantine: [] }, { skipped: 0, rows: [] }));
+    expect(s.sentence).toBe("200 sample rows: 150 kept, 10 left out by the conditions, 40 deleted at the source");
+    expect([s.skippedBy, s.reasons]).toEqual([[], []]);
+  });
+  it("with two required lookups the skipped rows are named by lookup only when every one is listed, else by a lookup", () => {
+    const two = { lookups: [{ ...newLookup(spec()), name: "a", required: true }, { ...newLookup(spec()), name: "b", required: true }] };
+    const listed = [{ line: 1, outcome: "skipped" as const, by: "a", values: {} }, { line: 2, outcome: "skipped" as const, by: "b", values: {} }, { line: 3, outcome: "skipped" as const, by: "a", values: {} }];
+    expect(sampleTestSummary(two, result({}, { skipped: 3, rows: listed })).skippedBy).toEqual([{ name: "a", count: 2 }, { name: "b", count: 1 }]);
+    expect(sampleTestSummary(two, result({}, { skipped: 150, rows: listed })).sentence).toContain("150 skipped by a lookup (no match)");
+  });
+  it("reasons counted over the quarantined rows listed say so when more were quarantined", () => {
+    expect(sampleTestSummary(one, result({ quarantined: 250 })).reasonsPartial).toBe(true);
   });
 });

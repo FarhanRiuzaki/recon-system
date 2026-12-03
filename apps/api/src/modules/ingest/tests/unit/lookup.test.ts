@@ -9,7 +9,7 @@ import { lookupBatchSize } from "@starterkit/shared/lookups";
 import { type Column, ConnectorError, connectorOver, type Driver, type LookupKeyCol } from "../../connectors";
 import { checkLookupSelect, lookupDescribeSql, lookupSql } from "../../connectors/dialect";
 import { mssqlDriverOver } from "../../connectors/mssql";
-import { keyOutOfRange, lookupRunner } from "../../lookup";
+import { keyOutOfRange, lookupRunner, lookupTimeoutText } from "../../lookup";
 import { makeCalendar } from "../../map";
 
 const refused = (d: "postgres" | "mssql", q: string) => {
@@ -80,7 +80,7 @@ describe("SQL Server's parameter limit (keys × key columns under 2,100)", () =>
       keys: [1, 2, 3, 4, 5].map((i) => ({ as: `k${i}`, from: `row.c${i}` })), query: "SELECT k._k, t.v FROM :keys k JOIN t ON t.a = k.k1",
     };
     const spec = { fields: [1, 2, 3, 4, 5].map((i) => ({ name: `c${i}`, type: "string", nullable: true, trim: false })), mapping: { business_date: { cel: "arrived_date" }, attrs: {} }, derive: {}, key_fields: [], mutable: false, calendar: "x", lookups: [lookup], input: { kind: "db_snapshot", query: "SELECT 1", schedule: "* * * * *" } } as unknown as SourceSpec;
-    const r = lookupRunner(spec, new Map([["c", { engine: "mssql", connect: () => c }]]));
+    const r = lookupRunner(spec, new Map([["c", { engine: "mssql", connectSeconds: 1, connect: () => c }]]));
     const rows = Array.from({ length: 1000 }, (_, i) => ({ c1: `a${i}`, c2: "b", c3: "c", c4: "d", c5: "e" }));
     const got = await r.run(rows, ctx);
     expect(sent).toEqual([2000, 2000, 1000]);
@@ -101,7 +101,7 @@ describe("the join back on _k", () => {
     close: async () => {},
   }, { connectS: 1, statementS: 1 });
   const run = (l: Partial<SourceLookup>, answer: Parameters<typeof over>[0], rows: Record<string, string | null>[], cols?: string[], guard = false, engine: "postgres" | "mssql" = "postgres") =>
-    lookupRunner(spec(l), new Map([["c", { engine, connect: () => over(answer, cols) }]]), { guard }).run(rows, ctx);
+    lookupRunner(spec(l), new Map([["c", { engine, connectSeconds: 1, connect: () => over(answer, cols) }]]), { guard }).run(rows, ctx);
   const failure = (p: Promise<unknown>) => p.then(() => null, (e: ConnectorError) => [e.kind, e.message]);
 
   it("finds each row by its _k, whatever the answer's key columns say (a collation that merges text never mixes rows)", async () => {
@@ -178,5 +178,53 @@ describe("SQL Server is sent nothing but the checked SELECT (the user's DWH rule
     for (const st of statements) expect(st).toMatch(/^SELECT /);
     expect(statements.join(" ")).not.toMatch(/\b(BEGIN|ROLLBACK|COMMIT|SET|TRAN|TRANSACTION|@@TRANCOUNT)\b/i);
     expect(sent.filter((x) => /^p\d+=/.test(x))).toEqual(["p0=null", "p0=A"]);
+  });
+});
+
+describe("a lookup's query timeout (timeoutSeconds), timed on the client", () => {
+  const lookup: SourceLookup = { name: "x", connection: "c", required: false, columns: ["v"], keys: [{ as: "a", from: "row.a" }], query: "SELECT k._k, t.v FROM :keys k JOIN dbo.t t ON t.a = k.a" };
+  const spec = (l: Partial<SourceLookup> = {}) => ({
+    fields: [{ name: "a", type: "string", nullable: true, trim: true }], mapping: { business_date: { cel: "arrived_date" }, attrs: {} }, derive: {}, key_fields: [], mutable: false, calendar: "x",
+    lookups: [{ ...lookup, ...l }], input: { kind: "db_snapshot", query: "SELECT 1", schedule: "* * * * *" },
+  }) as unknown as SourceSpec;
+  /** A SQL Server stand-in whose lookup answer takes `ms`; every statement sent is kept. */
+  const slowServer = (ms: number, sent: string[]) => {
+    const request = () => ({
+      input() { return this; },
+      query: async (q: string) => {
+        sent.push(q);
+        if (!q.endsWith("WHERE 1 = 0")) await Bun.sleep(ms); // the describe answers at once
+        return { recordset: Object.assign([{ _k: "1", v: "S" }], { columns: { _k: { name: "_k", type: { declaration: "int" } }, v: { name: "v", type: { declaration: "varchar" } } } }) };
+      },
+      toReadableStream: () => { throw new Error("not used"); },
+    });
+    const pool = { connect: async () => pool, request, close: async () => {} } as unknown as Parameters<typeof mssqlDriverOver>[0];
+    return connectorOver("mssql", mssqlDriverOver(pool), { connectS: 1, statementS: 1 });
+  };
+  const run = (ms: number, seconds: number, sent: string[] = [], statementMs: number[] = []) =>
+    lookupRunner(spec(), new Map([["c", { engine: "mssql", connectSeconds: 1, connect: (t: number) => { statementMs.push(t); return slowServer(ms, sent); } }]]), { timeoutSeconds: () => seconds })
+      .run([{ a: "A" }], ctx);
+
+  it("a batch answering just under it is waited for", async () => {
+    expect(await run(60, 0.2)).toEqual([{ kind: "values", values: { x: { v: "S" } } }]);
+  });
+  it("a batch answering just over it fails the run, saying how to raise it; SQL Server was sent only the SELECTs", async () => {
+    const sent: string[] = [];
+    const e = await run(400, 0.2, sent).catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(ConnectorError);
+    expect([(e as ConnectorError).kind, (e as ConnectorError).message]).toEqual(["timeout", `Lookup x: ${lookupTimeoutText(0.2)}`]);
+    expect(lookupTimeoutText(45)).toBe("The lookup didn't answer within 45 s. Raise its timeout under Lookups, or make the query faster (index the columns it matches on).");
+    expect(sent.length).toBeGreaterThan(0);
+    for (const q of sent) expect(q).toMatch(/^SELECT /);
+    expect(sent.join(" ")).not.toMatch(/\b(BEGIN|ROLLBACK|COMMIT|SET|TRAN|TRANSACTION)\b/i);
+  });
+  it("the connector's own statement timeout is the lookup's and 2 s more; left out, the lookup's is 60 s", async () => {
+    const statementMs: number[] = [];
+    await run(0, 30, [], statementMs);
+    const dflt: number[] = [];
+    await lookupRunner(spec(), new Map([["c", { engine: "mssql", connectSeconds: 1, connect: (t: number) => { dflt.push(t); return slowServer(0, []); } }]])).run([{ a: "A" }], ctx);
+    const own: number[] = [];
+    await lookupRunner(spec({ timeoutSeconds: 120 }), new Map([["c", { engine: "mssql", connectSeconds: 1, connect: (t: number) => { own.push(t); return slowServer(0, []); } }]])).run([{ a: "A" }], ctx);
+    expect([statementMs, dflt, own]).toEqual([[32_000], [62_000], [122_000]]);
   });
 });

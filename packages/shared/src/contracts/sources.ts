@@ -4,7 +4,7 @@ import {
   AMOUNT_UNITS, ATTR_NAME, CONNECT_TIMEOUT_DEFAULT, CONNECT_TIMEOUT_MAX, LOOKBACK_IDS_MAX, READ_EVERY, CONNECTION_FIELDS, currencyCode, dateFormatProblem, DB_ENGINES, DB_TABLE_NAME, FIELD_TYPES, FILE_ENCODINGS, HEALTH_DEADLINE, REVIEW_COMMENT_MAX, SNAPSHOT_STATUSES, SOURCE_CODE, SOURCE_FILE_STATUSES, SOURCE_HEALTH,
   SOURCE_KINDS, SOURCE_NAME_MAX, SOURCE_STATE_FILTERS, SOURCE_STATUSES, VERSION_STATUSES, WATERMARK_ID_COLUMNS_MAX,
 } from "../sources";
-import { LOOKUP_COLUMNS_MAX, LOOKUP_ENGINES, LOOKUP_IDENT, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUPS_MAX, formColumns, keysPlaceholders, lookupFieldOf } from "../lookups";
+import { LOOKUP_COLUMNS_MAX, LOOKUP_ENGINES, LOOKUP_IDENT, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUP_TIMEOUT_MAX_SECONDS, LOOKUP_TIMEOUT_MIN_SECONDS, LOOKUPS_MAX, formColumns, keysPlaceholders, lookupFieldOf } from "../lookups";
 import { ListQuery, sortParam } from "./common";
 import { categorySelection } from "./recon-categories";
 
@@ -223,7 +223,10 @@ const lookupIdent = z.string().regex(LOOKUP_IDENT, "Use a-z, 0-9 and _ in lower 
  * carrying `k._k` back so each answer row finds its row, and the `columns` it brings become `lookup.<name>.<column>` for
  * the conditions and the mapping. `required`: a row without a
  * match is skipped (counted); else its columns read empty. `connection` = the lookup connection of this source it
- * queries. `form`: what the form mode wrote the query from (kept to go back to the form while the query is still its).
+ * queries. `timeoutSeconds`: how long one batch of its query may take (5–300 s; left out = 60 s, LOOKUP_TIMEOUT_DEFAULT_SECONDS,
+ * and nothing is written in, so a spec saved before it hashes as it did); Test on the sample waits at most
+ * LOOKUP_TEST_SECONDS. `form`: what the form mode wrote the query from (kept to go back to the form while the query is
+ * still its).
  */
 export const SourceLookup = z.strictObject({
   name: z.string().regex(LOOKUP_NAME, "Use a-z, 0-9 and _ in lower case, starting with a letter, up to 32 characters"),
@@ -232,6 +235,9 @@ export const SourceLookup = z.strictObject({
   query,
   columns: z.array(lookupIdent).max(LOOKUP_COLUMNS_MAX),
   required: z.boolean(),
+  timeoutSeconds: z.number().int(`Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`)
+    .min(LOOKUP_TIMEOUT_MIN_SECONDS, `Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`)
+    .max(LOOKUP_TIMEOUT_MAX_SECONDS, `Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`).optional(),
   form: z.strictObject({
     table: z.string().regex(DB_TABLE_NAME, "Use table or schema.table: letters, digits and _"),
     match: z.array(z.string().regex(LOOKUP_TABLE_COLUMN, "Use a column name: letters, digits and _")).min(1).max(LOOKUP_KEYS_MAX),

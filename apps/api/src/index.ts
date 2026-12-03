@@ -1,6 +1,6 @@
 import { createApp } from "./app";
 import { startJanitor } from "./db/janitor";
-import { config } from "./kernel/config";
+import { API_IDLE_TIMEOUT_SECONDS, config } from "./kernel/config";
 import { client } from "./kernel/db";
 import { unexpected } from "./kernel/errors";
 import { log } from "./kernel/log";
@@ -11,7 +11,8 @@ const { API_HOST, API_PORT, NODE_ENV, MAIL_TRANSPORT } = config();
 if (NODE_ENV === "production" && MAIL_TRANSPORT === "log") log.warn("ALLOW_MAIL_LOG: production runs with MAIL_TRANSPORT=log; no mail is sent (trial only)");
 const app = createApp();
 // `error`: the last resort for anything the app's own handlers let through (Bun's default page would show it).
-const server = Bun.serve({ hostname: API_HOST, port: API_PORT, fetch: (r) => app.handle(r), error: (e) => unexpected(e) });
+// `idleTimeout`: past the web's longest wait for a quiet answer (a minute), so Bun never cuts it at its default 10 s.
+const server = Bun.serve({ hostname: API_HOST, port: API_PORT, idleTimeout: API_IDLE_TIMEOUT_SECONDS, fetch: (r) => app.handle(r), error: (e) => unexpected(e) });
 log.info({ url: server.url.href }, "api listening");
 const stopJanitor = startJanitor();
 

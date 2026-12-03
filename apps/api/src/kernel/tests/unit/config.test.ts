@@ -1,7 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { CONFIG_KEYS, loadConfig, loadDbConfig, loadJobsConfig, loadStagingConfig, loadWorkerConfig } from "../../config";
+import { LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "@starterkit/shared/body-limit";
+import { API_IDLE_TIMEOUT_SECONDS, CONFIG_KEYS, loadConfig, loadDbConfig, loadJobsConfig, loadStagingConfig, loadWorkerConfig } from "../../config";
 
 const KEY = Buffer.alloc(32, 7).toString("base64");
 const base = {
@@ -176,5 +177,14 @@ describe("example env files", () => {
     expect(used.length).toBeGreaterThan(10);
     const named = exampleKeys(path.join(API, "../../.env.compose.example"));
     expect(used.filter((k) => !named.has(k))).toEqual([]);
+  });
+});
+
+describe("the API server's idle timeout (Bun.serve idleTimeout)", () => {
+  it("is past the web's longest wait for a quiet answer, within Bun's 255 s, and src/index.ts passes it", () => {
+    expect(API_IDLE_TIMEOUT_SECONDS * 1000).toBeGreaterThan(Math.max(LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS));
+    expect(API_IDLE_TIMEOUT_SECONDS).toBeLessThanOrEqual(255);
+    const index = readFileSync(path.join(import.meta.dir, "../../../index.ts"), "utf8");
+    expect(index).toMatch(/Bun\.serve\(\{[^}]*idleTimeout: API_IDLE_TIMEOUT_SECONDS/);
   });
 });

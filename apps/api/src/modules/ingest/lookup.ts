@@ -12,15 +12,44 @@
 //   else fails the run with a sentence naming the lookup, so a batch is never stored half looked up (spec §4 step 6).
 // - On a pull or a file (`guard`), a required lookup that finds none of 20 or more keys of a batch fails the run too:
 //   its table is likely empty or being reloaded, and skipping every row would lose them for good.
+// - Each query of a lookup (its columns described, each batch) has the lookup's own timeout (`timeoutSeconds`, 60 s when
+//   left out; a caller may cap it: Test on the sample waits at most 60 s), timed here on the client: past it the run
+//   fails with a sentence saying how to raise it. The connector's own statement timeout sits a little past it, so the
+//   other database stops the query too (PostgreSQL: statement_timeout in its READ ONLY transaction; SQL Server: the
+//   driver's requestTimeout, nothing sent but the checked SELECT). The first query of a lookup also opens its
+//   connection, so it gets the connection's connect time on top.
 // - What leaves this file in an error or the log: the lookup's name, column names and counts; never a value.
-import { lookupBatchSize, type LookupEngine, lookupKeyValue, type LookupKeyType } from "@starterkit/shared/lookups";
+import { lookupBatchSize, type LookupEngine, lookupKeyValue, type LookupKeyType, lookupTimeoutSeconds } from "@starterkit/shared/lookups";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
 import { type Column, type Connector, ConnectorError, type LookupKeyCol, type Row } from "./connectors";
 import { lookupKeysOf, type LookupValues, type MapContext } from "./map";
 
 type Lookup = NonNullable<SourceSpec["lookups"]>[number];
-/** The connection a lookup queries: its engine and a connector over it (the caller sets the timeouts and closes it). */
-export type LookupConnection = { engine: LookupEngine; connect: () => Connector };
+/**
+ * The connection a lookup queries: its engine, how long its connect may take (s), and a connector over it whose
+ * statements stop after `statementTimeoutMs` (the caller sets its connect timeout; the runner closes it).
+ */
+export type LookupConnection = { engine: LookupEngine; connectSeconds: number; connect: (statementTimeoutMs: number) => Connector };
+
+/** The connector's own statement timeout past the lookup's, so the client's timer speaks first and the server stops too. */
+export const STATEMENT_GRACE_SECONDS = 2;
+/** The time a connect may take on top of the first query: the connection's connect timeout and its retries' waits (connectors/index.ts). */
+const CONNECT_RETRY_SECONDS = 5;
+/** A lookup query that took longer than its timeout: what to do about it. */
+export const lookupTimeoutText = (seconds: number) =>
+  `The lookup didn't answer within ${seconds} s. Raise its timeout under Lookups, or make the query faster (index the columns it matches on).`;
+/** `p`, or a timeout ConnectorError after `seconds` (+ `extraSeconds` to connect); a late answer or failure of `p` is dropped. */
+async function timed<T>(p: Promise<T>, seconds: number, extraSeconds = 0): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  p.catch(() => {}); // a failure after the timer spoke goes nowhere
+  try {
+    return await Promise.race([p, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new ConnectorError("timeout", null, lookupTimeoutText(seconds), seconds)), (seconds + extraSeconds) * 1000);
+    })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 /** What a row is given by the lookups: its values, or why it goes no further (a required lookup without a match, a bad key). */
 export type Looked =
@@ -66,9 +95,11 @@ const sayType = (t: LookupKeyType) => (t === "integer" ? "a whole number" : t ==
  * The lookups of one spec over its connections, for one run (a pull, a file, a snapshot, a preview): each connector
  * opens on first use and is kept for the run; each lookup's answer columns are described once; every key asked keeps its
  * answer for the run, so a file asked once before its write transaction is written without asking again (`cached`).
- * `guard`: a required lookup finding none of a batch's 20+ keys fails the run (a pull or file, not a preview). Call close().
+ * `guard`: a required lookup finding none of a batch's 20+ keys fails the run (a pull or file, not a preview).
+ * `timeoutSeconds`: each lookup's query timeout (its own, else 60 s; Test on the sample caps it). Call close().
  */
-export function lookupRunner(spec: SourceSpec, connections: ReadonlyMap<string, LookupConnection>, o: { guard?: boolean } = {}) {
+export function lookupRunner(spec: SourceSpec, connections: ReadonlyMap<string, LookupConnection>, o: { guard?: boolean; timeoutSeconds?: (l: Lookup) => number } = {}) {
+  const secondsOf = o.timeoutSeconds ?? lookupTimeoutSeconds;
   const lookups = spec.lookups ?? [];
   const open = new Map<string, Connector>();
   const described = new Map<string, Column[]>();
@@ -82,7 +113,7 @@ export function lookupRunner(spec: SourceSpec, connections: ReadonlyMap<string, 
     const conn = connections.get(l.connection);
     if (!conn) throw fail(l.name, "its connection is gone. Set the lookup's connection again in a new version.");
     let c = open.get(l.name);
-    if (!c) { c = conn.connect(); open.set(l.name, c); }
+    if (!c) { c = conn.connect((secondsOf(l) + STATEMENT_GRACE_SECONDS) * 1000); open.set(l.name, c); }
     return c;
   }
 
@@ -92,7 +123,9 @@ export function lookupRunner(spec: SourceSpec, connections: ReadonlyMap<string, 
   async function columnsOf(l: Lookup, c: Connector): Promise<Column[]> {
     let cols = described.get(l.name);
     if (cols) return cols;
-    try { cols = await c.lookupColumns(l.query, keyCols(l)); } catch (e) { throw lookupFailed(l.name, e); }
+    // the lookup's first query: it opens the connection too
+    const connect = (connections.get(l.connection)?.connectSeconds ?? 0) + CONNECT_RETRY_SECONDS;
+    try { cols = await timed(c.lookupColumns(l.query, keyCols(l)), secondsOf(l), connect); } catch (e) { throw lookupFailed(l.name, e); }
     const have = new Set(cols.map((x) => x.name.toLowerCase()));
     if (!have.has(KEY_NO)) throw fail(l.name, `the answer has no column ${KEY_NO}. Answer k.${KEY_NO}, the number of each key row, so each answer row finds its row: SELECT k.${KEY_NO}, ….`);
     const missing = l.columns.filter((n) => !have.has(n));
@@ -115,7 +148,7 @@ export function lookupRunner(spec: SourceSpec, connections: ReadonlyMap<string, 
     for (let i = 0; i < todo.length; i += size) {
       const batch = todo.slice(i, i + size);
       let rows: Row[];
-      try { rows = await c.lookupRows(l.query, keyCols(l), batch.map(([, v]) => v), cols); } catch (e) { throw lookupFailed(l.name, e); }
+      try { rows = await timed(c.lookupRows(l.query, keyCols(l), batch.map(([, v]) => v), cols), secondsOf(l)); } catch (e) { throw lookupFailed(l.name, e); }
       const got = new Map<number, Record<string, string | null>>();
       for (const r of rows) {
         const n = Number(r[KEY_NO]);

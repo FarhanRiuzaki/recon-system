@@ -212,8 +212,8 @@ describe("batches", () => {
     await src.unsafe(`insert into lk_txn (updated_at, ref, auth_code, card_number, amount, event_time)
       select '2026-11-02T01:00:00Z'::timestamptz + make_interval(secs => g), 'R' || g, 'A' || (g % 600), '4111', 1, '2026-11-02T03:00:00Z' from generate_series(0, 1099) g`);
     let queries = 0, keys = 0;
-    ingestHooks.lookupConnect = (c) => {
-      const x: Connector = defaultHooks.lookupConnect(c);
+    ingestHooks.lookupConnect = (c, ms) => {
+      const x: Connector = defaultHooks.lookupConnect(c, ms);
       return { ...x, lookupRows: (q, k, r, cols) => { queries++; keys += r.length; return x.lookupRows(q, k, r, cols); } };
     };
     const s = await source(spec({ keep: undefined, input: { kind: "db_watermark", table: "public.lk_txn", watermark: { column: "updated_at", id_columns: ["id"] }, lookback_seconds: 0, chunk: 2000 } }, [otorisasi({ required: false })]));
@@ -221,6 +221,46 @@ describe("batches", () => {
     expect([queries, keys]).toEqual([2, 600]); // 600 distinct keys of 1,100 rows: 500 + 100
     expect((await pulls(s))[0]).toMatchObject({ rows: 1100, added: 1100 });
   });
+});
+
+describe("the lookup's query timeout (timeoutSeconds)", () => {
+  const slow = (ms: number, timeouts: number[] = []) => {
+    ingestHooks.lookupConnect = (c, statementMs) => {
+      timeouts.push(statementMs);
+      const x: Connector = defaultHooks.lookupConnect(c, statementMs);
+      return { ...x, lookupRows: async (q, k, r, cols) => { await Bun.sleep(ms); return x.lookupRows(q, k, r, cols); } };
+    };
+    return timeouts;
+  };
+  const rows = () => txn([["R1", "A1", "4111", "100.5"], ["R5", "A3", "4333", "12"]]);
+
+  it("bounds each query by the lookup's own timeout, 60 s when left out; the connector's statement timeout sits 2 s past it", async () => {
+    await rows();
+    const seen = slow(0);
+    expect(await pullSource(await source(spec()), probe)).toBe("pulled");
+    await truncateAll();
+    await db.insert(spaces).values({ id: A, code: "a", name: "A" });
+    await db.insert(calendars).values({ id: Bun.randomUUIDv7(), code: "id-default", name: "Default", weekend: [6, 7], holidays: [] });
+    expect(await pullSource(await source(spec({}, [otorisasi({ timeoutSeconds: 240 })])), probe)).toBe("pulled");
+    expect(seen).toEqual([62_000, 242_000]);
+  });
+
+  it("a query just under it is waited for", async () => {
+    await rows();
+    slow(4_500);
+    const s = await source(spec({}, [otorisasi({ timeoutSeconds: 5 })]));
+    expect(await pullSource(s, probe)).toBe("pulled");
+    expect((await recs(s)).map((r) => r.ref)).toEqual(["R1", "R5"]);
+  }, 20_000);
+
+  it("a query just over it fails the pull with how to raise it: nothing stored, the cursor where it was", async () => {
+    await rows();
+    slow(5_600);
+    const s = await source(spec({}, [otorisasi({ timeoutSeconds: 5 })]));
+    expect(await pullSource(s, probe)).toBe("failed");
+    expect((await pulls(s))[0]?.error).toBe("Lookup otorisasi: The lookup didn't answer within 5 s. Raise its timeout under Lookups, or make the query faster (index the columns it matches on).");
+    expect([(await recs(s)).length, (await cursor(s))?.watermark ?? null]).toEqual([0, null]);
+  }, 20_000);
 });
 
 describe("a file with lookups", () => {
@@ -364,7 +404,7 @@ describe("a source without lookups", () => {
   it("pulls as before: no lookup values on its raw rows, nothing counted as skipped by a lookup", async () => {
     await txn([["R1", "A1", "4111", "100.50"], ["R3", "A9", "4999", "1"]]);
     let asked = 0;
-    ingestHooks.lookupConnect = (c) => { asked++; return defaultHooks.lookupConnect(c); };
+    ingestHooks.lookupConnect = (c, ms) => { asked++; return defaultHooks.lookupConnect(c, ms); };
     const s = await source({ ...spec({ keep: undefined }, null), mapping: { business_date: { field: "event_time" }, ext_ref: { field: "ref" }, amount_minor: { field: "amount" }, attrs: {} } });
     expect(await pullSource(s, probe)).toBe("pulled");
     expect((await recs(s)).length).toBe(2);

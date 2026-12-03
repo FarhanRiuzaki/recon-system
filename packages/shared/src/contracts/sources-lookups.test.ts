@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { lookupTimeoutProblem, lookupTimeoutSeconds } from "../lookups";
 import { SourceSpec } from "./sources";
 
 const C = "01a23297-994c-7098-9600-94dc500406c4";
@@ -40,5 +41,20 @@ describe("a source version's lookups (spec 2026-12-01 §3)", () => {
     const form = { table: "dbo.t", match: ["c"], columns: ["BY"], pick: "one" };
     expect(why({ lookups: [lookup({ form, columns: ["by"] })] })).toBeNull();
     expect(why({ lookups: [lookup({ form, columns: ["auth_by"] })] })).toBe("The columns differ from the ones the form brings");
+  });
+  it("a query timeout is optional, 5 to 300 whole seconds; left out it is 60 and nothing is written in", () => {
+    const parsed = SourceSpec.parse(spec({ lookups: [lookup()] }));
+    // nothing defaulted: the parsed spec is the spec as sent, so a version saved before the setting hashes as it did
+    expect("timeoutSeconds" in parsed.lookups![0]!).toBe(false);
+    expect(JSON.stringify(parsed.lookups)).toBe(JSON.stringify([lookup()]));
+    expect(lookupTimeoutSeconds(parsed.lookups![0]!)).toBe(60);
+    for (const n of [5, 60, 120, 300]) {
+      expect(why({ lookups: [lookup({ timeoutSeconds: n })] })).toBeNull();
+      expect(SourceSpec.parse(spec({ lookups: [lookup({ timeoutSeconds: n })] })).lookups![0]!.timeoutSeconds).toBe(n);
+    }
+    for (const n of [0, 4, 301, 1000, 30.5, -5]) expect(why({ lookups: [lookup({ timeoutSeconds: n })] })).toBe("Enter 5 to 300 seconds.");
+    expect(why({ lookups: [lookup({ timeoutSeconds: "60" })] })).not.toBeNull();
+    expect([lookupTimeoutProblem(5), lookupTimeoutProblem(300), lookupTimeoutProblem(4), lookupTimeoutProblem(301), lookupTimeoutProblem(7.5)])
+      .toEqual([null, null, "Enter 5 to 300 seconds.", "Enter 5 to 300 seconds.", "Enter 5 to 300 seconds."]);
   });
 });

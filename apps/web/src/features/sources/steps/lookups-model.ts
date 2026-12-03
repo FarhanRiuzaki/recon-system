@@ -1,10 +1,12 @@
 // The Lookups step's model (spec docs/superpowers/specs/2026-12-01-source-lookups-design.md §3, §6), without React: a
 // new lookup, the form mode writing its SQL, renaming and removing one with everything that reads its values, and what
 // stops Next. The API checks every lookup again at the save (its connection, SELECT only).
-import type { SourceLookup, SourceSpec, ValueRef } from "@starterkit/shared/contracts/sources";
+import type { SourceLookup, SourcePreviewDto, SourceSpec, ValueRef } from "@starterkit/shared/contracts/sources";
 import {
-  formColumns, KEY_NO, keysPlaceholders, LOOKUP_IDENT, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, lookupField, lookupFieldOf, type LookupForm, lookupFormSql, type LookupKeyType, LOOKUPS_MAX,
+  formColumns, KEY_NO, keysPlaceholders, LOOKUP_IDENT, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUP_TIMEOUT_DEFAULT_SECONDS, lookupField, lookupFieldOf, type LookupForm, lookupFormSql,
+  type LookupKeyType, LOOKUPS_MAX, lookupTimeoutProblem,
 } from "@starterkit/shared/lookups";
+import { formatNumber } from "@starterkit/ui/lib/format";
 import { lookupSqlOutline } from "@starterkit/shared/lookup-sql";
 import { ATTR_NAME, DB_TABLE_NAME } from "@starterkit/shared/sources";
 import { ctl } from "./model";
@@ -188,6 +190,10 @@ export function lookupProblems(s: SourceSpec, typed: Readonly<Record<string, str
       else if (l.keys.findIndex((x) => x.as === k.as) !== j) out.push({ id: at(`keys.${j}.as`), reason: "Two keys have this name. Use a different one." });
       if (!k.from.trim()) out.push({ id: at(`keys.${j}.from`), reason: "Choose the row value to send." });
     });
+    if (l.timeoutSeconds !== undefined) {
+      const why = lookupTimeoutProblem(l.timeoutSeconds);
+      if (why) out.push({ id: at("timeoutSeconds"), reason: why });
+    }
     const keyNames = new Set(l.keys.map((k) => k.as));
     /** Why the lookup can't bring column `c` (its `n`th), or null: the contract's ident, `_k`, a key, twice. */
     const columnProblem = (c: string, n: number, all: readonly string[]) => identProblem(c) ?? (all.indexOf(c) !== n ? `${c} is listed twice.` : keyNames.has(c) ? `${c} is a key: the answer carries it already, so bring other columns.` : null);
@@ -221,7 +227,7 @@ export function lookupErrorLabel(s: Pick<SourceSpec, "lookups">, id: string): st
   const key = /^keys-(\d+)-(as|from|type)$/.exec(part), match = /^form-match-(\d+)$/.exec(part);
   const what = key ? `key ${Number(key[1]) + 1} ${{ as: "(as)", from: "(row value)", type: "(type)" }[key[2] as "as" | "from" | "type"]}`
     : match ? `key ${Number(match[1]) + 1} table column`
-      : ({ name: "name", connection: "connection", required: "without a match", query: "query", columns: "columns", keys: "keys", "form-table": "table", "form-columns": "columns", "form-where": "table rows", "form-pick": "several rows" } as Record<string, string>)[part] ?? part;
+      : ({ name: "name", connection: "connection", required: "without a match", query: "query", columns: "columns", keys: "keys", "form-table": "table", "form-columns": "columns", "form-where": "table rows", "form-pick": "several rows", timeoutSeconds: "query timeout" } as Record<string, string>)[part] ?? part;
   return `Lookup ${s.lookups?.[i]?.name ?? i + 1}, ${what}`;
 }
 
@@ -248,4 +254,63 @@ export function setUse(s: SourceSpec, name: string, column: string, use: LookupU
   if (use !== "" && use !== "attr") mapping[use] = { field: f };
   next = { ...next, mapping: mapping as SourceSpec["mapping"] };
   return next;
+}
+
+/**
+ * The query timeout as typed (whole seconds, digits only): the lookup with it, or without it when it is the default (a
+ * spec keeps nothing it didn't need, so a version that never set it hashes as before). Empty = the default.
+ */
+export function withTimeout(l: SourceLookup, typed: string): SourceLookup {
+  const { timeoutSeconds: _drop, ...rest } = l;
+  const n = typed === "" ? LOOKUP_TIMEOUT_DEFAULT_SECONDS : Number(typed);
+  return n === LOOKUP_TIMEOUT_DEFAULT_SECONDS ? rest : { ...rest, timeoutSeconds: n };
+}
+
+type LookupResult = NonNullable<SourcePreviewDto["lookups"]>;
+/** A sample row's outcome after the lookups. */
+export type SampleOutcome = LookupResult["rows"][number]["outcome"];
+
+/**
+ * What Test on the sample gave, in numbers and in one sentence (owner, 3 Dec: "how many rows passed"): every sample row
+ * is kept, skipped by a lookup (no match), left out by the conditions, quarantined or read as deleted. The rows skipped
+ * are named by their lookup when that is sure (one required lookup, or every skipped row listed), else "by a lookup".
+ * The quarantine reasons are grouped with their counts, from the quarantined rows listed (the first 100).
+ */
+export function sampleTestSummary(spec: Pick<SourceSpec, "lookups">, r: SourcePreviewDto & { lookups: LookupResult }) {
+  const lk = r.lookups;
+  const required = (spec.lookups ?? []).filter((l) => l.required).map((l) => l.name);
+  const listed = lk.rows.filter((x) => x.outcome === "skipped");
+  let skippedBy: { name: string | null; count: number }[];
+  if (!lk.skipped) skippedBy = [];
+  else if (required.length === 1) skippedBy = [{ name: required[0]!, count: lk.skipped }];
+  else if (listed.length === lk.skipped) {
+    const by = new Map<string, number>();
+    for (const x of listed) by.set(x.by ?? "", (by.get(x.by ?? "") ?? 0) + 1);
+    skippedBy = [...by].map(([name, count]) => ({ name: name || null, count }));
+  } else skippedBy = [{ name: null, count: lk.skipped }];
+  const groups = new Map<string, number>();
+  for (const q of r.quarantine) {
+    for (const [k, v] of Object.entries(q.reasons)) {
+      const text = k === "_row" || v.startsWith(k) ? v : `${k}: ${v}`;
+      groups.set(text, (groups.get(text) ?? 0) + 1);
+    }
+  }
+  const reasons = [...groups].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || a.reason.localeCompare(b.reason));
+  const parts = [
+    `${formatNumber(r.ok)} kept`,
+    ...skippedBy.map((x) => `${formatNumber(x.count)} skipped by ${x.name ?? "a lookup"} (no match)`),
+    ...(r.skipped ? [`${formatNumber(r.skipped)} left out by the conditions`] : []),
+    ...(r.quarantined ? [`${formatNumber(r.quarantined)} quarantined`] : []),
+    ...(r.deleted ? [`${formatNumber(r.deleted)} deleted at the source`] : []),
+  ];
+  const counts: Record<SampleOutcome, number> = { kept: 0, skipped: 0, left_out: 0, quarantined: 0 };
+  for (const x of lk.rows) counts[x.outcome]++;
+  return {
+    sentence: `${formatNumber(r.lines)} sample row${r.lines === 1 ? "" : "s"}: ${parts.join(", ")}`,
+    skippedBy, reasons,
+    /** The reasons come from the first quarantined rows only (the preview lists 100). */
+    reasonsPartial: r.quarantine.length < r.quarantined,
+    /** Rows listed per outcome (the row list's filter). */
+    counts,
+  };
 }

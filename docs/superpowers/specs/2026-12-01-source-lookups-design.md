@@ -164,8 +164,8 @@ On the source version wizard, after **Conditions**: a **Lookups** step.
 - **SELECT only** (`checkLookupSelect`, `ingest/connectors/dialect.ts`, over `select-check.ts`, see the review fixes):
   `:keys` exactly once and `k._k` answered; at every save (400 `Check lookups.N.query: …`) and again for every batch. WITH
   is refused on SQL Server (the answer is read through a subquery). Execution: PostgreSQL in its READ ONLY transaction
-  (as every connector statement); SQL Server gets the checked SELECT alone (`connectors/mssql.ts`). `LOOKUP_TIMEOUT_MS` (default 30 s) per query
-  on the worker; 8 s in all for the wizard's test.
+  (as every connector statement); SQL Server gets the checked SELECT alone (`connectors/mssql.ts`). Each lookup's `timeoutSeconds` per query
+  (see "Query timeout" below).
 - **At run time** (`ingest/lookup.ts`): typing, the conditions on columns and computed columns, the computed columns,
   then each lookup once per batch of distinct keys (500, SQL Server fewer), then the conditions on lookup values and
   the mapping. Answers are read as text as a pull reads its rows; keys are compared in one spelling (`0012` = `12`). A
@@ -217,6 +217,20 @@ On the source version wizard, after **Conditions**: a **Lookups** step.
   deletion rule). The void counts in the pull's or file's `deleted` (no new counter). A signed-off date's row is
   quarantined as final. Passing again later, it counts again as a new version. A key with no record is skipped as
   before. Rollback restores voided records as it does deleted ones.
+- **Query timeout (owner, 3 Dec)**: a lookup's optional `timeoutSeconds` (whole seconds, 5–300; left out = 60 s, nothing
+  written into a stored spec, so a version saved before it keeps its hash) is part of the versioned spec (maker-checker
+  as the rest), set in the Lookups step ("Query timeout", under the query) and shown in the review step and the version
+  diff. It bounds each query of the lookup (its columns described, each batch), timed on the client
+  (`ingest/lookup.ts`): past it the run fails with "Lookup <name>: The lookup didn't answer within N s. Raise its
+  timeout under Lookups, or make the query faster (index the columns it matches on)." The connector's own statement
+  timeout is 2 s more (PostgreSQL: statement_timeout in its READ ONLY transaction; SQL Server: the driver's
+  requestTimeout, still nothing sent but the checked SELECT). The spec's default wins on the worker: the former
+  `LOOKUP_TIMEOUT_MS` setting is gone. Lookups run outside every transaction on the worker's pool, so
+  `JOB_STATEMENT_TIMEOUT_MS` and idle-in-transaction don't bound them; a pull's job may run 1,800 s (pg-boss
+  `expireInSeconds`), far past one query at 300 s. Test on the sample waits `min(timeoutSeconds, 60)` a query, 58 s in
+  all (`LOOKUP_TEST_DEADLINE_SECONDS`), just under the web's 60 s for the preview route (as the report detect routes) (`LOOKUP_TEST_DEADLINE_MS`,
+  `packages/shared/src/body-limit.ts`). The API server's `idleTimeout` is 70 s (`API_IDLE_TIMEOUT_SECONDS`,
+  `kernel/config.ts`): Bun's default 10 s cut every quiet answer past 10 s, a slow lookup's test and a report detect alike.
 - **Tests**: `apps/api/src/modules/ingest/tests/unit/select-check.test.ts` (every attack refused on both paths, valid
   queries accepted), `apps/api/src/modules/ingest/tests/unit/lookup.test.ts` (each SELECT-only refusal, the binding for 1–5
   keys on both engines, SQL Server's batches of ≤ 2,000 parameters, the join back, required/optional, the rolled-back

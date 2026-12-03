@@ -86,6 +86,10 @@ describe("specDiff", () => {
     expect(rows.find((r) => r.key === "lookup:otorisasi:connection")).toMatchObject({ label: "Lookup otorisasi: connection", before: null, after: "ro@dwh:1433/dwh, SQL Server" });
     const optional = specDiff({ ...spec(), lookups: [l] }, { ...spec(), lookups: [{ ...l, required: false }] });
     expect(optional.map((r) => r.key)).toEqual(["lookups", "lookup:otorisasi:required"]);
+    // the query timeout: a change shows as one row; 60 set or left out is the same 60 s, so no row
+    const slower = specDiff({ ...spec(), lookups: [l] }, { ...spec(), lookups: [{ ...l, timeoutSeconds: 120 }] });
+    expect(slower.filter((r) => r.key.startsWith("lookup:"))).toEqual([{ key: "lookup:otorisasi:timeout", label: "Lookup otorisasi: query timeout", before: "60 s a batch", after: "120 s a batch" }]);
+    expect(specDiff({ ...spec(), lookups: [l] }, { ...spec(), lookups: [{ ...l, timeoutSeconds: 60 }] }).some((r) => r.key.startsWith("lookup:"))).toBe(false);
     expect(JSON.stringify(rows)).not.toContain("password");
   });
   it("fieldError reads a lookup's path", () => {

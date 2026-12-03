@@ -1,11 +1,13 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { Combobox, type ComboOption, EmptyState, ErrorSummary, Field, InfoTip, Notice, Panel, Segmented, StatusChip, Switch } from "@starterkit/ui/ds";
+import { Combobox, type ComboOption, EmptyState, ErrorSummary, Field, InfoTip, InputAffix, Notice, Panel, Segmented, StatTile, StatTiles, StatTileSkeletons, StatusChip, Switch } from "@starterkit/ui/ds";
+import { useDelayedFlag } from "@starterkit/ui/motion";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, CheckIcon, EditIcon, RemoveIcon, SearchIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
+import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import { Input } from "@starterkit/ui/ui/input";
 import { PasswordInput } from "@starterkit/ui/ui/password-input";
 import { Select } from "@starterkit/ui/ui/select";
@@ -13,7 +15,8 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@starterkit/ui/ui/textarea";
 import type { ConnectionTestDto, LookupConnectionDto, SourceLookup, SourcePreviewDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 import {
-  KEY_NO, LOOKUP_ENGINES, LOOKUP_KEY_TYPE_LABEL, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, type LookupEngine, LOOKUPS_MAX, type LookupKeyType,
+  KEY_NO, LOOKUP_BATCH, LOOKUP_ENGINES, LOOKUP_KEY_TYPE_LABEL, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TEST_SECONDS, LOOKUP_TIMEOUT_DEFAULT_SECONDS, type LookupEngine,
+  LOOKUPS_MAX, type LookupKeyType,
 } from "@starterkit/shared/lookups";
 import { CONNECT_TIMEOUT_DEFAULT } from "@starterkit/shared/sources";
 import { api, errorText } from "@/lib/client/api";
@@ -23,7 +26,7 @@ import { sourceApi } from "../use-sources";
 import { ctl, type Preview } from "./model";
 import {
   attrFor, identOf, KEY_NO_REASON, plainSql, lookupErrorLabel, lookupProblems, LOOKUP_USES, type LookupUse, lookupUseOf, newLookup, normIdent, removeLookup, renameLookup, rowFields, rowOf, rowRef,
-  setUse, storedAs, syncLookup, withForm,
+  type SampleOutcome, sampleTestSummary, setUse, storedAs, syncLookup, withForm, withTimeout,
 } from "./lookups-model";
 
 const ENGINE_LABEL: Record<LookupEngine, string> = { postgres: "PostgreSQL", mssql: "SQL Server" };
@@ -213,6 +216,7 @@ function LookupCard({ i, l, spec, setSpec, err, leave, canChange, spaceId, sourc
             <Textarea id={at("query")} rows={7} className="font-mono text-mono" value={l.query} spellCheck={false}
               onBlur={() => { leave(at("query")); sync(); }} onChange={(e) => { const q = plainSql(e.target.value); set((x) => ({ ...x, query: q })); }} />
           </Field>
+          <TimeoutField id={at("timeoutSeconds")} l={l} set={set} error={err(at("timeoutSeconds"))} leave={leave} />
           <Field id={at("columns")} label="Columns it brings" error={err(at("columns")) ?? refused ?? undefined}
             note="Read from the query's SELECT list, k._k and the keys left out. Name an expression with AS to list it. None: the lookup only tells whether a row matches.">
             <Combobox multiple id={at("columns")} label="Columns it brings" options={[]} value={columnsOf(l.columns)} placeholder="Type a column name and press Enter"
@@ -229,6 +233,7 @@ function LookupCard({ i, l, spec, setSpec, err, leave, canChange, spaceId, sourc
             <pre className="mt-2 overflow-x-auto whitespace-pre font-mono text-mono text-fg-2 scroll-quiet">{l.query}</pre>
           </details>
           {err(at("query")) && <p role="alert" className="text-body-sm text-down-ink">{err(at("query"))}</p>}
+          <TimeoutField id={at("timeoutSeconds")} l={l} set={set} error={err(at("timeoutSeconds"))} leave={leave} />
         </>
       )}
     </section>
@@ -296,6 +301,30 @@ function LookupCard({ i, l, spec, setSpec, err, leave, canChange, spaceId, sourc
         )}
       </fieldset>
     </Panel>
+  );
+}
+
+/**
+ * The lookup's query timeout (owner, 3 Dec): whole seconds, 5–300, shown as 60 when the spec leaves it out. Typed as
+ * text, so clearing the field to type another number doesn't snap back to 60; left empty it reads 60 again.
+ */
+function TimeoutField({ id, l, set, error, leave }: {
+  id: string; l: SourceLookup; set: (fn: (l: SourceLookup) => SourceLookup) => void; error: string | undefined; leave: (id: string) => void;
+}) {
+  const stored = String(l.timeoutSeconds ?? LOOKUP_TIMEOUT_DEFAULT_SECONDS);
+  // the text as typed while it still says what the spec holds ("" and "060" too); a change from outside (another
+  // lookup removed above this one) shows the stored value
+  const [typed, setTyped] = useState<string | null>(null);
+  const text = typed !== null && withTimeout(l, typed).timeoutSeconds === l.timeoutSeconds ? typed : stored;
+  return (
+    <div className="max-w-md">
+      <Field id={id} label="Query timeout" error={error}
+        note={`How long one batch of up to ${LOOKUP_BATCH} rows may take; the test on the sample waits at most ${LOOKUP_TEST_SECONDS} s.`}>
+        <InputAffix id={id} suffix="seconds" inputMode="numeric" className="w-36" value={text} autoComplete="off"
+          onBlur={() => { leave(id); setTyped(null); }}
+          onChange={(e) => { const t = e.target.value.replace(/\D/g, "").slice(0, 4); setTyped(t); set((x) => withTimeout(x, t)); }} />
+      </Field>
+    </div>
   );
 }
 
@@ -446,44 +475,121 @@ function ConnectionPart({ id, error, stored, summary, spaceId, sourceId, canChan
   );
 }
 
-/** Test on the sample (spec §6): the preview's rows through the lookups, each with its values and what became of it. */
+/** The row list's filter on Test on the sample: every listed row, or one outcome. */
+type RowFilter = "all" | SampleOutcome;
+
+/**
+ * Test on the sample (spec §6; owner, 3 Dec: say clearly how many rows passed): one sentence and a tile per outcome at
+ * the top, each lookup's keys sent and found, the quarantine reasons with their counts, then the sample rows with their
+ * lookup values, filtered by outcome. Five states: loading (the tiles' and rows' shape), empty (until the test runs),
+ * error (with Test again), stale (an error over the last result) and data.
+ */
 function TestPanel({ spec, preview, onTest }: LookupsStepProps) {
-  const r = preview.result?.lookups;
+  const result = preview.result;
+  const r = result?.lookups;
   const list = spec.lookups ?? [];
+  const [filter, setFilter] = useState<RowFilter>("all");
+  const loading = useDelayedFlag(preview.pending && !r);
+  const busy = useDelayedFlag(preview.pending && !!r);
+  const sum = result && r ? sampleTestSummary(spec, { ...result, lookups: r }) : null;
+  const rows = r ? (filter === "all" ? r.rows : r.rows.filter((x) => x.outcome === filter)) : [];
+  const share = (n: number) => (result?.lines ? n / result.lines : 0);
+  const testButton = (
+    <Button type="button" variant="secondary" size="sm" disabled={!onTest || preview.pending} aria-busy={preview.pending || undefined} onClick={() => onTest?.()}
+      title={!onTest ? "Read a sample in Fields and mapping first." : undefined}>
+      {preview.pending && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Test on the sample
+    </Button>
+  );
   return (
-    <Panel flush title="Test on the sample" description={r ? `${formatNumber(preview.result!.lines)} sample rows · ${formatNumber(r.skipped)} skipped by a lookup · ${formatNumber(preview.result!.skipped)} left out by the conditions` : "Runs the lookups on the preview's rows · nothing is stored"}
-      actions={<Button type="button" variant="secondary" size="sm" disabled={!onTest || preview.pending} aria-busy={preview.pending || undefined} onClick={() => onTest?.()}
-        title={!onTest ? "Read a sample in Fields and mapping first." : undefined}>
-        {preview.pending && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Test on the sample
-      </Button>}>
-      {preview.error && <div className="px-4 py-3"><p role="alert" className="text-body-sm text-down-ink">{preview.error}</p></div>}
-      {!r && !preview.error && <p className="px-4 py-6 text-body-sm text-fg-2">Run the test to see which sample rows each lookup finds, and which are kept.</p>}
-      {r && (
-        <div className="grid gap-3">
-          <ul className="flex flex-wrap gap-x-6 gap-y-1 px-4 pt-3 text-body-sm text-fg-2">
-            {r.each.map((e) => <li key={e.name}><span className="font-mono text-mono text-fg">{e.name}</span>: {formatNumber(e.matched)} of {formatNumber(e.sent)} keys found</li>)}
-          </ul>
-          <div className="min-w-0 overflow-x-auto scroll-quiet">
-            <Table aria-label="Sample rows through the lookups">
-              <TableHeader><TableRow>
-                <TableHead>Row</TableHead><TableHead>Result</TableHead>
-                {list.flatMap((l) => (l.columns.length ? l.columns.map((c) => <TableHead key={`${l.name}.${c}`} className="font-mono">{l.name}.{c}</TableHead>) : [<TableHead key={l.name} className="font-mono">{l.name}</TableHead>]))}
-              </TableRow></TableHeader>
-              <TableBody>
-                {r.rows.map((row) => (
-                  <TableRow key={row.line}>
-                    <TableCell className="tabular-nums">{row.line}</TableCell>
-                    <TableCell><StatusChip health={statusTone(OUTCOME[row.outcome].tone)} label={row.by ? `${OUTCOME[row.outcome].label} by ${row.by}` : OUTCOME[row.outcome].label} /></TableCell>
-                    {list.flatMap((l) => {
-                      const v = row.values[l.name];
-                      if (!l.columns.length) return [<TableCell key={l.name} className="text-fg-2">{v ? "Found" : "No match"}</TableCell>];
-                      return l.columns.map((c) => <TableCell key={`${l.name}.${c}`} className="max-w-56 truncate font-mono text-mono text-fg-2">{v ? (v[c] ?? "∅") : "No match"}</TableCell>);
-                    })}
-                  </TableRow>
+    <Panel title="Test on the sample" description={sum ? "Nothing is stored" : "Runs the lookups on the preview's rows · nothing is stored"}
+      actions={testButton} bodyClassName="grid gap-4">
+      {preview.error && (
+        <div className="grid gap-2">
+          <p role="alert" className="text-body-sm text-down-ink">{preview.error}</p>
+          {r && <p className="text-caption text-fg-3">The result below is from the last test that finished.</p>}
+        </div>
+      )}
+      {!r && !preview.error && !loading && <p className="text-body-sm text-fg-2">Run the test to see how many sample rows each lookup finds, and which are kept.</p>}
+      {loading && (
+        <div aria-busy="true" className="grid gap-4">
+          <StatTiles><StatTileSkeletons count={4} progress /></StatTiles>
+          <Skeleton className="h-24 w-full" />
+        </div>
+      )}
+      {sum && result && r && (
+        <div aria-busy={busy || undefined} className={busy ? "grid gap-4 opacity-60 transition-opacity duration-(--dur-fast)" : "grid gap-4"}>
+          <p role="status" className="text-body text-fg">{sum.sentence}.</p>
+          <StatTiles>
+            <StatTile label="Sample rows" value={formatNumber(result.lines)} progress={1} caption="Read for the test" />
+            <StatTile label="Kept" value={formatNumber(result.ok)} progress={share(result.ok)} caption="Become records" />
+            {sum.skippedBy.length ? sum.skippedBy.map((x) => (
+              <StatTile key={x.name ?? ""} label={`Skipped by ${x.name ?? "a lookup"}`} value={formatNumber(x.count)} progress={share(x.count)} caption="No match" />
+            )) : <StatTile label="Skipped, no match" value="0" progress={0} caption="No row skipped" />}
+            {result.skipped > 0 && <StatTile label="Left out by the conditions" value={formatNumber(result.skipped)} progress={share(result.skipped)} caption="Not loaded" />}
+            <StatTile label="Quarantined" value={formatNumber(result.quarantined)} progress={share(result.quarantined)} caption={result.quarantined ? "Reasons below" : "No row quarantined"} />
+          </StatTiles>
+          <div className="grid gap-4 md:grid-cols-2">
+            <section aria-labelledby="src-lookups-test-keys" className="grid content-start gap-2">
+              <h3 id="src-lookups-test-keys" className="text-title-3 text-fg">Keys per lookup</h3>
+              <ul className="grid gap-1 text-body-sm text-fg-2">
+                {r.each.map((e) => (
+                  <li key={e.name} className="flex flex-wrap items-baseline gap-x-2">
+                    <span className="font-mono text-mono text-fg">{e.name}</span>
+                    <span className="tabular-nums">{formatNumber(e.sent)} sent · {formatNumber(e.matched)} found{e.sent ? ` · ${formatNumber(Math.round((e.matched / e.sent) * 100))}%` : ""}</span>
+                  </li>
                 ))}
-              </TableBody>
-            </Table>
+              </ul>
+            </section>
+            <section aria-labelledby="src-lookups-test-reasons" className="grid content-start gap-2">
+              <h3 id="src-lookups-test-reasons" className="text-title-3 text-fg">Why rows were quarantined</h3>
+              {sum.reasons.length ? (
+                <ul className="grid gap-1 text-body-sm text-fg-2">
+                  {sum.reasons.map((x) => (
+                    <li key={x.reason} className="flex items-baseline justify-between gap-3">
+                      <span className="min-w-0 break-words text-fg">{x.reason}</span><span className="shrink-0 tabular-nums">× {formatNumber(x.count)}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : <p className="text-body-sm text-fg-2">No row was quarantined.</p>}
+              {sum.reasonsPartial && <p className="text-caption text-fg-3">Counted over the first {formatNumber(result.quarantine.length)} quarantined rows.</p>}
+            </section>
           </div>
+          <section aria-labelledby="src-lookups-test-rows" className="grid gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 id="src-lookups-test-rows" className="text-title-3 text-fg">Sample rows</h3>
+              <div className="min-w-0 max-w-full overflow-x-auto scroll-quiet">
+                <Segmented label="Show rows" value={filter} onChange={setFilter} options={[
+                  { value: "all", label: "All", count: r.rows.length }, { value: "kept", label: "Kept", count: sum.counts.kept },
+                  { value: "skipped", label: "Skipped", count: sum.counts.skipped }, { value: "left_out", label: "Left out", count: sum.counts.left_out },
+                  { value: "quarantined", label: "Quarantined", count: sum.counts.quarantined },
+                ]} />
+              </div>
+            </div>
+            {r.rows.length < result.lines - result.deleted && <p className="text-caption text-fg-3">The first {formatNumber(r.rows.length)} rows the lookups read are listed; rows quarantined before the lookups are counted above only.</p>}
+            {rows.length === 0 ? <p className="text-body-sm text-fg-2">No listed row has this result. Choose another one to see its rows.</p> : (
+              <div className="min-w-0 overflow-x-auto rounded-md border border-line scroll-quiet">
+                <Table aria-label="Sample rows through the lookups">
+                  <TableHeader><TableRow>
+                    <TableHead>Row</TableHead><TableHead>Result</TableHead>
+                    {list.flatMap((l) => (l.columns.length ? l.columns.map((c) => <TableHead key={`${l.name}.${c}`} className="font-mono">{l.name}.{c}</TableHead>) : [<TableHead key={l.name} className="font-mono">{l.name}</TableHead>]))}
+                  </TableRow></TableHeader>
+                  <TableBody>
+                    {rows.map((row) => (
+                      <TableRow key={row.line}>
+                        <TableCell className="tabular-nums">{row.line}</TableCell>
+                        <TableCell><StatusChip health={statusTone(OUTCOME[row.outcome].tone)} label={row.by ? `${OUTCOME[row.outcome].label} by ${row.by}` : OUTCOME[row.outcome].label} /></TableCell>
+                        {list.flatMap((l) => {
+                          const v = row.values[l.name];
+                          if (!l.columns.length) return [<TableCell key={l.name} className="text-fg-2">{v ? "Found" : "No match"}</TableCell>];
+                          return l.columns.map((c) => <TableCell key={`${l.name}.${c}`} className="max-w-56 truncate font-mono text-mono text-fg-2">{v ? (v[c] ?? "∅") : "No match"}</TableCell>);
+                        })}
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            )}
+          </section>
         </div>
       )}
     </Panel>

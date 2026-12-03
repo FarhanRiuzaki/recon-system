@@ -1,5 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
+import { LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "@starterkit/shared/body-limit";
 
 const int = (min: number, max: number, dflt: number) => z.coerce.number().int().min(min).max(max).default(dflt);
 const flag = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
@@ -19,8 +20,6 @@ const Fields = z.object({
   WORKER_DB_POOL_MAX: int(1, 100, 10),
   JOB_STATEMENT_TIMEOUT_MS: int(1000, 3_600_000, 120_000),
   WORKER_HEALTH_PORT: int(1, 65535, 4100),
-  /** A source lookup's query on the worker (spec 2026-12-01 §5): its time per batch, connect apart. */
-  LOOKUP_TIMEOUT_MS: int(1000, 600_000, 30_000),
   /** pg-boss's own pool (kernel/jobs.ts), in the API and the worker: its statements are short, so it stays small. */
   JOBS_POOL_MAX: int(1, 20, 3),
   /** The role of DATABASE_URL; db:migrate grants it DML on pg-boss's schema (it never runs DDL there). */
@@ -121,7 +120,7 @@ const DbFields = Fields.pick({ DATABASE_URL: true, DB_POOL_MAX: true });
 const JobsFields = Fields.pick({ DATABASE_URL: true, JOBS_POOL_MAX: true });
 /** What the worker process reads (src/worker.ts, kernel/worker-db.ts); it needs none of the API's secrets. */
 const WorkerFields = Fields.pick({
-  DATABASE_URL: true, JOBS_POOL_MAX: true, API_HOST: true, WORKER_DB_POOL_MAX: true, JOB_STATEMENT_TIMEOUT_MS: true, WORKER_HEALTH_PORT: true, LOOKUP_TIMEOUT_MS: true,
+  DATABASE_URL: true, JOBS_POOL_MAX: true, API_HOST: true, WORKER_DB_POOL_MAX: true, JOB_STATEMENT_TIMEOUT_MS: true, WORKER_HEALTH_PORT: true,
   DATA_ENCRYPTION_KEY: true, INBOX_ROOTS: true, EXCEL_MAX_MB: true, REPORT_RETENTION_DAYS: true, REPORT_CHROMIUM_PATH: true,
   STAGING_DATABASE_URL: true, STAGING_SCHEMA: true, STAGING_HISTORY_TABLE: true, STAGING_READONLY_ROLE: true, STAGING_POOL_MAX: true,
   IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true, IMPORT_FILE_MAX_ROWS: true,
@@ -139,6 +138,14 @@ const KeyFields = Fields.pick({ DATA_ENCRYPTION_KEY: true });
 export type Config = z.output<typeof Schema>;
 
 /** Every key the schema reads (apps/api/.env.example must name each; its test checks). */
+/**
+ * Bun.serve's idleTimeout (src/index.ts), in seconds: a request whose answer takes longer than this with no byte sent is
+ * cut (Bun's default is 10 s). The longest quiet waits are the routes the web gives a minute (Test on the sample with its
+ * lookups, an Import report detect: packages/shared/src/body-limit.ts), whose API deadlines sit under it; the idle
+ * timeout is past them, so the API's own deadline answers, never a reset connection. Bun allows up to 255.
+ */
+export const API_IDLE_TIMEOUT_SECONDS = Math.ceil(Math.max(LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS) / 1000) + 10;
+
 export const CONFIG_KEYS = Object.keys(Fields.shape);
 
 export const GOOGLE_KEYS = ["GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET"] as const;

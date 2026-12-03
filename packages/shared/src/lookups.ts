@@ -26,8 +26,21 @@ export const LOOKUP_IDENT = /^[a-z][a-z0-9_]{0,62}$/;
 export const LOOKUP_TABLE_COLUMN = /^[A-Za-z_][A-Za-z0-9_]{0,127}$/;
 /** The placeholder the query names for the batch's keys. */
 export const KEYS_PLACEHOLDER = ":keys";
-/** The connect timeout a lookup connection starts with, and the query timeout on the worker (spec §5: 30 s). */
-export const LOOKUP_TIMEOUT_DEFAULT_SECONDS = 30;
+/**
+ * A lookup's query timeout (`timeoutSeconds`, owner 3 Dec): how long one batch of up to LOOKUP_BATCH rows may take, on a
+ * pull, a file and a snapshot alike; left out it is the default (nothing is written into a stored spec, so a version
+ * saved before the setting hashes as it did).
+ */
+export const LOOKUP_TIMEOUT_DEFAULT_SECONDS = 60;
+export const LOOKUP_TIMEOUT_MIN_SECONDS = 5;
+export const LOOKUP_TIMEOUT_MAX_SECONDS = 300;
+/** Test on the sample waits at most this long for one lookup query, whatever its timeout (min(timeoutSeconds, this)). */
+export const LOOKUP_TEST_SECONDS = 60;
+/** The query timeout of lookup `l`: its own, else the default. */
+export const lookupTimeoutSeconds = (l: { timeoutSeconds?: number }): number => l.timeoutSeconds ?? LOOKUP_TIMEOUT_DEFAULT_SECONDS;
+/** Why `n` can't be a lookup's query timeout, or null. */
+export const lookupTimeoutProblem = (n: number): string | null =>
+  Number.isInteger(n) && n >= LOOKUP_TIMEOUT_MIN_SECONDS && n <= LOOKUP_TIMEOUT_MAX_SECONDS ? null : `Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`;
 
 /** How often `:keys` stands in the code of `q`, string literals left out (a literal holding the text isn't the placeholder). */
 export const keysPlaceholders = (q: string): number =>
@@ -55,6 +68,7 @@ export type LookupLike = {
   query: string;
   columns: string[];
   required: boolean;
+  timeoutSeconds?: number;
   form?: LookupForm;
 };
 

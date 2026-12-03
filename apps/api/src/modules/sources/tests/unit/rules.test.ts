@@ -1,6 +1,8 @@
 import { describe, expect, it } from "bun:test";
 import { SourceSpec, UpdateSourceVersionBody as UpdateBody } from "@starterkit/shared/contracts/sources";
-import { canStep, defaultRefused, fieldChanges, readsDifferently, shortVersion, specHash, specIssue, specWarnings, type TestFound, testFailure, testSentence, usedBySentence } from "../../rules";
+import { LOOKUP_TEST_DEADLINE_MS } from "@starterkit/shared/body-limit";
+import { LOOKUP_TEST_SECONDS } from "@starterkit/shared/lookups";
+import { canStep, defaultRefused, fieldChanges, LOOKUP_TEST_DEADLINE_SECONDS, readsDifferently, shortVersion, specHash, specIssue, specWarnings, type TestFound, testFailure, testSentence, testTimeoutSeconds, usedBySentence } from "../../rules";
 import { ksei } from "../spec";
 
 describe("specHash", () => {
@@ -213,5 +215,26 @@ describe("specWarnings (the sign rule at save time)", () => {
     expect(specWarnings(spec({ cel: "row.amount.startsWith('-') ? 'D' : 'C'" }))).toEqual([]);
     expect(specWarnings(spec())).toEqual([]);
     expect(specWarnings(null)).toEqual([]);
+  });
+});
+
+describe("Test on the sample's lookup timeouts", () => {
+  it("each query waits its lookup's timeout, at most 60 s (60 s when left out)", () => {
+    expect([testTimeoutSeconds({}), testTimeoutSeconds({ timeoutSeconds: 5 }), testTimeoutSeconds({ timeoutSeconds: 59 }), testTimeoutSeconds({ timeoutSeconds: 60 }), testTimeoutSeconds({ timeoutSeconds: 300 })])
+      .toEqual([60, 5, 59, 60, 60]);
+  });
+  it("the test in all ends just under the web's 60 s for the preview route, so the API answers first", () => {
+    expect(LOOKUP_TEST_DEADLINE_MS).toBe(LOOKUP_TEST_SECONDS * 1000);
+    expect(LOOKUP_TEST_DEADLINE_SECONDS * 1000).toBeLessThan(LOOKUP_TEST_DEADLINE_MS);
+    expect(LOOKUP_TEST_DEADLINE_SECONDS * 1000).toBeGreaterThanOrEqual(LOOKUP_TEST_DEADLINE_MS - 5_000);
+  });
+  it("a spec without a lookup timeout hashes as it did: nothing is defaulted in", () => {
+    const base = ksei() as Record<string, unknown>;
+    const lookup = { name: "x", connection: "01a23297-994c-7098-9600-94dc500406c4", keys: [{ as: "a", from: "row.a" }], query: ["SELECT k._k", "FROM :keys k"].join(" "), columns: [], required: true };
+    const sent = { ...base, lookups: [lookup] };
+    // the lookup is kept exactly as sent, so the version's hash is the one it had before the setting existed
+    expect(specHash(SourceSpec.parse(sent))).toBe(specHash({ ...SourceSpec.parse(base), lookups: [lookup] }));
+    expect("timeoutSeconds" in SourceSpec.parse(sent).lookups![0]!).toBe(false);
+    expect(specHash(SourceSpec.parse({ ...base, lookups: [{ ...lookup, timeoutSeconds: 90 }] }))).not.toBe(specHash(SourceSpec.parse(sent)));
   });
 });

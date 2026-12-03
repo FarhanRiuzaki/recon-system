@@ -54,6 +54,10 @@ describe("lookups in the review (spec 2026-12-01)", () => {
     const rows = summaryRows({ ...d, spec: { ...d.spec, lookups: [l] } }, false, "date", new Map([["c1", "ro@dwh:1433/dwh, SQL Server"]]));
     expect(value(rows, "Lookup otorisasi: connection")).toEqual({ label: "Lookup otorisasi: connection", value: "ro@dwh:1433/dwh, SQL Server" });
     expect(value(rows, "Lookup otorisasi: without a match")?.value).toBe("The row is skipped");
+    // the query timeout: 60 s when the spec leaves it out, else its own
+    expect(value(rows, "Lookup otorisasi: query timeout")?.value).toBe("60 s a batch");
+    const own = summaryRows({ ...d, spec: { ...d.spec, lookups: [{ ...l, timeoutSeconds: 180 }] } }, false, "date");
+    expect(value(own, "Lookup otorisasi: query timeout")?.value).toBe("180 s a batch");
     expect(readiness({ ...d.spec, lookups: [l] }, null).find((c) => c.check === "Lookups")).toMatchObject({ ready: false, details: "Not tested on the sample yet." });
   });
 });

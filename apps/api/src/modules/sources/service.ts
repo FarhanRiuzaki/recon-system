@@ -35,7 +35,8 @@ import path from "node:path";
 import { folderOfPath, samplePath, saveSample } from "../inbox";
 import { users } from "../users";
 import {
-  canStep, defaultRefused, fieldChanges, readsDifferently, shortVersion, specHash, specIssue, specWarnings, type TestFound, testFailure, testSentence, usedBySentence,
+  canStep, defaultRefused, fieldChanges, LOOKUP_TEST_DEADLINE_SECONDS, readsDifferently, shortVersion, specHash, specIssue, specWarnings, type TestFound, testFailure, testSentence,
+  testTimeoutSeconds, usedBySentence,
 } from "./rules";
 import { calendars, lookupConnections, sourceConnections, sourceShares, sourceVersions, sources } from "./schema";
 
@@ -921,24 +922,29 @@ export async function previewVersion(ctx: Ctx, id: string, versionId: string, b:
   });
 }
 
-/** The lookups of `spec` over this source's stored lookup connections (interactive timeouts); null without lookups. */
+/** The lookups of `spec` over this source's stored lookup connections (interactive connects, Test on the sample's query timeouts); null without lookups. */
 async function lookupsOf(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<LookupRunner | null> {
   if (!spec.lookups?.length) return null;
   const rows = await tx.select({ id: lookupConnections.id, engine: lookupConnections.engine, options: lookupConnections.options, secretEnc: lookupConnections.secretEnc }).from(lookupConnections)
     .where(and(eq(lookupConnections.spaceId, s.spaceId), eq(lookupConnections.sourceId, s.id), inArray(lookupConnections.id, spec.lookups.map((l) => l.connection))));
-  return lookupRunner(spec, new Map(rows.map((c): [string, LookupConnection] => [c.id, { engine: c.engine as LookupEngine, connect: () => interactiveConnector(c) }])));
+  return lookupRunner(spec, new Map(rows.map((c): [string, LookupConnection] => {
+    const t = storedTarget(c);
+    const connectSeconds = Math.min(t.options.connectTimeoutSeconds, INTERACTIVE_SECONDS);
+    return [c.id, { engine: c.engine as LookupEngine, connectSeconds, connect: (ms) => connectorFor(t.engine, t.secret, { tls: t.options.tls, connectTimeoutSeconds: connectSeconds, statementTimeoutMs: ms }) }];
+  })), { timeoutSeconds: testTimeoutSeconds });
 }
 
 /**
- * `fn` with `runner` (closed after), within the interactive deadline when there are lookups; a lookup that fails is 400
- * with its sentence (the preview stops, as the pull would).
+ * `fn` with `runner` (closed after), within LOOKUP_TEST_DEADLINE_SECONDS when there are lookups; a lookup that fails is
+ * 400 with its sentence (the preview stops, as the pull would).
  */
 async function withLookups<T>(runner: LookupRunner | null, fn: (r: LookupRunner | null) => Promise<T>): Promise<T> {
   if (!runner) return fn(null);
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([fn(runner), new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new ConnectorError("timeout", null, `The lookups did not answer within ${INTERACTIVE_SECONDS} s.`)), INTERACTIVE_SECONDS * 1000);
+      timer = setTimeout(() => reject(new ConnectorError("timeout", null, `The test on the sample didn't finish within ${LOOKUP_TEST_DEADLINE_SECONDS} s. `
+        + "Make the lookups' queries faster (index the columns they match on), or test on a smaller sample.")), LOOKUP_TEST_DEADLINE_SECONDS * 1000);
     })]);
   } catch (e) {
     throw e instanceof ConnectorError ? new ApiError("bad_request", e.message) : e;

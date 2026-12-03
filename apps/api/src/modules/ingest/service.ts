@@ -87,11 +87,16 @@ export const ingestHooks = {
       tls: o.tls, connectTimeoutSeconds: o.connectTimeoutSeconds, statementTimeoutMs: loadWorkerConfig(process.env).JOB_STATEMENT_TIMEOUT_MS,
     });
   },
-  /** The connector of a lookup connection (spec 2026-12-01 §5), each query bounded by LOOKUP_TIMEOUT_MS. */
-  lookupConnect: (c: StoredConnection): Connector => {
+  /**
+   * The connector of a lookup connection (spec 2026-12-01 §5) for one lookup: its statements stop after
+   * `statementTimeoutMs`, the lookup's own timeout (`timeoutSeconds`, 60 s when left out) and a little more (lookup.ts).
+   * The lookups run outside every transaction on the worker's pool (a page's before its write, a file's before its
+   * transaction), so neither JOB_STATEMENT_TIMEOUT_MS nor idle-in-transaction bounds them.
+   */
+  lookupConnect: (c: StoredConnection, statementTimeoutMs: number): Connector => {
     const o = c.options as { tls: boolean; connectTimeoutSeconds: number };
     return connectorFor(c.engine as DbEngine, JSON.parse(decryptSecret(c.secretEnc)) as Secret, {
-      tls: o.tls, connectTimeoutSeconds: o.connectTimeoutSeconds, statementTimeoutMs: loadWorkerConfig(process.env).LOOKUP_TIMEOUT_MS,
+      tls: o.tls, connectTimeoutSeconds: o.connectTimeoutSeconds, statementTimeoutMs,
     });
   },
 };
@@ -139,7 +144,9 @@ async function load(tx: InTx, s: Scope): Promise<Loaded | null> {
  */
 function runnerOf(l: Loaded): LookupRunner | null {
   if (!l.spec.lookups?.length) return null;
-  return lookupRunner(l.spec, new Map([...l.lookupConns].map(([id, c]): [string, LookupConnection] => [id, { engine: c.engine as LookupEngine, connect: () => ingestHooks.lookupConnect(c) }])), { guard: true });
+  return lookupRunner(l.spec, new Map([...l.lookupConns].map(([id, c]): [string, LookupConnection] => [id, {
+    engine: c.engine as LookupEngine, connectSeconds: (c.options as { connectTimeoutSeconds: number }).connectTimeoutSeconds, connect: (ms) => ingestHooks.lookupConnect(c, ms),
+  }])), { guard: true });
 }
 
 /** The lookups for `lines` (a pull's page, a snapshot's, a file's batch), in line order; undefined without lookups. */

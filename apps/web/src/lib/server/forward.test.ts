@@ -178,6 +178,17 @@ describe("forward (app/api/[...path])", () => {
     expect(seen).toHaveLength(2);
   });
 
+  it("a source version's preview (Test on the sample runs its lookups) waits 60 s for the API; another call keeps 10 s", async () => {
+    fakeApi(ok);
+    await sealCookie(jar);
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const id = "01a1f99d-6e49-73e0-b206-c1707b33b8c7";
+    const post = (p: string) => at(p, { method: "POST", headers: { "x-csrf-token": TEST_CSRF, "content-type": "application/json" }, body: JSON.stringify({ lookups: true }) });
+    expect((await post(`/api/spaces/${id}/sources/${id}/versions/${id}/preview`)).status).toBe(200);
+    expect((await post(`/api/spaces/${id}/sources/${id}/versions/${id}/submit`)).status).toBe(200);
+    expect(timeout.mock.calls.map((c) => c[0])).toEqual([60_000, 10_000]);
+  });
+
   it("CSV passes through with Content-Disposition", async () => {
     const csv = "﻿at,actor\n2026-10-20,Admin\n";
     fakeApi(() => new Response(csv, { headers: {

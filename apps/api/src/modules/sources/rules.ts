@@ -1,4 +1,5 @@
 import { fieldLabel, recordFields, type SourceSpecLike } from "@starterkit/shared/recon";
+import { LOOKUP_TEST_SECONDS, lookupTimeoutSeconds } from "@starterkit/shared/lookups";
 import type { ConnectionField, DbEngine } from "@starterkit/shared/sources";
 import { type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES } from "../ingest";
 import { specHash } from "../../kernel/versions";
@@ -11,6 +12,16 @@ export { canStep, specHash, specIssue, type VersionStep } from "../../kernel/ver
  * folder, pattern and file format are a source admin's): any difference, or nothing saved to compare with.
  */
 export const readsDifferently = (next: unknown, saved: unknown): boolean => saved == null || specHash(next) !== specHash(saved);
+
+/**
+ * Test on the sample in all (the source's own rows read, then every lookup's queries), just under the web's 60 s wait
+ * for the preview route (LOOKUP_TEST_DEADLINE_MS, packages/shared/src/body-limit.ts), so the API answers before the web
+ * gives up: each lookup query waits at most LOOKUP_TEST_SECONDS (60 s, its own timeout when that is shorter), and the
+ * whole test stops at 58 s.
+ */
+export const LOOKUP_TEST_DEADLINE_SECONDS = 58;
+/** A lookup's query timeout on Test on the sample: its own (60 s when left out), at most LOOKUP_TEST_SECONDS. */
+export const testTimeoutSeconds = (l: { timeoutSeconds?: number }): number => Math.min(lookupTimeoutSeconds(l), LOOKUP_TEST_SECONDS);
 
 const ENGINE_NAME: Record<DbEngine, string> = { postgres: "PostgreSQL", mysql: "MySQL", mssql: "SQL Server", oracle: "Oracle" };
 /** The server's version as people say it: PostgreSQL "18.6 (Homebrew)" → 18.6, MySQL "8.0.36-0ubuntu" → 8.0.36, Oracle 19.0.0.0.0 → 19c. */
