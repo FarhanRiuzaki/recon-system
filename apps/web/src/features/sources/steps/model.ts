@@ -32,7 +32,8 @@ export type Draft = {
 export type FieldErr = { id: string; reason: string } | null;
 export type Tested = { result: ConnectionTestDto; key: string };
 /** `columnsOnly`: the spec isn't complete yet, so `result` holds the columns' examples only (no records to show). */
-export type Preview = { result: SourcePreviewDto | null; error: string | null; pending: boolean; columnsOnly?: boolean };
+/** `lookup`: the error is a lookup's (its control on the Lookups step and its name), so the preview links to it. */
+export type Preview = { result: SourcePreviewDto | null; error: string | null; pending: boolean; columnsOnly?: boolean; lookup?: { id: string; name: string } };
 
 export const DEFAULT_PORT: Record<DbEngine, string> = { postgres: "5432", mysql: "3306", mssql: "1433", oracle: "1521" };
 /** A new connection starts with TLS on (REC-F2b: secure default); typing a local host turns it off until the user chooses. */
@@ -57,6 +58,59 @@ export const ctl = (path: string) => `src-${path.replace(/[^A-Za-z0-9_-]/g, "-")
 export function controlOf(path: string): string | null {
   for (let p = path; p; p = p.includes(".") ? p.slice(0, p.lastIndexOf(".")) : "") if (document.getElementById(ctl(p))) return ctl(p);
   return null;
+}
+
+/**
+ * The Lookups step's control for an error at spec path `path` (`lookups.0.columns.2` → the lookup's Columns field), or
+ * null when the path isn't a lookup's. Pure, so an error read on another step still finds its field (it opens the
+ * Lookups step there): a key's own part, a Columns entry → Columns, the form's parts, else the lookup's name.
+ */
+export function lookupControl(path: string): string | null {
+  if (path === "lookups") return "src-lookups";
+  const m = /^lookups\.(\d+)(?:\.(.+))?$/.exec(path);
+  if (!m) return null;
+  const at = (p: string) => ctl(`lookups.${m[1]}.${p}`);
+  const rest = m[2] ?? "";
+  const key = /^keys\.(\d+)(?:\.(as|from|type))?/.exec(rest);
+  if (key) return at(`keys.${key[1]}.${key[2] ?? "as"}`);
+  const match = /^form\.match(?:\.(\d+))?/.exec(rest);
+  if (match) return at(`form.match.${match[1] ?? 0}`);
+  const form = /^form\.(table|columns|where|pick)/.exec(rest);
+  if (form) return at(`form.${form[1]}`);
+  if (rest === "form") return at("form.table");
+  const own = /^(name|connection|query|required|keys|columns)\b/.exec(rest);
+  return at(own ? own[1]! : "name");
+}
+
+/** The wizard's steps by place (the Lookups step, spec 2026-12-01 §6, between Fields and mapping and Review). */
+export const STEP = { connection: 0, fields: 1, lookups: 2, review: 3 } as const;
+
+/**
+ * Where a refused spec's error at `path` is shown: a lookup's on the Lookups step at its field, whatever step is on
+ * screen (the owner, 3 Dec: an error of a later step never keeps the user from reaching that step, so Next on Fields
+ * and mapping, and Submit, open it there); any other on the step on screen, at its control when `onScreen` finds one
+ * there, else beside the buttons (id null).
+ */
+export function errorPlace(path: string, step: number, onScreen: (path: string) => string | null): { step: number; id: string | null } {
+  const lookup = lookupControl(path);
+  return lookup ? { step: STEP.lookups, id: lookup } : { step, id: onScreen(path) };
+}
+
+/**
+ * The live preview refused for a lookup's error (`path` under lookups): one line naming the lookup, and where it is,
+ * so Fields and mapping links to it instead of a general "The preview stopped"; null for any other path.
+ */
+export function previewLookupError(path: string, s: Pick<SourceSpec, "lookups">): { error: string; lookup: { id: string; name: string } } | null {
+  const id = lookupControl(path);
+  if (!id) return null;
+  const i = Number(/^lookups\.(\d+)/.exec(path)?.[1] ?? 0);
+  const name = s.lookups?.[i]?.name ?? `${i + 1}`;
+  return { error: `The preview can't use lookup ${name} until its error is fixed.`, lookup: { id, name } };
+}
+
+/** The step list's marks: done before `step` (step 1 too for a maker, who can't change it), current, and "Needs attention" on a step holding an error. */
+export function stepStatuses(n: number, step: number, admin: boolean, attention: readonly number[] = []): ("current" | "done" | "todo" | "error")[] {
+  return Array.from({ length: n }, (_, i) => (i === step ? "current" : attention.includes(i) ? "error" : i < step || (i === 0 && !admin) ? "done" : "todo"));
 }
 
 /**

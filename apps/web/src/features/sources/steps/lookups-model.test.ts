@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { SourceSpec } from "@starterkit/shared/contracts/sources";
+import type { SourceLookup, SourceSpec } from "@starterkit/shared/contracts/sources";
 import { formStillWrites } from "@starterkit/shared/lookups";
-import { lookupProblems, newLookup, removeLookup, renameLookup, rowOf, rowRef, setUse, lookupUseOf, withForm } from "./lookups-model";
-import { ctl, mappingProblems } from "./model";
+import {
+  identProblem, KEY_NO_REASON, lookupErrorLabel, lookupProblems, newLookup, normIdent, plainSql, removeLookup, renameLookup, rowOf, rowRef, setUse, syncLookup, lookupUseOf, withForm,
+} from "./lookups-model";
+import { ctl, errorPlace, lookupControl, mappingProblems, previewLookupError, STEP, stepStatuses } from "./model";
 
 const spec = (o: Partial<SourceSpec> = {}): SourceSpec => ({
   fields: [{ name: "auth_code", type: "string", nullable: true, trim: true }, { name: "amount", type: "decimal", nullable: false, trim: true }, { name: "event_time", type: "datetime", nullable: false, trim: true }],
@@ -59,5 +61,142 @@ describe("renaming and removing a lookup take what reads it along", () => {
     expect([lookupUseOf(s, "otorisasi", "auth_by"), s.mapping.ext_ref, s.mapping.attrs]).toEqual(["ext_ref", { field: "lookup.otorisasi.auth_by" }, {}]);
     s = setUse(s, "otorisasi", "auth_by", "");
     expect([lookupUseOf(s, "otorisasi", "auth_by"), s.mapping.ext_ref]).toEqual(["", undefined]);
+  });
+});
+
+// the owner's lookup (3 Dec): find auth_system by auth code, card number and transaction date
+const OWNER_SQL = `SELECT k._k, MAX(t.auth_system) AS auth_system
+FROM :keys k
+JOIN dbo.auth_log t ON t.auth_code = k.auth_code AND t.card_no = k.card_number
+WHERE t.tran_date = k.tran_date
+GROUP BY k._k`;
+const owner = (o: Partial<SourceSpec> = {}): SourceSpec => spec({
+  fields: [
+    { name: "auth_code", type: "string", nullable: true, trim: true }, { name: "card_number", type: "string", nullable: true, trim: true },
+    { name: "tran_date", type: "date", nullable: false, trim: true }, { name: "amount", type: "decimal", nullable: false, trim: true },
+  ],
+  mapping: { business_date: { field: "tran_date" }, attrs: {} }, ...o,
+});
+const sqlLookup = (query: string, keys: SourceLookup["keys"] = [{ as: "auth_code", from: "row.auth_code" }], columns: string[] = []): SourceLookup =>
+  ({ name: "otorisasi", connection: "00000000-0000-4000-8000-000000000001", keys, query, columns, required: true });
+
+describe("errors point to their field (owner, 3 Dec: the preview showed a lookup's error on the wrong step, without its field)", () => {
+  it("a contract path under lookups[i] maps to its control on the Lookups step", () => {
+    expect([
+      lookupControl("lookups.0.keys.1.as"), lookupControl("lookups.0.keys.2.from"), lookupControl("lookups.0.keys.1"), lookupControl("lookups.1.columns.0"),
+      lookupControl("lookups.0.name"), lookupControl("lookups.0.query"), lookupControl("lookups.0.connection"), lookupControl("lookups.0"), lookupControl("lookups.0.form.match"),
+      lookupControl("lookups"), lookupControl("mapping.ext_ref"),
+    ]).toEqual([
+      ctl("lookups.0.keys.1.as"), ctl("lookups.0.keys.2.from"), ctl("lookups.0.keys.1.as"), ctl("lookups.1.columns"),
+      ctl("lookups.0.name"), ctl("lookups.0.query"), ctl("lookups.0.connection"), ctl("lookups.0.name"), ctl("lookups.0.form.match.0"),
+      "src-lookups", null,
+    ]);
+  });
+
+  it("a lookup's error opens the Lookups step from Fields and mapping and from Review: it never blocks reaching its step", () => {
+    const none = () => null;
+    expect(errorPlace("lookups.0.columns.0", STEP.fields, none)).toEqual({ step: STEP.lookups, id: ctl("lookups.0.columns") });
+    expect(errorPlace("lookups.0.keys.1.as", STEP.review, none)).toEqual({ step: STEP.lookups, id: ctl("lookups.0.keys.1.as") });
+    // any other error stays on the step on screen, at its control or beside the buttons
+    expect(errorPlace("mapping.ext_ref", STEP.fields, (p) => ctl(p))).toEqual({ step: STEP.fields, id: ctl("mapping.ext_ref") });
+    expect(errorPlace("keep.0", STEP.lookups, none)).toEqual({ step: STEP.lookups, id: null });
+  });
+
+  it("the step list marks the Lookups step as needing attention while it holds an error", () => {
+    expect(stepStatuses(4, STEP.fields, true, [STEP.lookups])).toEqual(["done", "current", "error", "todo"]);
+    expect(stepStatuses(4, STEP.lookups, true, [STEP.lookups])).toEqual(["done", "done", "current", "todo"]);
+  });
+
+  it("the Fields and mapping preview names the lookup in one line and links to it, never the generic message", () => {
+    const s = owner({ lookups: [sqlLookup(OWNER_SQL)] });
+    const e = previewLookupError("lookups.0.columns.0", s)!;
+    expect(e).toEqual({ error: "The preview can't use lookup otorisasi until its error is fixed.", lookup: { id: ctl("lookups.0.columns"), name: "otorisasi" } });
+    expect(e.error).not.toMatch(/The preview stopped|Use a-z/);
+    expect(previewLookupError("mapping.ext_ref", s)).toBeNull();
+  });
+
+  it("the error summary names the lookup and the part", () => {
+    const s = owner({ lookups: [sqlLookup(OWNER_SQL)] });
+    expect([lookupErrorLabel(s, ctl("lookups.0.keys.1.as")), lookupErrorLabel(s, ctl("lookups.0.columns")), lookupErrorLabel(s, ctl("lookups.0.keys.0.from"))])
+      .toEqual(["Lookup otorisasi, key 2 (as)", "Lookup otorisasi, columns", "Lookup otorisasi, key 1 (row value)"]);
+  });
+});
+
+describe("names as typed: trimmed, lower case, _k refused, the contract's rule", () => {
+  it("drops every hidden character a paste brings (spaces of any kind, line breaks, zero-width ones) and lower-cases", () => {
+    expect([normIdent(" Auth_System "), normIdent("CARD_NUMBER\t"), normIdent("tran_date\u00a0"), normIdent("\ufeffauth\u200b_code\r\n"), normIdent("a\u2060b\u202f")])
+      .toEqual(["auth_system", "card_number", "tran_date", "auth_code", "ab"]);
+  });
+  it("a hidden character still in a stored name is named where it is", () => {
+    expect(identProblem("auth_code\u200b")).toBe('"auth_code⎵" has a hidden character at the end. Type the name again: use a-z, 0-9 and _ in lower case, starting with a letter.');
+    expect(identProblem("card\u00a0number")).toBe('"card⎵number" has a hidden character after "card". Type the name again: use a-z, 0-9 and _ in lower case, starting with a letter.');
+    // the owner's report: a stored key whose as looks right ends the summary line on that key row
+    const l = sqlLookup(OWNER_SQL, [{ as: "auth_code", from: "row.auth_code" }, { as: "card_number\u200b", from: "row.card_number" }]);
+    const s = owner({ lookups: [{ ...l, name: "lookup_1", form: { table: "dbo.auth_log", match: ["auth_code", "card_number"], columns: [], pick: "one" } }] });
+    const p = lookupProblems(s).find((x) => x.id === ctl("lookups.0.keys.1.as"))!;
+    expect(`${lookupErrorLabel(s, p.id)}: ${p.reason}`).toBe('Lookup lookup_1, key 2 (as): "card_number⎵" has a hidden character at the end. Type the name again: use a-z, 0-9 and _ in lower case, starting with a letter.');
+  });
+  it("a query pasted with no-break or zero-width characters is made plain, its keys read clean", () => {
+    expect(plainSql("SELECT\u00a0k._k FROM :keys k WHERE t.a = k.auth_code\u200b")).toBe("SELECT k._k FROM :keys k WHERE t.a = k.auth_code");
+    const s = syncLookup(owner({ lookups: [sqlLookup("SELECT k._k FROM :keys k JOIN t ON t.a = k.auth_code\u200b AND t.b = k.card_number\u00a0")] }), 0);
+    expect([s.lookups![0]!.query, s.lookups![0]!.keys.map((k) => k.as)]).toEqual(["SELECT k._k FROM :keys k JOIN t ON t.a = k.auth_code AND t.b = k.card_number ", ["auth_code", "card_number"]]);
+  });
+  it("_k is refused with its own reason; another bad name with the contract's", () => {
+    expect(identProblem("_k")).toBe(KEY_NO_REASON);
+    expect(KEY_NO_REASON).toBe("_k is added by the app; leave it out.");
+    expect([identProblem("auth system"), identProblem("Auth"), identProblem("auth_system")])
+      .toEqual(['"auth⎵system" has a space after "auth". Type the name again: use a-z, 0-9 and _ in lower case, starting with a letter.', "Use a-z, 0-9 and _ in lower case, starting with a letter.", null]);
+  });
+  it("Next refuses what the save would, at the field: _k or a key among the columns, a bad key name, a name typed but not valid yet", () => {
+    const l = { ...sqlLookup(OWNER_SQL, [{ as: "auth_code", from: "row.auth_code" }, { as: "roauth code", from: "" }], ["_k", "auth_code", "auth_system"]) };
+    const p = lookupProblems(owner({ lookups: [l] }), { otorisasi: "Otorisasi 1" });
+    expect(p).toEqual([
+      { id: ctl("lookups.0.name"), reason: "Use a-z, 0-9 and _ in lower case, starting with a letter, up to 32 characters." },
+      { id: ctl("lookups.0.keys.1.as"), reason: '"roauth⎵code" has a space after "roauth". Type the name again: use a-z, 0-9 and _ in lower case, starting with a letter.' },
+      { id: ctl("lookups.0.keys.1.from"), reason: "Choose the row value to send." },
+      { id: ctl("lookups.0.columns"), reason: KEY_NO_REASON },
+    ]);
+    // the next problem of the same field shows once the first is fixed
+    expect(lookupProblems(owner({ lookups: [{ ...l, columns: ["auth_code"] }] })).find((x) => x.id === ctl("lookups.0.columns"))?.reason)
+      .toBe("auth_code is a key: the answer carries it already, so bring other columns.");
+  });
+});
+
+describe("keys and columns read from the SQL (SQL mode)", () => {
+  it("the owner's query: three keys from ON and WHERE, each from the field of its name with its type; auth_system its column", () => {
+    const s = syncLookup(owner({ lookups: [sqlLookup(OWNER_SQL, [{ as: "roauth_code", from: "row.auth_code" }])] }), 0);
+    expect(s.lookups![0]!.keys).toEqual([
+      { as: "auth_code", from: "row.auth_code" }, { as: "card_number", from: "row.card_number" }, { as: "tran_date", from: "row.tran_date", type: "date" },
+    ]);
+    expect(s.lookups![0]!.columns).toEqual(["auth_system"]);
+    expect(lookupProblems(s)).toEqual([]);
+  });
+
+  it("a k.x no field is named after is a key without a row value, flagged to choose; a decimal field sends a decimal", () => {
+    const s = syncLookup(owner({ lookups: [sqlLookup("SELECT k._k, t.v AS v FROM :keys k JOIN t ON t.ref = k.ref_no AND t.amt = k.amount")] }), 0);
+    expect(s.lookups![0]!.keys).toEqual([{ as: "ref_no", from: "" }, { as: "amount", from: "row.amount", type: "decimal" }]);
+    expect(lookupProblems(s).filter((p) => p.id.includes("keys"))).toEqual([{ id: ctl("lookups.0.keys.0.from"), reason: "Choose the row value to send." }]);
+  });
+
+  it("keeps the user's row value and type of a key still read; a key the query stops reading goes; a column that went loses its use", () => {
+    const keys = [{ as: "auth_code", from: "trim(row.auth_code)", type: "text" as const }, { as: "card_number", from: "row.card_number" }];
+    let s = setUse(owner({ lookups: [sqlLookup(OWNER_SQL, keys, ["auth_system", "branch"])] }), "otorisasi", "branch", "attr");
+    s = syncLookup({ ...s, lookups: [{ ...s.lookups![0]!, query: "SELECT k._k, t.auth_system FROM :keys k JOIN t ON t.a = k.auth_code" }] }, 0);
+    expect(s.lookups![0]!.keys).toEqual([{ as: "auth_code", from: "trim(row.auth_code)", type: "text" }]);
+    expect([s.lookups![0]!.columns, s.mapping.attrs]).toEqual([["auth_system"], {}]);
+  });
+
+  it("an item without a name keeps the columns typed beside it; a query naming no key yet keeps the keys; the form is left alone", () => {
+    const s = syncLookup(owner({ lookups: [sqlLookup("SELECT k._k, t.* FROM :keys k JOIN t ON t.a = k.auth_code", undefined, ["typed_col"])] }), 0);
+    expect(s.lookups![0]!.columns).toEqual(["typed_col"]);
+    const early = owner({ lookups: [sqlLookup("SELECT ", [{ as: "auth_code", from: "row.auth_code" }])] });
+    expect(syncLookup(early, 0).lookups![0]!.keys).toEqual([{ as: "auth_code", from: "row.auth_code" }]);
+    const form = owner({ lookups: [{ ...newLookup(owner()), query: "SELECT k._k FROM :keys k WHERE k.other = 1" }] });
+    expect(syncLookup(form, 0)).toBe(form);
+  });
+
+  it("nothing to change answers the same spec (no edit, no save)", () => {
+    const s = syncLookup(owner({ lookups: [sqlLookup(OWNER_SQL)] }), 0);
+    expect(syncLookup(s, 0)).toBe(s);
   });
 });

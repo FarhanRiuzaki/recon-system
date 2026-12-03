@@ -101,6 +101,8 @@ export type FieldsStepProps = {
   coreHint: Partial<Record<SuggestedCore, string>>;
   /** Where the mapper's own preview reads from (the wizard's source and the detected sample). */
   mapperPreview: { spaceId: string; ids: { sourceId: string; versionId: string } | null; sampleId: string | null };
+  /** Opens the Lookups step at a control: the preview's link when a lookup's error stops it (undefined before the draft exists). */
+  onOpenLookup?: (id: string) => void;
 };
 
 /**
@@ -650,7 +652,7 @@ function PreviewPanel(p: FieldsStepProps) {
             </Button>
           </span>
         )}
-        <PreviewResult preview={p.preview} file={file} />
+        <PreviewResult preview={p.preview} file={file} onOpenLookup={p.onOpenLookup} />
         {!r && !p.preview.error && !p.preview.pending && (
           <p className="text-body-sm text-fg-3">{p.onPreview
             ? "The preview pulls up to 200 rows from the source and updates as you change things."
@@ -662,12 +664,19 @@ function PreviewPanel(p: FieldsStepProps) {
 }
 
 /** The preview's counts, its first records and its quarantined lines with a reason per column. Shared with the version page. */
-export function PreviewResult({ preview, file }: { preview: Preview; file: boolean }) {
+export function PreviewResult({ preview, file, onOpenLookup }: { preview: Preview; file: boolean; onOpenLookup?: (id: string) => void }) {
   const r = preview.result;
+  const lookup = preview.lookup;
   return (
     <div aria-busy={preview.pending || undefined} className="grid gap-3">
       {/* while a new preview runs, the last one's failure goes: a failure never stands beside a spinner */}
-      {preview.pending ? <Notice tone="progress" live>Updating the preview</Notice> : preview.error && <Notice tone="warn" live>{preview.error}</Notice>}
+      {preview.pending ? <Notice tone="progress" live>Updating the preview</Notice> : preview.error && (
+        <Notice tone="warn" live>
+          {preview.error}
+          {/* a lookup's error is fixed on its own step: the link opens it at the field */}
+          {lookup && onOpenLookup && <> <Button type="button" variant="link" size="sm" onClick={() => onOpenLookup(lookup.id)}>Fix lookup {lookup.name}</Button></>}
+        </Notice>
+      )}
       {r && !preview.columnsOnly && (
         <>
           <p role="status" className="text-body-sm text-fg">

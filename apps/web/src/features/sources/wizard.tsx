@@ -28,11 +28,11 @@ import { type CatalogTable, credKey, goneBlocked, goneFields, IDLE, type ListSta
 import { suggestCore, withUnit } from "./steps/core-suggest";
 import { ConnectionStep } from "./steps/connection";
 import { previewBody } from "./use-spec-preview";
-import { focusControl } from "./steps/reveal";
+import { focusControl, focusSoon } from "./steps/reveal";
 import { storedSampleRead } from "./steps/file-read-model";
 import {
-  amountProblems, buildSpec, closeConnection, type Column, connBody, connChanged, connectionProblems, connKey, controlOf, ctl, type Draft, EMPTY_CONN, emptySpec, FIELD_CONTROL, type FieldErr, fitLookback, mappingProblem, type Preview, pullProblems,
-  saveAndClose, type Tested, watermarkKind, watermarkProblems,
+  amountProblems, buildSpec, closeConnection, type Column, connBody, connChanged, connectionProblems, connKey, controlOf, ctl, type Draft, EMPTY_CONN, emptySpec, errorPlace, FIELD_CONTROL, type FieldErr, fitLookback, mappingProblem, type Preview, previewLookupError, pullProblems,
+  saveAndClose, STEP, stepStatuses, type Tested, watermarkKind, watermarkProblems,
 } from "./steps/model";
 import { discardConfirm } from "./discard-dialog";
 import {
@@ -42,7 +42,7 @@ import {
 const STEPS = ["Connection", "Fields and mapping", "Lookups", "Review and submit"] as const;
 const NEXT = ["Next: fields and mapping", "Next: lookups", "Next: review", "Submit for approval"] as const;
 /** The steps by name (the Lookups step, spec 2026-12-01 §6, sits between Fields and mapping and Review). */
-const FIELDS = 1, LOOKUPS = 2, REVIEW = 3;
+const { fields: FIELDS, lookups: LOOKUPS, review: REVIEW } = STEP;
 const DESCRIPTION = (space: string) => [
   `Recons in ${space} read from this source.`,
   "Check what was detected, fix types and formats, and say which columns the recon uses. The preview updates as you change things.",
@@ -213,6 +213,15 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
   const [preview, setPreview] = useState<Preview>({ result: null, error: null, pending: false });
   const [problems, setProblems] = useState<Record<string, string>>({});
   const [fieldErr, setFieldErr] = useState<FieldErr>(null);
+  /**
+   * A lookup's error the API answered (a save or the live preview, on any step): kept on its Lookups field until the
+   * lookups change or a save or preview passes, and the step list marks the step meanwhile.
+   */
+  const [lookupErr, setLookupErr] = useState<FieldErr>(null);
+  /** Lookup names as typed, by the name stored, while they aren't valid yet (the spec keeps the last valid one). */
+  const [typedLookupNames, setTypedLookupNames] = useState<Record<string, string>>({});
+  /** The control to focus once the next step is on screen, instead of its heading (an error's link opened the step). */
+  const focusAfter = useRef<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   // the pickers (REC-F2a): what the source database lists for the login, read after a passing test
   const [names, setNames] = useState<ListState<{ items: string[]; truncated: boolean }>>(IDLE);
@@ -262,7 +271,19 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
   const dropNew = () => { try { localStorage.removeItem(newKey); } catch { /* nothing */ } };
 
   const set = (fn: (d: Draft) => Draft) => { setDraft(fn); setEdited(true); };
-  const err = (id: string) => problems[id] ?? (fieldErr?.id === id ? fieldErr.reason : undefined);
+  const err = (id: string) => problems[id] ?? (fieldErr?.id === id ? fieldErr.reason : undefined) ?? (lookupErr?.id === id ? lookupErr.reason : undefined);
+  /** Every error on the Lookups step's controls, by control (its error summary). */
+  const lookupErrors = (): Record<string, string> => {
+    const all: [string, string][] = [...Object.entries(problems), ...(fieldErr ? [[fieldErr.id, fieldErr.reason] as [string, string]] : []), ...(lookupErr ? [[lookupErr.id, lookupErr.reason] as [string, string]] : [])];
+    return Object.fromEntries(all.filter(([id], i) => id.startsWith("src-lookups") && all.findIndex(([x]) => x === id) === i));
+  };
+  /** Opens the Lookups step at control `id` (an error's link on another step, or the summary on this one). */
+  const openLookup = (id: string) => {
+    if (step === LOOKUPS) { focusSoon(id); return; }
+    setProblems({});
+    focusAfter.current = id;
+    setStep(LOOKUPS);
+  };
   const file = d.kind === "file_inbox";
   const native = useMemo(() => new Map((columns ?? []).map((c) => [c.name, c.type])), [columns]);
 
@@ -271,7 +292,11 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
   // reload opens its saved draft there instead of an empty wizard at …/new.
   useEffect(() => {
     window.history.replaceState(window.history.state, "", !source && ids ? newVersionHref(spaceId, ids.sourceId, (step + 1) as 1 | 2 | 3 | 4) : `?step=${step + 1}`);
-    if (moved.current) heading.current?.focus();
+    if (moved.current) {
+      const id = focusAfter.current;
+      focusAfter.current = null;
+      if (id) focusSoon(id); else heading.current?.focus();
+    }
     moved.current = true;
   }, [step, ids, source, spaceId]);
 
@@ -281,14 +306,25 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
     if (list[0]) requestAnimationFrame(() => focusControl(list[0]!.id));
     return list.length === 0;
   };
-  /** An API error on a field: shown on its control (focused when `focus`), else beside the buttons. */
+  /**
+   * An API error on a field, shown on its control (focused when `focus`). A lookup's error opens the Lookups step at its field from any step (errorPlace: Next on Fields and mapping and
+   * Submit never keep the user from the step that holds it); another one sits on this step's control, else beside the
+   * buttons.
+   */
   const fail = (e: unknown, focus: boolean, fallback = "src-columns") => {
     const named = e instanceof ApiError ? fieldError(e.message) : null;
-    if (named) {
-      const id = controlOf(named.path) ?? fallback;
-      setFieldErr({ id, reason: named.reason });
-      if (focus) requestAnimationFrame(() => focusControl(id));
-    } else setFormError(errorText(e));
+    if (!named) { setFormError(errorText(e)); return; }
+    const place = errorPlace(named.path, step, (path) => controlOf(path) ?? (document.getElementById(fallback) ? fallback : null));
+    if (place.step === LOOKUPS && place.id) {
+      setLookupErr({ id: place.id, reason: named.reason });
+      if (step !== LOOKUPS) openLookup(place.id);
+      else if (focus) requestAnimationFrame(() => focusControl(place.id!));
+      return;
+    }
+    if (!place.id) { setFormError(fieldMessage(named, spec.fields)); return; }
+    const id = place.id;
+    setFieldErr({ id, reason: named.reason });
+    if (focus) requestAnimationFrame(() => focusControl(id));
   };
 
   const replace = !ids || !stored || connChanged(d.conn, base);
@@ -588,6 +624,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
       const result = await api<SourcePreviewDto>(sourceApi(spaceId, ids.sourceId, `/versions/${encodeURIComponent(ids.versionId)}/preview`), { method: "POST", body: JSON.stringify(body) });
       if (n !== seq.current) return;
       setFieldErr(null);
+      setLookupErr(null);
       setPreview({ result, error: null, pending: false });
       // the first preview after the columns are read: its values join the names in the suggestions (a currency column)
       const guessed = new Map(result.columns.map((c) => [c.name, c.examples]));
@@ -608,7 +645,10 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
     } catch (e) {
       if (n !== seq.current) return;
       const named = e instanceof ApiError ? fieldError(e.message) : null;
-      if (named) setFieldErr({ id: controlOf(named.path) ?? "src-columns", reason: named.reason });
+      // a lookup's error is the Lookups step's, at its field: here one line names the lookup and links to it
+      const ofLookup = named ? previewLookupError(named.path, spec) : null;
+      if (ofLookup) setLookupErr({ id: ofLookup.lookup.id, reason: named!.reason });
+      else if (named) setFieldErr({ id: controlOf(named.path) ?? "src-columns", reason: named.reason });
       // a spec still being set up (an amount without its currency) must not hide the examples every step relies on:
       // the columns are read again with the plainest mapping, and only their examples are kept (no records shown)
       let columns: SourcePreviewDto | null = null;
@@ -627,7 +667,10 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
         if (n !== seq.current) return;
       }
       if (columns && valueHint.current) { valueHint.current = false; const ex = new Map(columns.columns.map((c) => [c.name, c.examples])); setDraft((x) => withCore(x, ex)); }
-      setPreview({ result: columns, columnsOnly: !!columns, error: named ? `The preview stopped: ${fieldMessage(named, spec.fields)}` : errorText(e), pending: false });
+      setPreview({
+        result: columns, columnsOnly: !!columns, pending: false, ...(ofLookup ? { lookup: ofLookup.lookup } : {}),
+        error: ofLookup ? ofLookup.error : named ? `The preview stopped: ${fieldMessage(named, spec.fields)}` : errorText(e),
+      });
     }
   };
   // The preview is live in step 2 (owner, 21 Nov: no click needed): a moment after the last change, at once when the
@@ -661,6 +704,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
       saved.current = specKey;
       serverHash.current = v.specHash;
       dropLocal(ids.versionId);
+      setLookupErr(null);
       return true;
     } catch (e) {
       fail(e, true);
@@ -738,8 +782,11 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
       return;
     }
     if (step === LOOKUPS) {
+      // a lookup's error link opens this step from Fields and mapping without its checks: they stand before Review
+      const earlier = [mappingProblem(spec), ...amountProblems(spec)].filter((x): x is { id: string; reason: string } => !!x);
+      if (earlier.length) { setProblems(Object.fromEntries(earlier.map((x) => [x.id, x.reason]))); focusAfter.current = earlier[0]!.id; setStep(FIELDS); return; }
       // optional: with no lookup Next goes straight on; a lookup added must be complete (its connection saved)
-      if (!show((await import("./steps/lookups-model")).lookupProblems(spec))) return;
+      if (!show((await import("./steps/lookups-model")).lookupProblems(spec, typedLookupNames))) return;
       setBusy("next");
       const ok = await save();
       setBusy(null);
@@ -797,7 +844,8 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
     router.push(sourcesHref(spaceId));
   }
   const title = source ? "Edit source" : "New source";
-  const steps = STEPS.map((label, i) => ({ id: label, label, status: (i === step ? "current" : i < step || (i === 0 && !admin) ? "done" : "todo") as "current" | "done" | "todo" }));
+  const marks = stepStatuses(STEPS.length, step, admin, lookupErr ? [LOOKUPS] : []);
+  const steps = STEPS.map((label, i) => ({ id: label, label, status: marks[i]! }));
   const working = busy !== null;
 
   return (
@@ -827,11 +875,12 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
               onSample={(text, name) => { setSample(sampleHead(text)); if (name) setFileName(name); setEdited(true); }} onFileName={setFileName} onReadSample={readSample}
               businessDate={businessDate} onBusinessDate={setBusinessDate} preview={previewable || !file ? preview : { result: null, error: null, pending: false }}
               onPreview={file ? null : () => void runPreview(true)} columns={columns} canChangeReading={admin} headerHint={headerHint} typedNames={typedNames} onTypedName={typeName}
-              gone={gone} suggested={suggested} coreHint={d.hint ?? {}} mapperPreview={{ spaceId, ids, sampleId }}
+              gone={gone} suggested={suggested} coreHint={d.hint ?? {}} mapperPreview={{ spaceId, ids, sampleId }} onOpenLookup={ids ? openLookup : undefined}
               onUseHeader={() => { set((x) => (x.spec.input.kind === "file_inbox" ? { ...x, spec: { ...x.spec, fields: [], mapping: { ...x.spec.mapping, attrs: {} }, input: { ...x.spec.input, format: { ...x.spec.input.format, header: true } } } } : x)); setHeaderHint(false); }} />
           )}
           {step === LOOKUPS && ids && (
-            <LookupsStep spec={d.spec} setSpec={(fn) => set((x) => ({ ...x, spec: fn(x.spec) }))} err={err} canChange={admin} spaceId={spaceId} sourceId={ids.sourceId}
+            <LookupsStep spec={d.spec} setSpec={(fn) => { setLookupErr(null); set((x) => ({ ...x, spec: fn(x.spec) })); }} err={err} errors={lookupErrors()} onOpen={openLookup} canChange={admin} spaceId={spaceId} sourceId={ids.sourceId}
+              typedNames={typedLookupNames} onTypedName={(stored, typed) => setTypedLookupNames((t) => { const { [stored]: _drop, ...rest } = t; return typed === undefined ? rest : { ...rest, [stored]: typed }; })}
               connections={lookupConns} onConnection={(c) => setLookupConns((x) => [...x.filter((y) => y.id !== c.id), c])}
               preview={preview} onTest={previewable || !file ? () => void runPreview(false, true) : null} />
           )}

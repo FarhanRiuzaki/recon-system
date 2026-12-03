@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Combobox, type ComboOption, EmptyState, Field, InfoTip, Notice, Panel, Segmented, StatusChip, Switch } from "@starterkit/ui/ds";
+import { useEffect, useState } from "react";
+import { Combobox, type ComboOption, EmptyState, ErrorSummary, Field, InfoTip, Notice, Panel, Segmented, StatusChip, Switch } from "@starterkit/ui/ds";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -13,15 +13,18 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Textarea } from "@starterkit/ui/ui/textarea";
 import type { ConnectionTestDto, LookupConnectionDto, SourceLookup, SourcePreviewDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 import {
-  LOOKUP_ENGINES, LOOKUP_KEY_TYPE_LABEL, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, type LookupEngine, LOOKUPS_MAX, type LookupKeyType,
+  KEY_NO, LOOKUP_ENGINES, LOOKUP_KEY_TYPE_LABEL, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, type LookupEngine, LOOKUPS_MAX, type LookupKeyType,
 } from "@starterkit/shared/lookups";
 import { CONNECT_TIMEOUT_DEFAULT } from "@starterkit/shared/sources";
 import { api, errorText } from "@/lib/client/api";
 import { type StatusMeaning, statusTone } from "@/lib/shared/categories";
-import { lookupServers } from "../spec-draft";
+import { lookupServers, TYPE_LABEL } from "../spec-draft";
 import { sourceApi } from "../use-sources";
 import { ctl, type Preview } from "./model";
-import { attrFor, identOf, LOOKUP_USES, type LookupUse, newLookup, removeLookup, renameLookup, rowFields, rowOf, rowRef, setUse, storedAs, lookupUseOf, withForm } from "./lookups-model";
+import {
+  attrFor, identOf, KEY_NO_REASON, plainSql, lookupErrorLabel, lookupProblems, LOOKUP_USES, type LookupUse, lookupUseOf, newLookup, normIdent, removeLookup, renameLookup, rowFields, rowOf, rowRef,
+  setUse, storedAs, syncLookup, withForm,
+} from "./lookups-model";
 
 const ENGINE_LABEL: Record<LookupEngine, string> = { postgres: "PostgreSQL", mssql: "SQL Server" };
 const DEFAULT_PORT: Record<LookupEngine, string> = { postgres: "5432", mssql: "1433" };
@@ -33,6 +36,14 @@ export type LookupsStepProps = {
   spec: SourceSpec;
   setSpec: (fn: (s: SourceSpec) => SourceSpec) => void;
   err: (id: string) => string | undefined;
+  /** Every error on this step's controls from Next or the API, by control: the error summary at the top lists them. */
+  errors: Record<string, string>;
+  /** Focuses a control of this step (the summary's links). */
+  onOpen: (id: string) => void;
+  /** Lookup names as typed, by the name stored, while they aren't valid yet (the spec keeps the last valid one). */
+  typedNames: Record<string, string>;
+  /** A name as typed for the lookup stored as `stored` (undefined: none pending, the stored one stands). */
+  onTypedName: (stored: string, typed: string | undefined) => void;
   /** A source admin changes the lookups (they read other databases, as the source's own reading is theirs); anyone else reads them. */
   canChange: boolean;
   spaceId: string;
@@ -45,19 +56,32 @@ export type LookupsStepProps = {
   onTest: (() => void) | null;
 };
 
+/** How long after the last keystroke a query's keys and columns are read again. */
+const SYNC_DELAY_MS = 400;
+
 /**
  * Step 3, Lookups (spec 2026-12-01 §6): optional. Each lookup asks another database, per row, by a key of the row's
  * values, and filters the rows (no match = skipped) or completes them with its columns. A lookup names its own
- * connection (saved here, kept by the source), the keys it sends, the SQL it runs (written by the form, or edited by
- * hand), and whether a row without a match is skipped. "Test on the sample" runs them on the preview's rows.
+ * connection (saved here, kept by the source), the SQL it runs (written by the form, or by hand: then its keys and
+ * columns are read from it), and whether a row without a match is skipped. "Test on the sample" runs them on the
+ * preview's rows. A field is checked when it is left, by the contract's rules, and every error of Next or the API
+ * stands at its field, listed by the summary at the top.
  */
 export function LookupsStep(p: LookupsStepProps) {
   const { spec, setSpec, canChange } = p;
   const list = spec.lookups ?? [];
   const add = () => setSpec((s) => ({ ...s, lookups: [...(s.lookups ?? []), newLookup(s)] }));
   const full = list.length >= LOOKUPS_MAX;
+  // checked as the user leaves a field, then as they type in it (the same rules as Next and the save)
+  const [left, setLeft] = useState<ReadonlySet<string>>(new Set());
+  const leave = (id: string) => setLeft((x) => (x.has(id) ? x : new Set(x).add(id)));
+  const live = Object.fromEntries(lookupProblems(spec, p.typedNames).map((x) => [x.id, x.reason]));
+  const err = (id: string) => p.err(id) ?? (left.has(id) ? live[id] : undefined);
+  const summary = Object.fromEntries(Object.entries(p.errors).map(([id, why]) => [id.slice("src-".length), why]));
+  const labels = Object.fromEntries(Object.keys(p.errors).map((id) => [id.slice("src-".length), lookupErrorLabel(spec, id)]));
   return (
-    <div className="grid gap-section">
+    <div id="src-lookups" tabIndex={-1} className="grid gap-section outline-none">
+      <ErrorSummary errors={summary} idPrefix="src" labels={labels} />
       <Panel title="Lookups" description={list.length ? `${list.length} of ${LOOKUPS_MAX} · asked per row, while the rows are read` : "Optional · no lookups: every row is read as it comes"}
         actions={canChange && list.length > 0 && (
           <Button type="button" variant="create" size="sm" onClick={add} disabled={full} title={full ? `A source takes ${LOOKUPS_MAX} lookups at most.` : undefined}><Icon icon={AddIcon} />Add a lookup</Button>
@@ -76,7 +100,7 @@ export function LookupsStep(p: LookupsStepProps) {
           </p>
         )}
       </Panel>
-      {list.map((l, i) => <LookupCard key={i} i={i} l={l} {...p} />)}
+      {list.map((l, i) => <LookupCard key={i} i={i} l={l} {...p} err={err} leave={leave} />)}
       {list.length > 0 && <TestPanel {...p} />}
     </div>
   );
@@ -89,37 +113,144 @@ const connOf = (c: LookupConnectionDto | undefined): Conn => (c ? {
   password: "", tls: c.options.tls, connectTimeoutSeconds: c.options.connectTimeoutSeconds,
 } : EMPTY);
 
-function LookupCard({ i, l, spec, setSpec, err, canChange, spaceId, sourceId, connections, onConnection }: LookupsStepProps & { i: number; l: SourceLookup }) {
+/** A row value's type beside it in the picker: the field's, or Computed for a computed column. */
+const typeHint = (s: SourceSpec, name: string) => { const t = s.fields.find((f) => f.name === name)?.type; return t ? TYPE_LABEL[t] : "Computed"; };
+
+/** Columns typed into a Columns field: each as the lookup names it (`norm`), `_k` refused with its reason, each once. */
+function typedColumns(values: readonly string[], norm: (v: string) => string): { columns: string[]; refused: string | null } {
+  const all = values.map(norm).filter(Boolean);
+  const columns = [...new Set(all.filter((c) => c.toLowerCase() !== KEY_NO))];
+  return { columns, refused: columns.length < new Set(all).size ? KEY_NO_REASON : null };
+}
+
+function LookupCard({ i, l, spec, setSpec, err, leave, canChange, spaceId, sourceId, connections, onConnection, typedNames, onTypedName }: LookupsStepProps & {
+  i: number; l: SourceLookup; leave: (id: string) => void;
+}) {
   const at = (path: string) => ctl(`lookups.${i}.${path}`);
   const set = (fn: (l: SourceLookup) => SourceLookup) => setSpec((s) => ({ ...s, lookups: (s.lookups ?? []).map((x, j) => (j === i ? fn(x) : x)) }));
   const stored = connections.find((c) => c.id === l.connection);
   const servers = lookupServers(connections);
-  const [nameText, setNameText] = useState(l.name);
-  // the name as stored changed elsewhere (a lookup removed above this one moves this card up): the field follows it
-  const [named, setNamed] = useState(l.name);
-  if (named !== l.name) { setNamed(l.name); setNameText(l.name); }
+  const nameText = typedNames[l.name] ?? l.name;
+  const [refused, setRefused] = useState<string | null>(null);
   const mode = l.form ? "form" : "sql";
-  const fields: ComboOption[] = rowFields(spec).map((n) => ({ value: n, label: n }));
+  // SQL mode: the keys and columns are read from the query a moment after the last keystroke (and at once when it is
+  // left, and when the step opens on a stored draft); a read that changes nothing changes nothing
+  const sync = () => { if (canChange && !l.form && syncLookup(spec, i) !== spec) setSpec((s) => syncLookup(s, i)); };
+  useEffect(() => {
+    if (!canChange || l.form) return;
+    const t = setTimeout(sync, SYNC_DELAY_MS);
+    return () => clearTimeout(t);
+    // the query (and the mode) is what is read
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [l.query, mode, canChange]);
+  const fields: ComboOption[] = rowFields(spec).map((n) => ({ value: rowRef(n), label: rowRef(n), hint: typeHint(spec, n) }));
   const setKeys = (keys: SourceLookup["keys"], match?: string[]) => set((x) => {
     const next = { ...x, keys };
     return x.form ? withForm(next, { ...x.form, match: match ?? keys.map((k, j) => x.form!.match[j] ?? rowOf(k.from) ?? k.as) }) : next;
   });
   const columnsOf = (cols: string[]) => cols.map((c) => ({ value: c, label: c }));
 
+  const keysPart = (
+    <section aria-labelledby={`${at("keys")}-title`} className="grid gap-3">
+      <h3 id={`${at("keys")}-title`} className="text-title-3 text-fg">Keys sent</h3>
+      <p className="text-body-sm text-fg-2">
+        {l.form
+          ? <>The row values the lookup finds its row by, in order. Its query reads them from <code className="font-mono text-mono">:keys</code>, one column each.</>
+          : <>Read from the query: each <code className="font-mono text-mono">k.&lt;name&gt;</code> it uses is a key. Check the row value each one sends, and its type.</>}
+      </p>
+      <ol id={at("keys")} tabIndex={-1} className="grid gap-2 outline-none">
+        {l.keys.map((k, j) => {
+          const why = err(at(`keys.${j}.as`)) ?? err(at(`keys.${j}.from`)) ?? err(at(`keys.${j}.type`)) ?? err(ctl(`lookups.${i}.keys.${j}`));
+          return (
+            <li key={j} className="grid gap-1">
+              <div className="grid gap-2 rounded-md bg-tray px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto] md:items-center">
+                <Input id={at(`keys.${j}.as`)} aria-label={`Key ${j + 1}: column name in :keys`} className="font-mono" value={k.as} autoComplete="off" spellCheck={false}
+                  readOnly={!l.form} title={!l.form ? `Named by the query: k.${k.as}` : undefined} onBlur={() => leave(at(`keys.${j}.as`))}
+                  onChange={(e) => setKeys(l.keys.map((x, m) => (m === j ? { ...x, as: normIdent(e.target.value) } : x)))} />
+                <Combobox id={at(`keys.${j}.from`)} label={`Key ${j + 1}: row value sent`} options={fields} value={k.from ? { value: k.from, label: k.from } : null}
+                  placeholder="Choose the row value" onBlur={() => leave(at(`keys.${j}.from`))}
+                  onCreate={(text) => ({ value: text.trim(), label: text.trim() })}
+                  onChange={(o) => setKeys(l.keys.map((x, m) => (m === j ? { ...x, from: o?.value ?? "", ...(l.form && o && (x.as.startsWith("key") || !x.as) ? { as: identOf(rowOf(o.value) ?? x.as) } : {}) } : x)))} />
+                <Select id={at(`keys.${j}.type`)} aria-label={`Key ${j + 1}: sent as`} value={k.type ?? "text"} onChange={(e) => setKeys(l.keys.map((x, m) => (m === j ? withType(x, e.target.value as LookupKeyType) : x)))}>
+                  {LOOKUP_KEY_TYPES.map((t) => <option key={t} value={t}>{LOOKUP_KEY_TYPE_LABEL[t]}</option>)}
+                </Select>
+                {l.form ? (
+                  <Button type="button" variant="remove" size="icon-sm" aria-label={`Remove key ${j + 1}`} disabled={l.keys.length === 1}
+                    onClick={() => setKeys(l.keys.filter((_, m) => m !== j), l.form?.match.filter((_, m) => m !== j))}><Icon icon={RemoveIcon} /></Button>
+                ) : <span aria-hidden="true" />}
+              </div>
+              {why ? <p role="alert" className="text-caption text-down-ink">{why}</p>
+                : !k.from.trim() && <p className="text-caption text-degraded-ink">No field of this source is named {k.as}. Choose the row value to send.</p>}
+            </li>
+          );
+        })}
+      </ol>
+      {canChange && l.form && l.keys.length < LOOKUP_KEYS_MAX && (
+        <span><Button type="button" variant="create" size="sm" onClick={() => {
+          const used = new Set(l.keys.map((k) => rowOf(k.from)));
+          const next = rowFields(spec).find((n) => !used.has(n)) ?? rowFields(spec)[0] ?? "key";
+          setKeys([...l.keys, { as: identOf(next, `key_${l.keys.length + 1}`), from: rowRef(next) }]);
+        }}><Icon icon={AddIcon} />Add a key</Button></span>
+      )}
+    </section>
+  );
+
+  const queryPart = (
+    <section aria-labelledby={`${at("query")}-title`} className="grid gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 id={`${at("query")}-title`} className="text-title-3 text-fg">What it asks</h3>
+        {l.form ? (
+          <Segmented label="Write the lookup with" value={mode} options={[{ value: "form", label: "Form" }, { value: "sql", label: "SQL" }]}
+            onChange={(m) => { if (m === "sql") set((x) => ({ ...x, form: undefined })); }} />
+        ) : (
+          <span className="text-caption text-fg-3">Written in SQL</span>
+        )}
+      </div>
+      {l.form ? <FormPart l={l} at={at} err={err} leave={leave} set={set} columnsOf={columnsOf} refused={refused} onRefused={setRefused} /> : (
+        <>
+          <Field id={at("query")} label="Query" required error={err(at("query"))}
+            note={`One SELECT reading :keys as a table k, answering k._k and the columns it brings, one row per key: SELECT k._k, MAX(t.auth_by) AS auth_by FROM :keys k JOIN dbo.auth_log t ON t.auth_code = k.auth_code GROUP BY k._k.`}>
+            <Textarea id={at("query")} rows={7} className="font-mono text-mono" value={l.query} spellCheck={false}
+              onBlur={() => { leave(at("query")); sync(); }} onChange={(e) => { const q = plainSql(e.target.value); set((x) => ({ ...x, query: q })); }} />
+          </Field>
+          <Field id={at("columns")} label="Columns it brings" error={err(at("columns")) ?? refused ?? undefined}
+            note="Read from the query's SELECT list, k._k and the keys left out. Name an expression with AS to list it. None: the lookup only tells whether a row matches.">
+            <Combobox multiple id={at("columns")} label="Columns it brings" options={[]} value={columnsOf(l.columns)} placeholder="Type a column name and press Enter"
+              onBlur={() => leave(at("columns"))} onCreate={(text) => ({ value: normIdent(text), label: normIdent(text) })}
+              onChange={(v) => { const t = typedColumns(v.map((o) => o.value), normIdent); setRefused(t.refused); set((x) => ({ ...x, columns: t.columns })); }} />
+          </Field>
+          {canChange && <p className="text-caption text-fg-3">The form can&rsquo;t show a query edited by hand. Remove the lookup and add it again to start from the form.</p>}
+        </>
+      )}
+      {mode === "form" && (
+        <>
+          <details id={at("query")} tabIndex={-1} open={!!err(at("query"))} className="rounded-md bg-tray px-3 py-2 outline-none">
+            <summary className="cursor-pointer text-body-sm text-fg-2">The SQL the form writes</summary>
+            <pre className="mt-2 overflow-x-auto whitespace-pre font-mono text-mono text-fg-2 scroll-quiet">{l.query}</pre>
+          </details>
+          {err(at("query")) && <p role="alert" className="text-body-sm text-down-ink">{err(at("query"))}</p>}
+        </>
+      )}
+    </section>
+  );
+
   return (
     <Panel title={`Lookup ${l.name}`} description={stored ? servers.get(stored.id) : "Its connection isn't saved yet"}
       actions={canChange && (
         // an edit of the draft, as removing a condition (Rows to load): nothing stored goes; Leave or Back keeps the saved draft
-        <Button type="button" variant="remove" size="icon-sm" aria-label={`Remove lookup ${l.name}`} title={`Remove lookup ${l.name}`} onClick={() => setSpec((s) => removeLookup(s, l.name))}><Icon icon={RemoveIcon} /></Button>
+        <Button type="button" variant="remove" size="icon-sm" aria-label={`Remove lookup ${l.name}`} title={`Remove lookup ${l.name}`} onClick={() => { onTypedName(l.name, undefined); setSpec((s) => removeLookup(s, l.name)); }}><Icon icon={RemoveIcon} /></Button>
       )} bodyClassName="grid gap-5">
       <fieldset disabled={!canChange} className="grid min-w-0 gap-5">
         <div className="grid gap-4 md:grid-cols-2">
-          <Field id={at("name")} label="Name" required error={err(at("name"))} note={`Conditions and stored values read it as lookup.${l.name}.<column>.`}>
-            <Input id={at("name")} value={nameText} className="font-mono" autoComplete="off" spellCheck={false}
+          <Field id={at("name")} label="Name" required error={err(at("name"))} note={`Conditions and stored values read it as lookup.${LOOKUP_NAME.test(nameText) ? nameText : l.name}.<column>.`}>
+            <Input id={at("name")} value={nameText} className="font-mono" autoComplete="off" spellCheck={false} onBlur={() => leave(at("name"))}
               onChange={(e) => {
-                const v = e.target.value.toLowerCase();
-                setNameText(v);
-                if (/^[a-z][a-z0-9_]{0,31}$/.test(v) && !(spec.lookups ?? []).some((x, j) => j !== i && x.name === v)) setSpec((s) => renameLookup(s, l.name, v));
+                const v = normIdent(e.target.value);
+                const free = !(spec.lookups ?? []).some((x, j) => j !== i && x.name === v);
+                // a valid, free name is the lookup's at once (what reads it follows); anything else waits as typed
+                if (v === l.name || !(LOOKUP_NAME.test(v) && free)) { onTypedName(l.name, v === l.name ? undefined : v); return; }
+                onTypedName(l.name, undefined);
+                setSpec((s) => renameLookup(s, l.name, v));
               }} />
           </Field>
           <div className="grid content-start gap-2">
@@ -140,78 +271,13 @@ function LookupCard({ i, l, spec, setSpec, err, canChange, spaceId, sourceId, co
         <ConnectionPart key={l.connection || `new-${i}`} id={at("connection")} error={err(at("connection"))} stored={stored} summary={stored ? servers.get(stored.id) ?? null : null} spaceId={spaceId} sourceId={sourceId} canChange={canChange}
           onSaved={(c) => { onConnection(c); set((x) => ({ ...x, connection: c.id })); }} />
 
-        <section aria-labelledby={`${at("keys")}-title`} className="grid gap-3">
-          <h3 id={`${at("keys")}-title`} className="text-title-3 text-fg">Keys sent</h3>
-          <p className="text-body-sm text-fg-2">The row values the lookup finds its row by, in order. Its query reads them from <code className="font-mono text-mono">:keys</code>, one column each.</p>
-          <ol id={at("keys")} className="grid gap-2">
-            {l.keys.map((k, j) => {
-              const own = rowOf(k.from);
-              const why = err(at(`keys.${j}.as`)) ?? err(at(`keys.${j}.from`)) ?? err(ctl(`lookups.${i}.keys.${j}`));
-              return (
-                <li key={j} className="grid gap-1">
-                  <div className="grid gap-2 rounded-md bg-tray px-3 py-2 md:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_10rem_auto] md:items-center">
-                    <Combobox id={at(`keys.${j}.from`)} label={`Key ${j + 1}: row value`} options={fields} value={own ? { value: own, label: own } : null} placeholder="Pick a column"
-                      onChange={(o) => o && setKeys(l.keys.map((x, m) => (m === j ? { ...x, from: rowRef(o.value), as: x.as.startsWith("key") || !x.as ? identOf(o.value) : x.as } : x)))} />
-                    <Input id={at(`keys.${j}.as`)} aria-label={`Key ${j + 1}: column name in :keys`} className="font-mono" value={k.as} autoComplete="off" spellCheck={false}
-                      onChange={(e) => setKeys(l.keys.map((x, m) => (m === j ? { ...x, as: e.target.value.toLowerCase() } : x)))} />
-                    <Select aria-label={`Key ${j + 1}: sent as`} value={k.type ?? "text"} onChange={(e) => setKeys(l.keys.map((x, m) => (m === j ? withType(x, e.target.value as LookupKeyType) : x)))}>
-                      {LOOKUP_KEY_TYPES.map((t) => <option key={t} value={t}>{LOOKUP_KEY_TYPE_LABEL[t]}</option>)}
-                    </Select>
-                    <Button type="button" variant="remove" size="icon-sm" aria-label={`Remove key ${j + 1}`} disabled={l.keys.length === 1}
-                      onClick={() => setKeys(l.keys.filter((_, m) => m !== j), l.form?.match.filter((_, m) => m !== j))}><Icon icon={RemoveIcon} /></Button>
-                  </div>
-                  {why && <p role="alert" className="text-caption text-down-ink">{why}</p>}
-                </li>
-              );
-            })}
-          </ol>
-          {canChange && l.keys.length < LOOKUP_KEYS_MAX && (
-            <span><Button type="button" variant="create" size="sm" onClick={() => {
-              const used = new Set(l.keys.map((k) => rowOf(k.from)));
-              const next = rowFields(spec).find((n) => !used.has(n)) ?? rowFields(spec)[0] ?? "key";
-              setKeys([...l.keys, { as: identOf(next, `key_${l.keys.length + 1}`), from: rowRef(next) }]);
-            }}><Icon icon={AddIcon} />Add a key</Button></span>
-          )}
-        </section>
-
-        <section aria-labelledby={`${at("query")}-title`} className="grid gap-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 id={`${at("query")}-title`} className="text-title-3 text-fg">What it asks</h3>
-            {l.form ? (
-              <Segmented label="Write the lookup with" value={mode} options={[{ value: "form", label: "Form" }, { value: "sql", label: "SQL" }]}
-                onChange={(m) => { if (m === "sql") set((x) => ({ ...x, form: undefined })); }} />
-            ) : (
-              <span className="text-caption text-fg-3">Written in SQL</span>
-            )}
-          </div>
-          {l.form ? <FormPart l={l} at={at} err={err} set={set} columnsOf={columnsOf} /> : (
-            <>
-              <Field id={at("query")} label="Query" required error={err(at("query"))}
-                note={`One SELECT with :keys as a table, answering k._k (each key row's number) and the columns it brings, one row per key: SELECT k._k, t.auth_by FROM :keys k JOIN dbo.auth_log t ON t.auth_code = k.${l.keys[0]?.as ?? "auth_code"}.`}>
-                <Textarea id={at("query")} rows={7} className="font-mono text-mono" value={l.query} spellCheck={false} onChange={(e) => set((x) => ({ ...x, query: e.target.value }))} />
-              </Field>
-              <Field id={at("columns")} label="Columns it brings" error={err(at("columns"))} note="The answer's other columns, in lower case. None: the lookup only tells whether a row matches.">
-                <Combobox multiple id={at("columns")} label="Columns it brings" options={[]} value={columnsOf(l.columns)} placeholder="Type a column name and press Enter"
-                  onCreate={(text) => ({ value: text.trim().toLowerCase(), label: text.trim().toLowerCase() })} onChange={(v) => set((x) => ({ ...x, columns: [...new Set(v.map((o) => o.value))] }))} />
-              </Field>
-              {canChange && <p className="text-caption text-fg-3">The form can&rsquo;t show a query edited by hand. Remove the lookup and add it again to start from the form.</p>}
-            </>
-          )}
-          {mode === "form" && (
-            <>
-              <details id={at("query")} tabIndex={-1} open={!!err(at("query"))} className="rounded-md bg-tray px-3 py-2 outline-none">
-                <summary className="cursor-pointer text-body-sm text-fg-2">The SQL the form writes</summary>
-                <pre className="mt-2 overflow-x-auto whitespace-pre font-mono text-mono text-fg-2 scroll-quiet">{l.query}</pre>
-              </details>
-              {err(at("query")) && <p role="alert" className="text-body-sm text-down-ink">{err(at("query"))}</p>}
-            </>
-          )}
-        </section>
+        {/* the form starts from the keys; SQL written by hand starts from the query, which names the keys */}
+        {l.form ? <>{keysPart}{queryPart}</> : <>{queryPart}{keysPart}</>}
 
         {l.columns.length > 0 && (
           <section aria-labelledby={`${at("use")}-title`} className="grid gap-2">
             <h3 id={`${at("use")}-title`} className="text-title-3 text-fg">Use the values</h3>
-            <p className="text-body-sm text-fg-2">Each column can fill a field of the record or be stored with it. Rows to load, in Fields and mapping, can also test it.</p>
+            <p className="text-body-sm text-fg-2">Each column can fill a field of the record or be stored with it; left as Not used, Rows to load in Fields and mapping can still test it.</p>
             <ul className="grid gap-2">
               {l.columns.map((c) => {
                 const use = lookupUseOf(spec, l.name, c);
@@ -239,15 +305,16 @@ const withType = (k: SourceLookup["keys"][number], t: LookupKeyType) => {
   return t === "text" ? rest : { ...rest, type: t };
 };
 
-function FormPart({ l, at, err, set, columnsOf }: {
-  l: SourceLookup; at: (p: string) => string; err: (id: string) => string | undefined; set: (fn: (l: SourceLookup) => SourceLookup) => void; columnsOf: (c: string[]) => ComboOption[];
+function FormPart({ l, at, err, leave, set, columnsOf, refused, onRefused }: {
+  l: SourceLookup; at: (p: string) => string; err: (id: string) => string | undefined; leave: (id: string) => void; set: (fn: (l: SourceLookup) => SourceLookup) => void;
+  columnsOf: (c: string[]) => ComboOption[]; refused: string | null; onRefused: (why: string | null) => void;
 }) {
   const form = l.form!;
   const setForm = (patch: Partial<typeof form>) => set((x) => withForm(x, { ...x.form!, ...patch }));
   return (
     <div className="grid gap-4">
       <Field id={at("form.table")} label="Table" required error={err(at("form.table"))} note="table or schema.table in the lookup's database, such as dbo.auth_log.">
-        <Input id={at("form.table")} className="font-mono" value={form.table} autoComplete="off" spellCheck={false} onChange={(e) => setForm({ table: e.target.value.trim() })} />
+        <Input id={at("form.table")} className="font-mono" value={form.table} autoComplete="off" spellCheck={false} onBlur={() => leave(at("form.table"))} onChange={(e) => setForm({ table: e.target.value.trim() })} />
       </Field>
       <div className="grid gap-2">
         <span className="text-label text-fg">Matched by</span>
@@ -256,7 +323,7 @@ function FormPart({ l, at, err, set, columnsOf }: {
             <li key={j} className="grid gap-1">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-mono text-fg-2">t.</span>
-                <Input id={at(`form.match.${j}`)} aria-label={`Table column key ${k.as} matches`} className="w-56 font-mono" value={form.match[j] ?? ""} autoComplete="off" spellCheck={false}
+                <Input id={at(`form.match.${j}`)} aria-label={`Table column key ${k.as} matches`} className="w-56 font-mono" value={form.match[j] ?? ""} autoComplete="off" spellCheck={false} onBlur={() => leave(at(`form.match.${j}`))}
                   onChange={(e) => setForm({ match: l.keys.map((_, m) => (m === j ? e.target.value.trim() : form.match[m] ?? "")) })} />
                 <span className="text-body-sm text-fg-2">= key</span>
                 <span className="font-mono text-mono text-fg">{k.as}</span>
@@ -266,9 +333,10 @@ function FormPart({ l, at, err, set, columnsOf }: {
           ))}
         </ul>
       </div>
-      <Field id={at("form.columns")} label="Columns to bring" error={err(at("form.columns"))} note="The table's columns each row gets. None: the lookup only tells whether a row matches.">
+      <Field id={at("form.columns")} label="Columns to bring" error={err(at("form.columns")) ?? err(at("columns")) ?? refused ?? undefined} note="The table's columns each row gets, named in lower case. None: the lookup only tells whether a row matches.">
         <Combobox multiple id={at("form.columns")} label="Columns to bring" options={[]} value={columnsOf(form.columns)} placeholder="Type a column name and press Enter"
-          onCreate={(text) => ({ value: text.trim(), label: text.trim() })} onChange={(v) => setForm({ columns: [...new Set(v.map((o) => o.value))] })} />
+          onBlur={() => leave(at("form.columns"))} onCreate={(text) => ({ value: text.trim(), label: text.trim() })}
+          onChange={(v) => { const t = typedColumns(v.map((o) => o.value), (c) => c.trim()); onRefused(t.refused); setForm({ columns: t.columns }); }} />
       </Field>
       <div className="grid gap-4 md:grid-cols-2">
         <Field id={at("form.where")} label="Only table rows where" optional error={err(at("form.where"))} note="SQL on the table t, such as t.status = 'A'.">
@@ -325,7 +393,7 @@ function ConnectionPart({ id, error, stored, summary, spaceId, sourceId, canChan
   const f = (name: string) => `${id}-${name}`;
   if (!editing && stored) {
     return (
-      <section aria-labelledby={f("title")} className="grid gap-2">
+      <section aria-labelledby={f("title")} className="grid gap-2 outline-none" id={id} tabIndex={-1}>
         <h3 id={f("title")} className="text-title-3 text-fg">Connection</h3>
         <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-fg">
           <span className="min-w-0 break-words">{summary} · TLS {stored.options.tls ? "on" : "off"}</span>
@@ -333,11 +401,12 @@ function ConnectionPart({ id, error, stored, summary, spaceId, sourceId, canChan
             <Icon icon={EditIcon} />Change<span className="sr-only"> connection</span>
           </Button>}
         </p>
+        {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
       </section>
     );
   }
   return (
-    <section aria-labelledby={f("title")} className="grid gap-4" id={id} tabIndex={-1}>
+    <section aria-labelledby={f("title")} className="grid gap-4 outline-none" id={id} tabIndex={-1}>
       <h3 id={f("title")} className="text-title-3 text-fg">Connection</h3>
       <Notice>Use a read-only account. The app sends only one checked SELECT at a time, in a read-only transaction on PostgreSQL.</Notice>
       <Segmented label="Engine" value={c.engine} options={LOOKUP_ENGINES.map((e) => ({ value: e, label: ENGINE_LABEL[e] }))}
