@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { type ImportReportFormat, ImportReportFormat as ImportReportFormatSchema } from "./contracts/import-report";
 import {
-  blockLabel, blockNumbers, cleanLine, ReportReader, SEP, skeleton, unclassifiedAllowed, formatMicro, maskCards, nameOfLabel, readDate, readNumber, readReportLines, readTime, reportRowNames, shapeOf, splitComposite, toMicro, totalsScope, valueOf,
+  blockLabel, blockNumbers, cleanLine, ReportReader, SEP, skeleton, unclassifiedAllowed, formatMicro, maskCards, nameOfLabel, readDate, readNumber, readReportLines, readTime, reportRowNames, shapeOf, signedNumber, splitComposite, toMicro, totalsScope, valueOf,
 } from "./import-report";
 
 describe("report values", () => {
@@ -224,5 +224,107 @@ describe("label blocks and page headers", () => {
     const bad = ImportReportFormatSchema.safeParse({ ...f, kinds: [noLead] });
     expect(bad.success).toBe(false);
     expect(JSON.stringify(bad.error!.issues)).toContain("say which label starts a record");
+  });
+});
+
+describe("a sign printed beside a number column's span", () => {
+  it("a - or + touching the span, then a space or the line's end (after it) or after a space or the line's start (before it)", () => {
+    // the span (2, 12) stops before the refund's "-"
+    expect(signedNumber("  241,998.00- QR PAY", 2, 12, [])).toBe("241,998.00-");
+    expect(signedNumber("  241,998.00-", 2, 12, [])).toBe("241,998.00-");
+    expect(signedNumber("  241,998.00+ X", 2, 12, [])).toBe("241,998.00");
+    // a leading minus just before the span
+    expect(signedNumber(" -241,998.00 X", 2, 12, [])).toBe("-241,998.00");
+    expect(signedNumber("-.50 X", 1, 4, [])).toBe("-.50");
+    expect(signedNumber("-1.234,50 X", 1, 9, [], ",")).toBe("-1.234,50");
+    // a decimal comma read with its sign
+    expect(readNumber(signedNumber("  1.234,50- X", 2, 10, [], ","), ",")).toBe("-1234.50");
+  });
+
+  it("a minus followed by text, or not touching the number, or another column's, or a value already signed: left alone", () => {
+    expect(signedNumber("  100.00-ABC", 2, 8, [])).toBe("100.00");
+    expect(signedNumber("  100.00 - X", 2, 8, [])).toBe("100.00");
+    expect(signedNumber("  100.00   - X", 2, 10, [])).toBe("100.00");
+    // the next column reads from that character: its value, not this one's sign
+    expect(signedNumber("  100.00- X", 2, 8, [[8, null]])).toBe("100.00");
+    expect(signedNumber("  100.00-- X", 2, 9, [])).toBe("100.00-");
+    expect(signedNumber("x-100.00 X", 2, 8, [])).toBe("100.00");
+    // a value that isn't a number gets no sign
+    expect(signedNumber("  ABC- X", 2, 5, [])).toBe("ABC");
+  });
+
+  it("a date's - is never a sign: a date column isn't a number, a number beside a date takes none", () => {
+    // a number span cut inside a date ("18" of 26-11-18): the "-" before it follows a digit, or is the date column's
+    expect(signedNumber("26-11-18 5", 6, 8, [])).toBe("18");
+    expect(signedNumber("26-11-18 5", 6, 8, [[0, 6]])).toBe("18");
+    // a number, then a date right after it
+    expect(signedNumber("  100.00-26-11-18", 2, 8, [])).toBe("100.00");
+    const lines = ["AAAA0001     1,000.00 26-11-18", "AAAA0002       500.50-26-11-18"];
+    const f = table({
+      kinds: [{ id: "k1", title: "T", layout: "columns", pages: ["REPORT"], titles: [], lines: [{ shapes: lines.map((l) => [...shapeOf(l)]) }] }],
+      columns: [{ name: "code", line: 0, start: 0, end: 8, type: "text" }, { name: "amount", line: 0, start: 9, end: 21, type: "number" },
+        { name: "day", line: 0, start: 22, end: null, type: "date", date: "YY-MM-DD" }],
+      totals: null,
+    });
+    const r = readReportLines(["REPORT", "--------", ...lines], f, { partial: true });
+    expect(r.rows.map((x) => [x.row.amount, x.row.day])).toEqual([["1000.00", "2026-11-18"], ["500.50", "2026-11-18"]]);
+  });
+
+  it("a composite value reads as it did: its number and the rest, the sign past its span not taken", () => {
+    const shapes = (ls: string[]) => [{ id: "k1", title: "T", layout: "columns" as const, pages: ["REPORT"], titles: [], lines: [{ shapes: ls.map((l) => [...shapeOf(l)]) }] }];
+    const f = table({ kinds: shapes(["AAAA0001 1,185,000.00-360 (2)", "AAAA0002 1,234.00- CR"]), columns: [{ name: "code", line: 0, start: 0, end: 8, type: "text" }, { name: "amount", line: 0, start: 9, end: null, type: "number", split: { name: "amount_rest" } }], totals: null });
+    const r = readReportLines(["REPORT", "--------", "AAAA0001 1,185,000.00-360 (2)", "AAAA0002 1,234.00- CR"], f, { partial: true });
+    expect(r.rows.map((x) => [x.row.amount, x.row.amount_rest])).toEqual([["1185000.00", "360 (2)"], ["-1234.00", "CR"]]);
+    const cut = table({ kinds: shapes(["AAAA0001 1,185,000.00- X"]), columns: [{ name: "code", line: 0, start: 0, end: 8, type: "text" }, { name: "amount", line: 0, start: 9, end: 21, type: "number", split: { name: "amount_rest" } }], totals: null });
+    expect(readReportLines(["REPORT", "--------", "AAAA0001 1,185,000.00- X"], cut, { partial: true }).rows[0]!.row).toMatchObject({ amount: "1185000.00", amount_rest: "" });
+  });
+
+  /**
+   * A merchant payment list's detail (made up): three amounts right-aligned with one character after each for its sign,
+   * so a refund prints "241,998.00-"; the stored spans (from character occupancy) stop before that character.
+   */
+  const field = (v: string, w: number) => (v.endsWith("-") ? v.padStart(w + 1) : `${v.padStart(w)} `);
+  const merch = (mid: string, day: string, tran: string, disc: string, nett: string, desc: string) => `${mid.padEnd(6)}${day}  ${field(tran, 13)}${field(disc, 13)}${field(nett, 13)} ${desc}`;
+  const total = (label: string, tran: string, disc: string, nett: string) => `${label.padEnd(16)}${field(tran, 13)}${field(disc, 13)}${field(nett, 13)}`.trimEnd();
+  const merchFormat = (totals: ImportReportFormat["totals"]): ImportReportFormat => table({
+    kinds: [{ id: "k1", title: "MPL", layout: "columns", pages: ["REPORT"], titles: [], lines: [{ shapes: merchFile.filter((l) => l.includes("26-11-18")).map((l) => [...shapeOf(l)]) }] }],
+    columns: [
+      { name: "mid", line: 0, start: 0, end: 6, type: "text", fillDown: true }, { name: "day", line: 0, start: 6, end: 14, type: "date", date: "YY-MM-DD" },
+      { name: "tran_amount", line: 0, start: 15, end: 29, type: "number" }, { name: "disc_amount", line: 0, start: 30, end: 43, type: "number" },
+      { name: "nett_amount", line: 0, start: 44, end: 57, type: "number" }, { name: "desc", line: 0, start: 59, end: null, type: "text" },
+    ],
+    totals,
+  });
+  const merchFile = [
+    "REPORT", "--------",
+    merch("M001", "26-11-18", "289,585.00", "5,212.530000", "284,372.47", "COFFEE BEAN"),
+    merch("", "26-11-18", "241,998.00-", ".000000", "241,998.00-", "QR PAY REFUND"),
+    merch("", "26-11-18", "1,000.00", "18.000000", "982.00", "COFFEE BEAN"),
+    "------------------------------",
+    total("TOTAL", "48,587.00", "5,230.530000", "43,356.47"),
+    merch("M002", "26-11-18", "500,000.00", "9,000.000000", "491,000.00", "AIGNER"),
+    merch("", "26-11-18", "10.00-", ".000000", "10.00-", "QR PAY"),
+    "------------------------------",
+    total("TOTAL", "499,990.00", "9,000.000000", "490,990.00"),
+    "", "FINAL TOTALS",
+    total("TOTAL", "548,577.00", "14,230.530000", "534,346.47"),
+  ];
+  const figures = [{ name: "tran_amount", column: "tran_amount" }, { name: "disc_amount", column: "disc_amount" }, { name: "nett_amount", column: "nett_amount" }]
+    .map((x, i) => ({ ...x, at: [i + 1], measure: "sum" as const, scale: 1 as const }));
+
+  it("a refund printed with a trailing minus reads negative, and every merchant's total and the file's match", () => {
+    const section = readReportLines(merchFile, merchFormat({ match: "TOTAL", scope: "section", figures }), { keep: 10 });
+    expect(section.rows.map((x) => [x.row.mid, x.row.tran_amount, x.row.disc_amount, x.row.nett_amount, x.row.desc])).toEqual([
+      ["M001", "289585.00", "5212.530000", "284372.47", "COFFEE BEAN"],
+      ["M001", "-241998.00", "0.000000", "-241998.00", "QR PAY REFUND"],
+      ["M001", "1000.00", "18.000000", "982.00", "COFFEE BEAN"],
+      ["M002", "500000.00", "9000.000000", "491000.00", "AIGNER"],
+      ["M002", "-10.00", "0.000000", "-10.00", "QR PAY"],
+    ]);
+    expect(section.outcome.totals).toMatchObject({ scope: "section", checked: 2, matched: 2, mismatch: null });
+    expect(section.outcome.problems).toEqual([]);
+    const file = readReportLines(merchFile, merchFormat({ match: blockLabel(merchFile.slice(-2)), scope: "file", figures }));
+    expect(file.outcome.totals).toMatchObject({ match: "FINAL TOTALS", scope: "file", checked: 1, matched: 1, mismatch: null });
+    expect(file.outcome.problems).toEqual([]);
   });
 });

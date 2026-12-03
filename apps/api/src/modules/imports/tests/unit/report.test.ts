@@ -7,7 +7,7 @@ import { readReportLines, reportRowNames } from "@starterkit/shared/import-repor
 import { detectReport, inferType, type ReportProposal } from "../../report-detect";
 import { detectBounded } from "../../report-detect-run";
 import { linesOf, readReport, reportProblemMessage, sampleOfBytes, sampleOfLines } from "../../report-file";
-import { bigTwoLine, fakeCard, seeded, fillDownReport, JOURNAL_CR, JOURNAL_DB, journalReport, labelReport, multiKindReport, streamOf, twoLineReport } from "./report-fixtures";
+import { bigTwoLine, fakeCard, seeded, fillDownReport, JOURNAL_CR, JOURNAL_DB, journalReport, labelReport, multiKindReport, refundReport, streamOf, twoLineReport } from "./report-fixtures";
 
 const whole = (lines: string[]) => ({ lines, tailFrom: null, complete: true });
 const detected = (lines: string[]): ReportProposal & { format: ImportReportFormat } => {
@@ -146,6 +146,46 @@ describe("a column printed once per group (a merchant payment list)", () => {
     const f = loading(p, "k1");
     f.columns = f.columns.map((c) => ({ ...c, fillDown: false }));
     expect(readReportLines(fx.lines, f, { keep: 100 }).rows.filter((x) => !x.row.mid).length).toBe(fx.rows - 6);
+  });
+});
+
+describe("refunds printed with a trailing minus (a merchant payment list)", () => {
+  const fx = refundReport();
+  const p = detected(fx.lines);
+  const amounts = ["tran_amount", "disc_amount", "nett_amount"];
+
+  it("the amounts' read spans take the sign after them, though too few rows print one to count as occupied", () => {
+    const k = p.kinds[0]!;
+    const cols = amounts.map((n) => k.columns.find((c) => c.name === n)!);
+    expect(cols.map((c) => c.type)).toEqual(["number", "number", "number"]);
+    // a refund's tran and nett span end on the sign's character, after the digits' right edge; disc prints no sign (.000000)
+    expect(cols.map((c) => c.end)).toEqual([77, 93, 111]);
+    // the YY-MM-DD dates beside them stay dates, their "-" never a sign
+    expect(k.columns.find((c) => c.name === "tran_date")?.type).toBe("date");
+    expect(k.totals).toMatchObject({ match: "TOTAL", scope: "section" });
+  });
+
+  it("reads each refund negative; every merchant's TOTAL and the FINAL TOTALS match", () => {
+    const f = loading(p, "k1");
+    const r = readReportLines(fx.lines, f, { keep: 1000 });
+    expect(r.outcome.rows).toBe(fx.rows);
+    expect(r.rows.filter((x) => x.row.tran_amount!.startsWith("-")).map((x) => x.row.tran_description)).toEqual(["QR PAY REFUND", "QR PAY REFUND"]);
+    expect(r.outcome.totals).toMatchObject({ scope: "section", checked: 40, matched: 40, mismatch: null });
+    expect(r.outcome.problems).toEqual([]);
+    const sum = (n: string, unit: number) => r.rows.reduce((s, x) => s + Math.round(Number(x.row[n]) * unit), 0);
+    expect([sum("tran_amount", 100), sum("disc_amount", 1e6), sum("nett_amount", 100)]).toEqual([fx.tran, fx.disc, fx.nett]);
+    const figures = amounts.map((n, i) => ({ name: n, at: [i + 1], measure: "sum" as const, column: n, scale: 1 as const }));
+    const file = readReportLines(fx.lines, loading(p, "k1", { match: "FINAL TOTALS", scope: "file", figures })).outcome;
+    expect(file.totals).toMatchObject({ scope: "file", checked: 1, matched: 1, mismatch: null });
+    expect(file.problems).toEqual([]);
+  });
+
+  it("a format saved before, its spans stopping short of the sign, reads the refunds the same", () => {
+    const f = loading(p, "k1");
+    f.columns = f.columns.map((c) => (c.name === "tran_amount" || c.name === "nett_amount" ? { ...c, end: c.end! - 1 } : c));
+    const r = readReportLines(fx.lines, f, { keep: 1000 });
+    expect(r.rows.filter((x) => x.row.nett_amount!.startsWith("-"))).toHaveLength(fx.refunds);
+    expect(r.outcome.totals).toMatchObject({ checked: 40, matched: 40, mismatch: null });
   });
 });
 

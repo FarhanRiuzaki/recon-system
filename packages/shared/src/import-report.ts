@@ -300,6 +300,26 @@ export function splitComposite(s: string): [string, string] {
   return [m[1]!, rest];
 }
 
+/**
+ * A number column's text with the sign printed right beside its span: a refund's "241,998.00-" where the span (cut by
+ * character occupancy, which too few signed rows reach) stops before the "-". A `-` or `+` on the character just after
+ * the span's end, then a space or the line's end, or on the character just before its start, after a space or the
+ * line's start; touching the number (no space between), on a character no other column of the line reads (`others`:
+ * their spans). Anything else is left alone: a "-" inside a date ("26-11-18"), a "-" then text ("100.00-ABC"), a value
+ * that has a sign of its own or doesn't read as a number. Only for number columns read whole (not split).
+ */
+export function signedNumber(line: string, start: number, end: number | null, others: readonly (readonly [number, number | null])[], decimal: "." | "," = "."): string {
+  const raw = line.slice(start, end ?? undefined);
+  const v = raw.trim();
+  if (!v || v[0] === "-" || v[0] === "+" || v.endsWith("-") || readNumber(v, decimal) === null) return v;
+  const sign = (p: number) => (line[p] === "-" || line[p] === "+") && !others.some(([a, b]) => p >= a && (b === null || p < b));
+  const gap = (p: number) => p < 0 || p >= line.length || line[p] === " ";
+  const digit = (c: string | undefined) => c !== undefined && /\d/.test(c);
+  if (end !== null && raw.length === end - start && digit(raw[raw.length - 1]) && sign(end) && gap(end + 1)) return line[end] === "-" ? `${v}-` : v;
+  if (start > 0 && (digit(raw[0]) || (raw[0] === decimal && digit(raw[1]))) && sign(start - 1) && gap(start - 2)) return line[start - 1] === "-" ? `-${v}` : v;
+  return v;
+}
+
 type ValueRule = { type: ReportValueType; date?: ReportDateForm; decimal?: "." | "," };
 /** A printed value as the row gives it: a number as canonical decimal text, a date as YYYY-MM-DD, a time as HH:MM:SS, text trimmed; a value that doesn't read stays as printed (its column's check then refuses it). */
 export function valueOf(raw: string, r: ValueRule): string {
@@ -439,6 +459,8 @@ export class ReportReader {
   private readonly contextLines: Set<string>;
   private readonly headerFree: Set<string>;
   private readonly load: ImportReportKind | null;
+  /** A number column read whole: the other columns' spans on its record line, for the sign printed beside its own (signedNumber). */
+  private readonly beside = new Map<ImportReportColumn, [number, number | null][]>();
   /** Page headers seen; pages whose header matched no kind's but whose column titles did. */
   pages = 0;
   fallbacks = 0;
@@ -456,6 +478,10 @@ export class ReportReader {
     this.contextLines = new Set(f.contextLines);
     this.headerFree = new Set(f.headerFree);
     this.load = f.kinds.find((k) => k.id === f.load) ?? null;
+    for (const c of f.columns) {
+      if (c.type !== "number" || c.split || c.label !== undefined) continue;
+      this.beside.set(c, f.columns.filter((o) => o !== c && o.label === undefined && (o.line ?? 0) === (c.line ?? 0)).map((o) => [o.start ?? 0, o.end ?? null]));
+    }
     if (!f.page.start) this.zoneOff = 0;
   }
 
@@ -634,7 +660,11 @@ export class ReportReader {
   private rawOf(r: Rec, c: ImportReportColumn): string {
     let v: string;
     if (r.kind.layout === "labels") v = (c.label !== undefined ? r.kv![c.label] : undefined) ?? "";
-    else v = (r.lines[c.line ?? 0] ?? "").slice(c.start ?? 0, c.end ?? undefined).trim();
+    else {
+      const line = r.lines[c.line ?? 0] ?? "";
+      const others = this.beside.get(c);
+      v = others ? signedNumber(line, c.start ?? 0, c.end ?? null, others, this.rule(c).decimal ?? ".") : line.slice(c.start ?? 0, c.end ?? undefined).trim();
+    }
     if (c.fillDown) {
       if (v) this.fill.set(c.name, v);
       else v = this.fill.get(c.name) ?? "";

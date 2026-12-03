@@ -192,6 +192,41 @@ export function fillDownReport(o: { merchants?: number; seed?: number } = {}): F
   return { ...done(out, rows, total), mids };
 }
 
+/**
+ * Refunds printed with a trailing minus (a merchant payment list's MDR detail): three amounts per row, each right-aligned
+ * with one character after it for its sign, so a refund prints "241,998.00-" and the description one space on; dates
+ * printed YY-MM-DD; a TOTAL under each merchant, FINAL TOTALS at the end. The rows `refunds` names are refunds, too few
+ * for their "-" to count as an occupied character. Sums in cents (tran, nett) and millionths (disc).
+ */
+export function refundReport(o: { merchants?: number; perMerchant?: number; refunds?: number[]; seed?: number } = {}): Fixture & { tran: number; disc: number; nett: number; refunds: number } {
+  const merchants = o.merchants ?? 40, per = o.perMerchant ?? 10, refunds = new Set(o.refunds ?? [37, 213]);
+  const rnd = seeded(o.seed ?? 11);
+  const micro = (m: number) => `${Math.floor(m / 1e6).toLocaleString("en-US")}.${String(m % 1e6).padStart(6, "0")}`.replace(/^0\./, ".");
+  const signed = (pos: number, v: number, text: (x: number) => string): [number, string, number][] => [[pos, text(Math.abs(v)), 16], ...(v < 0 ? [[pos + 16, "-", 1] as [number, string, number]] : [])];
+  const out: string[] = [];
+  let rows = 0, tran = 0, disc = 0, nett = 0;
+  for (let m = 0; m < merchants; m++) {
+    out.push(`04/10/26  00:44:17                                   Merchant Payment List Detail          PAGE ${pad(m + 1, 4, true)}`);
+    out.push(at([[8, "MID"], [17, "TID"], [28, "TRAN"], [39, "CARD"], [56, "CARD"], [72, "TRAN"], [89, "DISC"], [106, "NETT"], [112, "TRAN"]]));
+    out.push(at([[28, "DATE"], [39, "NUMBER"], [56, "TYPE"], [70, "AMOUNT"], [87, "AMOUNT"], [104, "AMOUNT"], [112, "DESCRIPTION"]]));
+    const mid = String(5063 + m * 117);
+    let st = 0, sd = 0, sn = 0;
+    for (let r = 0; r < per; r++, rows++) {
+      const refund = refunds.has(rows);
+      const cents = Math.round(rnd() * 900_000_00) + 5_000_00;
+      const t = refund ? -cents : cents, d = refund ? 0 : cents * 180, n = refund ? -cents : cents - Math.round(cents * 0.018);
+      st += t; sd += d; sn += n;
+      out.push(at([[0, mid, 11], [14, String(50025000 + m)], [28, "26-10-03"], [39, `43${(m * 7 + r) % 10}306${r % 10}XXXXX${String(5850 + r * 31).slice(-4)}`],
+        [56, ["VS01", "MC03", "BMSY", "CF01", "VS04"][(m + r * 2) % 5]!], ...signed(60, t, money), ...signed(77, d, micro), ...signed(94, n, money), [112, refund ? "QR PAY REFUND" : "COFFEE BEAN"]]));
+    }
+    tran += st; disc += sd; nett += sn;
+    out.push(`${" ".repeat(44)}${"-".repeat(67)}`);
+    out.push(at([[44, "TOTAL"], ...signed(60, st, money), ...signed(77, sd, micro), ...signed(94, sn, money)]));
+  }
+  out.push("", at([[44, "FINAL TOTALS"]]), at([[44, "TOTAL"], ...signed(60, tran, money), ...signed(77, disc, micro), ...signed(94, nett, money)]));
+  return { ...done(out, rows, tran), tran, disc, nett, refunds: refunds.size };
+}
+
 /** Codes a journal's DB and CR totals count (the rest, an inter-transfer 3900, is in neither). */
 export const JOURNAL_DB = ["3102", "3300"];
 export const JOURNAL_CR = ["8871"];

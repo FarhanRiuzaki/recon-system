@@ -296,6 +296,13 @@ function columnKinds(key: string, title: string, idx: number[], titlesRaw: strin
         }
         if (c.re !== null && c.re <= c.rs) c.re = c.end;
       });
+      // a sign printed right after a number ("241,998.00-" on a refund), too rare to count as occupied: the read span takes it
+      slotCols.forEach((c, i) => {
+        if (c.typed.type !== "number" || c.typed.split || c.re !== c.end) return;
+        const n = slotCols[i + 1];
+        if (n && n.rs <= c.end && (n.re === null || n.re > c.end)) return; // the next column reads that character
+        if (L.some((l) => (l[c.end] === "-" || l[c.end] === "+") && /\d/.test(l[c.end - 1] ?? "") && (c.end + 1 >= l.length || l[c.end + 1] === " "))) c.re = c.end + 1;
+      });
       columns.push(...slotCols);
     });
     out.push({
