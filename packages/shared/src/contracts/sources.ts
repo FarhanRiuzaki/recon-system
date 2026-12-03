@@ -426,6 +426,14 @@ export const PreviewSourceBody = z.union([
 ]);
 export type PreviewSourceBody = z.infer<typeof PreviewSourceBody>;
 
+/**
+ * POST …/versions/{versionId}/count (Count all rows, owner 3 Dec): `spec` = unsaved edits (checked like a save, a source
+ * admin's or config maker's); `businessDate`: a snapshot query's date (default today), or for a watermark source the one
+ * business date whose rows are counted (left out: every date).
+ */
+export const SourceCountBody = z.strictObject({ spec: SourceSpec.optional(), businessDate: isoDate.optional() });
+export type SourceCountBody = z.infer<typeof SourceCountBody>;
+
 /** POST …/versions/{versionId}/reject: why, for the maker. */
 export const RejectSourceVersionBody = z.strictObject({ comment: z.string().trim().min(1).max(REVIEW_COMMENT_MAX) });
 export type RejectSourceVersionBody = z.infer<typeof RejectSourceVersionBody>;
@@ -772,6 +780,48 @@ export const SourcePreviewDto = z.object({
   }).optional(),
 });
 export type SourcePreviewDto = z.infer<typeof SourcePreviewDto>;
+
+/**
+ * How a database source's rows narrow over all its data (Count all rows): the rows of the table it reads (`table`, null
+ * when the query's table can't be told: `tableNote` says why), after the source's query (`query`; null in table mode,
+ * where it is the table), of the one business date asked (`dated`, a watermark source only), then what became of
+ * them, in the pipeline's order: deleted at the source, left out by Rows to load before the lookups, skipped by each
+ * lookup in order, left out by Rows to load on lookup values, quarantined, kept. Each row is counted once.
+ */
+export const SourceFunnelDto = z.object({
+  table: z.object({ name: z.string(), rows: z.number().int() }).nullable(),
+  tableNote: z.string().nullable(),
+  query: z.number().int().nullable(),
+  dated: z.object({ date: z.string(), rows: z.number().int() }).nullable(),
+  deleted: z.number().int(),
+  leftBefore: z.number().int(),
+  lookups: z.array(z.object({ name: z.string(), skipped: z.number().int() })),
+  leftAfter: z.number().int(),
+  quarantined: z.number().int(),
+  kept: z.number().int(),
+});
+export type SourceFunnelDto = z.infer<typeof SourceFunnelDto>;
+
+/**
+ * A count of a version's rows: queued, running (`rowsDone` of `rowsTotal` read), done (`funnel`) or failed (`error`,
+ * the database's own words for a refused query); `businessDate` as asked; kept COUNT_KEEP_HOURS.
+ */
+export const SourceCountDto = z.object({
+  id: z.string(),
+  status: z.enum(["queued", "running", "done", "failed"]),
+  businessDate: z.string().nullable(),
+  rowsDone: z.number().int(),
+  rowsTotal: z.number().int().nullable(),
+  funnel: SourceFunnelDto.nullable(),
+  error: z.string().nullable(),
+  startedBy: z.string().nullable(),
+  createdAt: z.string(),
+  finishedAt: z.string().nullable(),
+});
+export type SourceCountDto = z.infer<typeof SourceCountDto>;
+/** GET …/versions/{versionId}/count: the version's latest count, and the last one done before it while it isn't. */
+export const SourceCountStateDto = z.object({ latest: SourceCountDto.nullable(), previous: SourceCountDto.nullable() });
+export type SourceCountStateDto = z.infer<typeof SourceCountStateDto>;
 
 /** GET …/sources/{sourceId}/files, /snapshots, /quarantine: newest first; `q` is not read. */
 export const IngestListQuery = ListQuery.omit({ q: true, sort: true });

@@ -8,12 +8,13 @@
 import { Elysia } from "elysia";
 import { TargetActivityQuery } from "@starterkit/shared/contracts/audit";
 import {
-  CreateSourceBody, DetectBody, LookupConnectionBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery,
+  CreateSourceBody, DetectBody, LookupConnectionBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery, SourceCountBody,
   SourceListQuery, SourceVersionListQuery, TestConnectionBody, UpdateSourceVersionBody,
 } from "@starterkit/shared/contracts/sources";
 import { SPACE_ACTION, SPACE_ROLES } from "@starterkit/shared/spaces";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
+import { countState, startCount } from "./count";
 import {
   approveVersion, createDraft, createLookupConnection, createSource, detectInbox, detectPicked, discardSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
   sourceCatalog, sourceFacets, sourcePage, sourceSummary, submitVersion, testConnection, testLookupConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
@@ -106,6 +107,16 @@ export const sourcesController = () =>
       const b = await body(c, PreviewSourceBody).catch(refusedSpec);
       return previewVersion(c.ctx, idParam(c.params.sourceId, "source"), idParam(c.params.versionId, "version"), b);
     }, { guard: { space: SPACE_ACTION.previewSource } })
+    /** Count all rows: the version's rows over all its data through its lookups, counted on the worker; nothing written but the count. */
+    .post("/v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/count", async (c) => {
+      const b = await body(c, SourceCountBody).catch(refusedSpec);
+      const made = await startCount(c.ctx, idParam(c.params.sourceId, "source"), idParam(c.params.versionId, "version"), b);
+      c.set.status = 201;
+      return made;
+    }, { guard: { space: SPACE_ACTION.previewSource } })
+    /** The version's latest count (and the last one done while it runs). */
+    .get("/v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/count", ({ ctx, params }) =>
+      countState(ctx, idParam(params.sourceId, "source"), idParam(params.versionId, "version")), { guard: { space: SPACE_ACTION.previewSource } })
     .post("/v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/submit", ({ ctx, params }) =>
       submitVersion(ctx, idParam(params.sourceId, "source"), idParam(params.versionId, "version")), { guard: { space: SPACE_ACTION.editSource } })
     .post("/v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/approve", ({ ctx, params }) =>

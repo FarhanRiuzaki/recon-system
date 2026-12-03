@@ -25,6 +25,7 @@ export const QUEUES = {
   reportsMake: "reports.make",
   importsBeat: "imports.beat",
   importsRun: "imports.run",
+  sourcesCount: "sources.count",
 } as const;
 export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
@@ -36,6 +37,8 @@ export const CONCURRENCY: Record<QueueName, number> = {
   "imports.beat": 1,
   // one run per feed at a time (stately, keyed by the feed); a few feeds side by side
   "imports.run": 2,
+  // a source version's rows counted through its lookups (Count all rows): a slow lookup holds a slot for a long time
+  "sources.count": 2,
 };
 
 /**
@@ -68,6 +71,9 @@ export const QUEUE_OPTIONS: Record<QueueName, QueueOptions> = {
   // a feed's run: its pending dates, about a second each (import-host); never retried: the next run time takes what is
   // left, and a date a dead run held is reclaimed after 60 minutes
   "imports.run": { heartbeatSeconds: 30, expireInSeconds: 3600, retryLimit: 0 },
+  // Count all rows (owner, 3 Dec): up to 200,000 rows through up to 3 lookups, a slow one 30 s per 500 rows; it stops
+  // after 3 hours (COUNT_MAX_HOURS) and is never retried: the person counts again
+  "sources.count": { heartbeatSeconds: 30, expireInSeconds: 10_800, retryLimit: 0 },
 };
 
 /** The cron time zone of every schedule. */

@@ -243,6 +243,24 @@ On the source version wizard, after **Conditions**: a **Lookups** step.
   sample and the lookup connection test ("Lookup status: The database refused the query (42703): column t.nope does
   not exist, at character 14."). A pull's, file's or snapshot's stored failure keeps the sentence and the code only:
   space members and the spaces a source is shared to read it (AGENTS.md §3). No log line carries it.
+- **Count all rows (owner, 3 Dec)**: under Test on the sample, a funnel of a database source's rows over all its data,
+  not the sample: rows in the table (table mode: the table read; query mode: the one table the top-level FROM names,
+  `fromTableOf`, else left out with why: a join, a list, a subquery, a set operation, a WITH, a function), after the
+  query (its WHERE), of one business date when asked, then each row through the pipeline as a pull reads it
+  (`ingest/funnel.ts` `tallyRows`): deleted at the source, left out by Rows to load before the lookups, skipped by each
+  lookup in order, left out by Rows to load on lookup values, quarantined, kept; each row counted once. Steps 1 and 2 are
+  `SELECT COUNT(*)` over the table or the checked query (`countSql`), SELECT-only like every read (READ ONLY on
+  PostgreSQL, nothing but the checked SELECT on SQL Server). It runs as a background job on the worker (queue
+  `sources.count`, never retried, stopped after 3 h), on the worker's connectors: each lookup under its own
+  `timeoutSeconds`. Kept in `source_counts` (sources module; space-owned, forced RLS, one queued or running per version
+  by a partial unique index; purged by the janitor 24 h after its start: `purgeCounts`), chosen over pg-boss output so
+  the result is read under the space's RLS with the version, and outlives pg-boss's retention rules. Limits: 200,000
+  rows (refused before any row is read), one business date (a watermark source's mapped date, before any lookup; a
+  snapshot's query date), 10 starts an hour per user, one at a time per version (a count whose job is gone ends as
+  stopped). Routes `POST`/`GET …/versions/{versionId}/count` (the preview's roles and rules). Nothing is written but the
+  count's own row. The web's Count all rows (`steps/count-panel.tsx`, `count-model.ts`): progress while it runs (rows
+  read of the query's), the funnel as stat tiles with the drop from each step, the last finished count kept on screen
+  while a new one runs or after one fails; the sample rows keep their outcome filter.
 - **Tests**: `apps/api/src/modules/ingest/tests/unit/select-check.test.ts` (every attack refused on both paths, valid
   queries accepted), `apps/api/src/modules/ingest/tests/unit/lookup.test.ts` (each SELECT-only refusal, the binding for 1–5
   keys on both engines, SQL Server's batches of ≤ 2,000 parameters, the join back, required/optional, the rolled-back

@@ -20,7 +20,7 @@ import type { DbEngine } from "@starterkit/shared/sources";
 import type { Readable } from "node:stream";
 import {
   CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogFilter, type CatalogTable, catalogSql, type Column, type Cursor, databasesSql, describeSql, type From, type Lookback, lookbackOf,
-  type LookupKeyCol, lookupDescribeSql, lookupSql, minusIds, minusSeconds, nullProbeSql, pingSql, rowsSql, serverSql, tableCountSql, tablesSql,
+  countSql, type LookupKeyCol, lookupDescribeSql, lookupSql, minusIds, minusSeconds, nullProbeSql, pingSql, rowsSql, serverSql, tableCountSql, tablesSql,
 } from "./dialect";
 import { type DbTarget, noteRecovered, noteRefusal, retryDefaults } from "../../../kernel/db-retry";
 import { classify, ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, keepDriverError, specError, type Timeouts } from "./errors";
@@ -31,6 +31,7 @@ import { postgresDriver } from "./postgres";
 
 export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf, type LookupKeyCol } from "./dialect";
 export { ConnectorError, type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, withServerText } from "./errors";
+export { fromTableOf } from "./select-check";
 export { noteSent } from "./server-text";
 
 /** The stored credential (sources.source_connections.secret_enc, decrypted). */
@@ -74,6 +75,10 @@ export type Connector = {
   pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number; julianDate?: number }): AsyncGenerator<Row[]>;
   /** The first `limit` rows of `from`, no watermark predicate (preview). */
   sample(from: From, columns: string[], limit: number): Promise<Row[]>;
+  /** How many rows `from` has (Count all rows): SELECT COUNT(*) over the table, or over the checked query with its parameters bound. */
+  count(from: From): Promise<number>;
+  /** Every row of `from`, no watermark predicate and no order, streamed `chunk` rows at a time (Count all rows). */
+  scan(from: From, columns: string[], chunk: number): AsyncGenerator<Row[]>;
   /** A lookup's answer columns (spec 2026-12-01): its SELECT described with one empty key row; a spec error when it has none or one twice. */
   lookupColumns(query: string, keys: LookupKeyCol[]): Promise<Column[]>;
   /**
@@ -312,6 +317,22 @@ export function connectorOver(d: DbEngine, drv: Driver, t: Timeouts): Connector 
     introspect,
     pullWatermark,
     pullSnapshot,
+    async count(from) {
+      const b = countSql(d, from);
+      const [r] = await wrap(drv.rows(b.sql, b.params), queryOf(from));
+      const n = Number(r?.n ?? r?.N ?? 0);
+      if (!Number.isSafeInteger(n) || n < 0) throw specError("The database answered a count that isn't a whole number.");
+      return n;
+    },
+    async *scan(from, columns, chunk) {
+      const cols = pick(await introspect(from), columns, from);
+      const b = rowsSql(d, { from, columns: cols });
+      try {
+        for await (const page of drv.stream(b.sql, b.params, chunk)) yield page.map((r) => text(r, cols));
+      } catch (e) {
+        throw classify(e, t, queryOf(from));
+      }
+    },
     async sample(from, columns, limit) {
       const cols = pick(await introspect(from), columns, from);
       const b = rowsSql(d, { from, columns: cols, limit });

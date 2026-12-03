@@ -17,7 +17,7 @@ const spec = (l: SourceLookup): SourceSpec => ({
 });
 const render = (l: SourceLookup, o: Partial<LookupsStepProps> = {}) => renderToStaticMarkup(h(TooltipProvider, null, h(LookupsStep, {
   spec: spec(l), setSpec: () => {}, err: () => undefined, errors: {}, onOpen: () => {}, typedNames: {}, onTypedName: () => {}, canChange: true, spaceId: "s", sourceId: "x",
-  connections: [], onConnection: () => {}, preview: { result: null, error: null, pending: false }, onTest: () => {}, ...o,
+  connections: [], onConnection: () => {}, preview: { result: null, error: null, pending: false }, onTest: () => {}, count: null, ...o,
 })));
 const ID = ctl("lookups.0.timeoutSeconds");
 const input = (html: string) => new RegExp(`<input[^>]*id="${ID}"[^>]*>`).exec(html)?.[0] ?? "";
@@ -71,5 +71,19 @@ describe("Test on the sample's result (owner, 3 Dec)", () => {
     expect(failed).toContain("The lookup didn&#x27;t answer within 60 s.");
     expect(failed).toContain("The result below is from the last test that finished.");
     expect(failed).toContain("200 sample rows: 66 kept");
+  });
+});
+
+describe("Count all rows under Test on the sample (owner, 3 Dec)", () => {
+  it("a database source's step offers Count all rows with its limits and an optional business date; a file source's doesn't", () => {
+    const html = render(lookup(), { count: { versionId: "v", businessDate: "" } });
+    expect(html).toContain(">All rows</h3>");
+    expect(html).toContain("Count all rows</button>");
+    expect(html).toContain("Reads every row of the source on the server, up to 200,000, through each lookup as a pull would. No rows are loaded.");
+    expect(html).toContain('id="src-lookups-count-date"');
+    expect(html).toContain("Empty: every date");
+    // under the sample test's summary: after the Test on the sample button
+    expect(html.indexOf("All rows")).toBeGreaterThan(html.indexOf("Test on the sample</button>"));
+    expect(render(lookup())).not.toContain("Count all rows");
   });
 });

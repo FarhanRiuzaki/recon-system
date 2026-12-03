@@ -197,3 +197,49 @@ export function bindParams(d: CheckDialect, q: string, bind: Record<string, () =
   }
   return out + q.slice(at);
 }
+
+/** Words that end a FROM's one table (its alias may stand before them). */
+const AFTER_TABLE = ["WHERE", "GROUP", "ORDER", "HAVING", "LIMIT", "OFFSET", "FETCH", "WINDOW", "QUALIFY", "FOR"];
+/** Words that join another table, or read a set of rows instead of a table, after a FROM's first one. */
+const JOINS = ["JOIN", "INNER", "LEFT", "RIGHT", "FULL", "OUTER", "CROSS", "NATURAL", "APPLY", "LATERAL", "STRAIGHT_JOIN", "PIVOT", "UNPIVOT", "TABLESAMPLE"];
+
+/**
+ * The one table a checked SELECT reads (Count all rows, owner 3 Dec: "Rows in the table"): the name right after its
+ * top-level FROM, as written (each part a word or a quoted name, `.` between), when the query has exactly one top-level
+ * FROM naming exactly one table, with the SELECT that reads all of it (`query`, to count it); else why it can't be told, as a sentence. A subquery, a join, a list of tables, a
+ * WITH, a set operation or a function in the FROM all answer why.
+ */
+export function fromTableOf(d: CheckDialect, query: string): { name: string; query: string } | { why: string } {
+  const ts = tokenize(d, checkSelect(d, query));
+  if (word(ts[0], "WITH")) return { why: "The query starts with WITH, so the table it reads can't be told." };
+  let depth = 0;
+  const froms: number[] = [];
+  for (const [i, t] of ts.entries()) {
+    if (t.kind === "open") depth++;
+    if (t.kind === "close") depth--;
+    if (depth !== 0) continue;
+    if (word(t, "UNION", "INTERSECT", "EXCEPT", "MINUS")) return { why: "The query combines several SELECTs, so it reads more than one table." };
+    if (word(t, "FROM")) froms.push(i);
+  }
+  if (froms.length !== 1) return { why: froms.length ? "The query has more than one FROM, so the table it reads can't be told." : "The query reads no table." };
+  let i = froms[0]! + 1;
+  const part = (t: Token | undefined) => t?.kind === "qident" || (t?.kind === "word" && !denied(t.text));
+  if (ts[i]?.kind === "open") return { why: "The query reads a subquery, so the table it reads can't be told." };
+  if (ts[i]?.kind === "param") return { why: "The query reads a parameter, not a table." };
+  if (!part(ts[i])) return { why: "The table after the query's FROM can't be read." };
+  const first = i;
+  while (ts[i + 1]?.kind === "dot" && part(ts[i + 2])) i += 2;
+  if (i - first > 4) return { why: "The table after the query's FROM can't be read." };
+  const name = ts.slice(first, i + 1).map((t) => t.text).join("");
+  i++;
+  if (ts[i]?.kind === "open") return { why: "The query reads a function's rows, not a table." };
+  // an alias: AS name, or a bare name that isn't a clause word
+  if (word(ts[i], "AS")) i++;
+  if (ts[i] && (ts[i]!.kind === "qident" || (ts[i]!.kind === "word" && !word(ts[i], ...AFTER_TABLE, ...JOINS, "WITH")))) i++;
+  const next = ts[i];
+  const found = { name, query: `SELECT * FROM ${name}` };
+  if (!next) return found;
+  if (next.kind === "comma" || word(next, ...JOINS)) return { why: "The query joins more than one table, so the table it reads can't be told." };
+  if (word(next, ...AFTER_TABLE)) return found;
+  return { why: "The query reads its table with options, so the table it reads can't be told." };
+}

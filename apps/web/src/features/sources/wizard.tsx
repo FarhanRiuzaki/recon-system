@@ -882,7 +882,7 @@ function SourceWizard({ spaceId, spaceName, initial, start, admin, source }: {
             <LookupsStep spec={d.spec} setSpec={(fn) => { setLookupErr(null); set((x) => ({ ...x, spec: fn(x.spec) })); }} err={err} errors={lookupErrors()} onOpen={openLookup} canChange={admin} spaceId={spaceId} sourceId={ids.sourceId}
               typedNames={typedLookupNames} onTypedName={(stored, typed) => setTypedLookupNames((t) => { const { [stored]: _drop, ...rest } = t; return typed === undefined ? rest : { ...rest, [stored]: typed }; })}
               connections={lookupConns} onConnection={(c) => setLookupConns((x) => [...x.filter((y) => y.id !== c.id), c])}
-              preview={preview} onTest={previewable || !file ? () => void runPreview(false, true) : null} />
+              preview={preview} onTest={previewable || !file ? () => void runPreview(false, true) : null} count={file ? null : { versionId: ids.versionId, businessDate }} />
           )}
           {step === REVIEW && ids && <ReviewStep d={{ ...d, spec }} version={ids.version} spaceName={spaceName} preview={previewable ? preview.result : null} canConnect={admin} wmKind={watermarkKind(d, columns)} onEdit={setStep}
             publishedTable={publishedTableOf(source?.s ?? null)} servers={lookupServers(lookupConns)} />}

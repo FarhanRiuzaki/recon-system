@@ -9,11 +9,12 @@ import { closeStaging, importsHandlers, syncAllSchedules } from "./modules/impor
 import { ingestHandlers } from "./modules/ingest";
 import { callsLogged, integrationsHandlers } from "./modules/integrations";
 import { reportsHandlers } from "./modules/reports";
+import { sourcesHandlers } from "./modules/sources";
 
 const { API_HOST, WORKER_HEALTH_PORT } = loadWorkerConfig(process.env);
 
-/** The job handlers, on the worker's pool (DEC-036): ingest (Plan 2), recon runs and simulations (Plan 3), approval actions (stage 4). */
-const HANDLERS = { ...ingestHandlers(workerDb), ...engineHandlers(workerDb), ...integrationsHandlers(workerDb), ...reportsHandlers(workerDb), ...importsHandlers(workerDb, workerClient) };
+/** The job handlers, on the worker's pool (DEC-036): ingest (Plan 2), recon runs and simulations (Plan 3), approval actions (stage 4), Count all rows. */
+const HANDLERS = { ...ingestHandlers(workerDb), ...engineHandlers(workerDb), ...integrationsHandlers(workerDb), ...reportsHandlers(workerDb), ...importsHandlers(workerDb, workerClient), ...sourcesHandlers(workerDb) };
 
 const stopWorker = await startWorker(HANDLERS);
 // Partitions daily at 00:10 Asia/Jakarta, and once now: a fresh install has none, and ingest makes one only as a fallback.

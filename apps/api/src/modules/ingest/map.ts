@@ -276,6 +276,55 @@ export function lookupKeysOf(raw: Record<string, string | null>, spec: SourceSpe
   return Object.keys(reasons).length ? { reasons } : { keys };
 }
 
+/** The business date a mapped value `r` (of field `r.f`, or an expression's) gives, or why it gives none. */
+function dateOfValue(r: { v: Value | number; f?: FieldSpec }, ref: ValueRef, fileDate: string | null): { date: string } | { why: string } {
+  if (r.f?.type === "datetime" && typeof r.v === "string") {
+    try { return { date: localDate(r.v, r.f.format?.timezone ?? DEFAULT_TIMEZONE) }; } catch { return { why: `unknown time zone "${r.f.format?.timezone}"` }; }
+  }
+  if (typeof r.v === "string" && ISO_DATE.test(r.v) && realIso(r.v)) return { date: r.v };
+  // an ISO date and time from an expression (a JSON value): its date in Asia/Jakarta
+  if (typeof r.v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(r.v) && !Number.isNaN(Date.parse(r.v))) return { date: localDate(new Date(r.v).toISOString(), DEFAULT_TIMEZONE) };
+  if (r.v === "" && "cel" in ref && ref.cel.includes("file_date") && !fileDate) return { why: "the file name has no date (yyyymmdd)" };
+  return { why: r.v === null || r.v === "" ? "is empty" : `not a date (${JSON.stringify(String(r.v))})` };
+}
+
+const keepless = new WeakMap<SourceSpec, SourceSpec>();
+/**
+ * The business date the mapping gives raw row `raw` (Count all rows, limited to one date), before any lookup (a business
+ * date never comes from one): null when the row has none (a column it can't read, a computed column that failed, a
+ * value that isn't a date), whatever the conditions (Rows to load) say.
+ */
+export function businessDateOf(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): string | null {
+  const ref = spec.mapping.business_date;
+  // a column: read on its own, so a row that fails on another column (quarantined later) still has its date
+  const col = "field" in ref ? spec.fields.find((f) => f.name === ref.field) : undefined;
+  if (col) {
+    const c = coerce(raw[col.name] ?? "", col);
+    if (!c.ok) return null;
+    const d = dateOfValue({ v: c.value, f: col }, ref, ctx.fileName ? fileDateOf(ctx.fileName) : null);
+    return "date" in d ? d.date : null;
+  }
+  // an expression or a computed column: over the row after its computed columns, the spec without its conditions (one
+  // per spec, so its expressions compile once): a row they leave out still has its date
+  let free = keepless.get(spec);
+  if (!free) { free = { ...spec, keep: [] }; keepless.set(spec, free); }
+  const st = stage(raw, free, { ...ctx, lookup: undefined });
+  if (st.kind !== "ok") return null;
+  let r: { v: Value | number; f?: FieldSpec };
+  if ("field" in ref) {
+    if (ref.field in st.reasons) return null;
+    r = { v: st.typed[ref.field] ?? null, f: st.byName.get(ref.field) };
+  } else {
+    const out = runCompiled(st.p.cel.get(ref.cel)!, { ...st.vars(), lookup: {} });
+    if (!out.ok) return null;
+    const v = out.value;
+    if (typeof v !== "string" && typeof v !== "bigint" && typeof v !== "boolean" && typeof v !== "number") return null;
+    r = { v };
+  }
+  const d = dateOfValue(r, ref, st.fileDate);
+  return "date" in d ? d.date : null;
+}
+
 export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, ctx: MapContext): MapResult {
   const st = stage(raw, spec, ctx);
   if (st.kind === "left") return { ok: false, reasons: {}, left: true };
@@ -317,14 +366,10 @@ export function toRecord(raw: Record<string, string | null>, spec: SourceSpec, c
   {
     const r = resolve("business_date", m.business_date);
     if (typeof r === "string") reasons.business_date = r;
-    else if (r.f?.type === "datetime" && typeof r.v === "string") {
-      try { business_date = localDate(r.v, r.f.format?.timezone ?? DEFAULT_TIMEZONE); } catch { fail("business_date", `unknown time zone "${r.f.format?.timezone}"`); }
+    else {
+      const d = dateOfValue(r, m.business_date, fileDate);
+      if ("date" in d) business_date = d.date; else fail("business_date", d.why);
     }
-    else if (typeof r.v === "string" && ISO_DATE.test(r.v) && realIso(r.v)) business_date = r.v;
-    // an ISO date and time from an expression (a JSON value): its date in Asia/Jakarta
-    else if (typeof r.v === "string" && /^\d{4}-\d{2}-\d{2}T/.test(r.v) && !Number.isNaN(Date.parse(r.v))) business_date = localDate(new Date(r.v).toISOString(), DEFAULT_TIMEZONE);
-    else if (r.v === "" && "cel" in m.business_date && m.business_date.cel.includes("file_date") && !fileDate) fail("business_date", "the file name has no date (yyyymmdd)");
-    else fail("business_date", r.v === null || r.v === "" ? "is empty" : `not a date (${JSON.stringify(String(r.v))})`);
   }
 
   let currency: string | null = spec.currency ?? null;

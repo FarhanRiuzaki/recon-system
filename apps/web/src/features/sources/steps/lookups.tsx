@@ -23,6 +23,7 @@ import { api, errorText } from "@/lib/client/api";
 import { type StatusMeaning, statusTone } from "@/lib/shared/categories";
 import { lookupServers, TYPE_LABEL } from "../spec-draft";
 import { sourceApi } from "../use-sources";
+import { CountPanel } from "./count-panel";
 import { ctl, type Preview } from "./model";
 import {
   attrFor, identOf, KEY_NO_REASON, plainSql, lookupErrorLabel, lookupProblems, LOOKUP_USES, type LookupUse, lookupUseOf, newLookup, normIdent, removeLookup, renameLookup, rowFields, rowOf, rowRef,
@@ -57,6 +58,8 @@ export type LookupsStepProps = {
   preview: Preview;
   /** Runs the preview with the lookups (Test on the sample); null when there is no sample to run it on yet. */
   onTest: (() => void) | null;
+  /** Count all rows (a database source's version): the version and the preview's business date; null for a file source. */
+  count: { versionId: string; businessDate: string } | null;
 };
 
 /** How long after the last keystroke a query's keys and columns are read again. */
@@ -484,7 +487,7 @@ type RowFilter = "all" | SampleOutcome;
  * lookup values, filtered by outcome. Five states: loading (the tiles' and rows' shape), empty (until the test runs),
  * error (with Test again), stale (an error over the last result) and data.
  */
-function TestPanel({ spec, preview, onTest }: LookupsStepProps) {
+function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsStepProps) {
   const result = preview.result;
   const r = result?.lookups;
   const list = spec.lookups ?? [];
@@ -528,6 +531,12 @@ function TestPanel({ spec, preview, onTest }: LookupsStepProps) {
             {result.skipped > 0 && <StatTile label="Left out by the conditions" value={formatNumber(result.skipped)} progress={share(result.skipped)} caption="Not loaded" />}
             <StatTile label="Quarantined" value={formatNumber(result.quarantined)} progress={share(result.quarantined)} caption={result.quarantined ? "Reasons below" : "No row quarantined"} />
           </StatTiles>
+        </div>
+      )}
+      {/* all rows, counted on the server: under the sample's summary, in one place whatever the test shows, so a count keeps its state */}
+      {count && <CountPanel spaceId={spaceId} sourceId={sourceId} versionId={count.versionId} spec={spec} businessDate={count.businessDate} />}
+      {sum && result && r && (
+        <div aria-busy={busy || undefined} className={busy ? "grid gap-4 opacity-60 transition-opacity duration-(--dur-fast)" : "grid gap-4"}>
           <div className="grid gap-4 md:grid-cols-2">
             <section aria-labelledby="src-lookups-test-keys" className="grid content-start gap-2">
               <h3 id="src-lookups-test-keys" className="text-title-3 text-fg">Keys per lookup</h3>

@@ -47,6 +47,8 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/ingest/copy.ts": "the bulk writes of ingest (DEC-036): one multi-row INSERT … ON CONFLICT DO NOTHING per chunk and the supersede UPDATE of mutable sources; values bound, identifiers fixed",
   "src/modules/ingest/tests/integration/lookups.test.ts": "builds the tables source lookups pull from and ask in <test database>_src (a source database, not the app's), and the lookup SELECTs a version names (text the other database runs)",
   "src/modules/ingest/tests/unit/select-check.test.ts": "the SELECTs (and attacks) the SELECT-only check passes or refuses: text a source database would run, never sent to ours",
+  "src/modules/ingest/tests/unit/count.test.ts": "the COUNT(*) per dialect a source database runs for Count all rows, and the SELECTs whose one table it reads (never sent to ours)",
+  "src/modules/sources/tests/integration/count.test.ts": "builds the tables Count all rows reads and its lookups ask in <test database>_src (a source database, not the app's), and the lookup SELECTs a version names",
   "src/modules/ingest/tests/unit/server-text.test.ts": "the SELECTs (and their wrapped, bound form) a source or lookup database refused, whose position the server's text is told against (never sent anywhere)",
   "src/modules/ingest/tests/unit/lookup.test.ts": "the lookup SELECTs the SELECT-only check passes or refuses, and the expected :keys binding per dialect (text a source database runs)",
   "src/modules/sources/tests/integration/lookups.test.ts": "builds the tables a lookup asks in <test database>_src (a source database, not the app's), and the lookup SELECTs a version names",

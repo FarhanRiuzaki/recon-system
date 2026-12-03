@@ -240,6 +240,7 @@ type Allow = {
  * one record and needs no entry; every other GET pages through pageQuery.
  */
 const NON_LIST_GETS: Record<string, string> = {
+  "GET /v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/count": "one source version's latest count of all rows, and the last finished one while it runs: two records at most",
   "GET /v1/dashboard": "summary numbers; its recent list is fixed at 5",
   "GET /v1/dashboard/recon": "summary numbers of the caller's spaces; its per-space and per-recon rows are bounded by the spaces and recons in scope",
   "GET /v1/me": "the signed-in user",
@@ -307,6 +308,7 @@ const NO_ACTIVITY: Record<string, string> = {
   "POST /v1/me/views": "saves the caller's own named list view: a viewer preference like the prefs cookie, seen by no one else",
   "DELETE /v1/me/views/:id": "deletes the caller's own saved list view: a viewer preference, seen by no one else",
   "POST /v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/preview": "a read sent as POST for its body (a text sample, or a pull from the source database); answers, stores nothing",
+  "POST /v1/spaces/:spaceId/sources/:sourceId/versions/:versionId/count": "Count all rows: queues a count of the version's rows on the worker, which only reads the source's and the lookups' databases; the count's own row is its result, kept 24 h and purged, no record of the space changes; each start is logged with who started it",
   "POST /v1/spaces/:spaceId/sources/:sourceId/connection/test": "connects to the source database (or reads the inbox folder) and answers whether it works; changes no record",
   "POST /v1/spaces/:spaceId/sources/:sourceId/lookup-connections/test": "tries a lookup connection as typed (SELECT 1) and answers whether it works; stores nothing",
   "POST /v1/spaces/:spaceId/sources/detect": "reads a sample file and proposes how it is read; a picked file is kept 24 h as a sample, changing no record",

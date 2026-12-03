@@ -132,3 +132,19 @@ export function lookupKeyValue(type: LookupKeyType, v: string): string | null {
   const out = frac ? `${whole}.${frac}` : whole;
   return out === "0" ? "0" : `${sign}${out}`;
 }
+
+// ------------------------------------------------------------------------------------------------ Count all rows
+// The row funnel after Test on the sample (owner, 3 Dec): how a database source's rows narrow over all its data, not
+// only the sample, counted on the worker.
+
+/** A count reads at most this many rows of the source's query; past it, it stops before reading any. */
+export const COUNT_ROWS_MAX = 200_000;
+/** A count's result is kept this long, then purged (the person may leave and come back). */
+export const COUNT_KEEP_HOURS = 24;
+/** Counts a person may start per hour (each runs every lookup over all the rows). */
+export const COUNT_STARTS_PER_HOUR = 10;
+/** A count stops after this long on the worker (the queue's expiry). */
+export const COUNT_MAX_HOURS = 3;
+/** The states of a count: waiting for the worker, reading, finished, stopped on a failure. */
+export const COUNT_STATUSES = ["queued", "running", "done", "failed"] as const;
+export type CountStatus = (typeof COUNT_STATUSES)[number];

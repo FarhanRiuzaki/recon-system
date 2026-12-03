@@ -40,14 +40,14 @@ import {
 } from "./rules";
 import { calendars, lookupConnections, sourceConnections, sourceShares, sourceVersions, sources } from "./schema";
 
-type SourceRow = typeof sources.$inferSelect;
-type VersionRow = typeof sourceVersions.$inferSelect;
+export type SourceRow = typeof sources.$inferSelect;
+export type VersionRow = typeof sourceVersions.$inferSelect;
 
 const NOW = sql`now()`;
 const iso = (d: Date | null) => d?.toISOString() ?? null;
 
 /** `fn` in a transaction that sees the caller's space (ctx.space, set by the space guard). */
-const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<T>) =>
+export const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<T>) =>
   withSpace({ spaceIds: [ctx.space!.id], userId: ctx.user.id }, (tx) => fn(tx, ctx.space!.id));
 
 type Owners = Map<string, string>;
@@ -350,7 +350,7 @@ export async function sourceActivity(ctx: Ctx, id: string, q: TargetActivityQuer
 }
 
 /** The space's own source `id`, row-locked; 404 when missing or only shared to this space (a share is read-only). */
-async function ownSource(tx: InTx, spaceId: string, id: string): Promise<SourceRow> {
+export async function ownSource(tx: InTx, spaceId: string, id: string): Promise<SourceRow> {
   const [s] = await tx.select().from(sources).where(and(eq(sources.id, id), eq(sources.spaceId, spaceId))).for("update");
   if (!s) throw notFound("source");
   return s;
@@ -466,7 +466,7 @@ export async function testLookupConnection(ctx: Ctx, id: string, b: LookupConnec
 }
 
 /** Version `versionId` of source `s`; 404 when it is not one. */
-async function versionOf(tx: InTx, s: SourceRow, versionId: string): Promise<VersionRow> {
+export async function versionOf(tx: InTx, s: SourceRow, versionId: string): Promise<VersionRow> {
   const [v] = await tx.select().from(sourceVersions).where(and(ofSource(s), eq(sourceVersions.id, versionId)));
   if (!v) throw notFound("version");
   return v;
@@ -525,7 +525,7 @@ async function ownFolder(tx: InTx, spaceId: string, p: string): Promise<void> {
   }
 }
 
-async function checkSpec(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<void> {
+export async function checkSpec(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<void> {
   if (spec.input.kind !== s.kind) throw new ApiError("bad_request", `This source's kind is ${s.kind}; its spec's input must be of that kind.`);
   if (spec.input.kind === "file_inbox") await ownFolder(tx, s.spaceId, spec.input.path);
   const [calendar] = await tx.select({ id: calendars.id }).from(calendars).where(eq(calendars.code, spec.calendar));
@@ -566,7 +566,7 @@ const inputOf = (spec: unknown): unknown => {
  * How the source is read (`input`: table, query, watermark, schedule, folder, pattern, file format) is a source admin's
  * (spec §7 step 3a); a config maker sends it as saved: the version's own, else the published version's. 400 otherwise.
  */
-async function sameReading(tx: InTx, ctx: Ctx, s: SourceRow, v: VersionRow, next: SourceSpec): Promise<void> {
+export async function sameReading(tx: InTx, ctx: Ctx, s: SourceRow, v: VersionRow, next: SourceSpec): Promise<void> {
   if (ctx.space!.roles.includes("source_admin")) return;
   let saved = v.spec ? inputOf(v.spec) : null;
   if (saved === null) {
@@ -641,12 +641,12 @@ export async function sampleOf(key: string, fresh: boolean, pull: () => Promise<
 type StoredConnection = { engine: string; options: unknown; secretEnc: string };
 
 /** The source's stored connection with its credential (only ever decrypted into a connector); null when none is set. */
-async function storedConnection(tx: InTx, s: SourceRow): Promise<StoredConnection | null> {
+export async function storedConnection(tx: InTx, s: SourceRow): Promise<StoredConnection | null> {
   const [c] = await tx.select({ engine: sourceConnections.engine, options: sourceConnections.options, secretEnc: sourceConnections.secretEnc })
     .from(sourceConnections).where(and(eq(sourceConnections.spaceId, s.spaceId), eq(sourceConnections.sourceId, s.id)));
   return c ?? null;
 }
-const noConnection = () => new ApiError("bad_request", "This source has no connection yet. Set it first.");
+export const noConnection = () => new ApiError("bad_request", "This source has no connection yet. Set it first.");
 
 /** What a connector call runs over: the engine, the credential, the options; `typed` = values on screen, not the stored ones. */
 type Target = { engine: DbEngine; secret: Secret; options: { tls: boolean; connectTimeoutSeconds: number }; typed: boolean; defaulted: string | null };
@@ -735,7 +735,7 @@ async function probe(ctx: Ctx, t: Target): Promise<ConnectionTestDto> {
 const connectionTests = new RateLimiter("source-connection-test", 20, 60_000);
 /** Catalog lists and searches (REC-F2a): 60 a minute per user, apart from the tests, so searching never locks Test out. */
 const catalogLists = new RateLimiter("source-catalog", 60, 60_000);
-async function limited(l: RateLimiter, ctx: Ctx): Promise<void> {
+export async function limited(l: RateLimiter, ctx: Ctx): Promise<void> {
   const wait = await l.hit(ctx.user.id);
   if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
 }
@@ -852,7 +852,7 @@ export async function sourceColumns(ctx: Ctx, id: string, table: string): Promis
 }
 
 /** Today in Asia/Jakarta as yyyy-mm-dd: a snapshot preview's business date when the body names none. */
-const todayJakarta = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
+export const todayJakarta = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Jakarta" }).format(new Date());
 
 /** POST …/connection/columns: the result columns of a SELECT, described by the source database (nullable unknown). */
 export async function queryColumns(ctx: Ctx, id: string, b: QueryColumnsBody): Promise<SourceColumnsDto> {

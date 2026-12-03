@@ -310,6 +310,12 @@ export function describeSql(d: Dialect, from: From): Built {
   return { sql: `SELECT * FROM ${fromSql(d, from, p)} t WHERE 1 = 0`, params };
 }
 
+/** How many rows `from` has (Count all rows): the table, or the query with its parameters bound, counted as `n`. */
+export function countSql(d: Dialect, from: From): Built {
+  const { params, p } = binder(d);
+  return { sql: `SELECT COUNT(*) AS n FROM ${fromSql(d, from, p)} t`, params };
+}
+
 /** The first row of `from` where one of `cols` is NULL, as `i` = that column's index in `cols`; no row when none is. */
 export function nullProbeSql(d: Dialect, from: From, cols: Column[]): Built {
   const { params, p } = binder(d);

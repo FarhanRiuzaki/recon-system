@@ -124,3 +124,34 @@ export const calendars = pgTable("calendars", {
   uniqueIndex("calendars_code_key").on(t.code),
   check("calendars_weekend_check", sql`${t.weekend} <@ array[1, 2, 3, 4, 5, 6, 7]`),
 ]);
+
+/**
+ * Counts of a source version's rows over all its data (Count all rows, owner 3 Dec 2026): one per start, made by the
+ * worker (queue sources.count) and read on the version's Lookups step; at most one queued or running per version
+ * (partial unique index); purged COUNT_KEEP_HOURS after it was started (purgeCounts). `spec`: the spec counted (the
+ * version's, or a source admin's or config maker's unsaved edits); `funnel`: SourceFunnelDto once done; `error`: why it
+ * stopped. Space-owned: forced row level security with the one space policy.
+ */
+export const sourceCounts = pgTable("source_counts", {
+  id: uuid("id").primaryKey(),
+  spaceId: uuid("space_id").notNull(),
+  sourceId: uuid("source_id").notNull(),
+  versionId: uuid("version_id").notNull(),
+  status: text("status").notNull(),
+  spec: jsonb("spec").notNull(),
+  businessDate: date("business_date"),
+  rowsDone: integer("rows_done").notNull().default(0),
+  rowsTotal: integer("rows_total"),
+  funnel: jsonb("funnel"),
+  error: text("error"),
+  startedBy: uuid("started_by"),
+  finishedAt: timestamp("finished_at", { withTimezone: true }),
+  ...stamps,
+}, (t) => [
+  uniqueIndex("source_counts_running_key").on(t.spaceId, t.versionId).where(sql`${t.status} in ('queued', 'running')`),
+  index("source_counts_version").on(t.spaceId, t.versionId, t.createdAt),
+  index("source_counts_created").on(t.createdAt),
+  foreignKey({ name: "source_counts_source_fkey", columns: [t.spaceId, t.sourceId], foreignColumns: [sources.spaceId, sources.id] }).onDelete("cascade"),
+  foreignKey({ name: "source_counts_version_fkey", columns: [t.versionId], foreignColumns: [sourceVersions.id] }).onDelete("cascade"),
+  check("source_counts_status_check", sql`${t.status} in ('queued', 'running', 'done', 'failed')`),
+]);
