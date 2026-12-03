@@ -156,7 +156,7 @@ describe("Read the report: the columns after a sample", () => {
     await settle();
     expect(nameInput(0).value).toBe("kode");
     expect(rowCells()[0]).toEqual(["AAAA0001", "1000.00"]);
-    expect(document.body.textContent).toContain("Each band on the ruler is a column of the record's line");
+    expect(document.body.textContent).toContain("Each row is a column of the record's line");
   });
 });
 
@@ -164,6 +164,16 @@ describe("Read the report: the Columns card, one row per column with its setting
   const rows = () => [...document.querySelectorAll('table[aria-label="Columns"] tbody tr')];
   const colName = (i: number) => document.querySelector<HTMLTextAreaElement>(`#t-col-${i}-name`)!;
   const labelled = (row: Element) => [...row.querySelectorAll("[aria-label]")].map((x) => x.getAttribute("aria-label"));
+  /** A row's printed text as screen readers get it. */
+  const sr = (row: Element) => row.querySelector("td")!.querySelector<HTMLElement>(".sr-only")?.textContent ?? null;
+  /** A row's printed text as drawn: the character before its box, each box's characters, the character after. */
+  const printed = (row: Element) => {
+    const drawn = row.querySelector<HTMLElement>('td [aria-hidden="true"].font-mono')!;
+    const kids = [...drawn.children] as HTMLElement[];
+    const boxes = kids.filter((k) => k.classList.contains("border"));
+    const at = (k: HTMLElement | undefined) => (k && !k.classList.contains("border") ? k.textContent : null);
+    return { before: at(kids[0]), boxes: boxes.map((b) => b.textContent), after: at(kids.at(-1)) };
+  };
 
   it("lists every column top to bottom with its settings shown: no Edit, nothing to open, only what applies to its type", async () => {
     await readSample();
@@ -198,13 +208,47 @@ describe("Read the report: the Columns card, one row per column with its setting
     expect(colName(0).value).toBe("kode");
   });
 
-  it("a band on the ruler marks its column and puts the cursor in its row's name; a number keeping its rest apart names the rest in its row", async () => {
+  it("each row shows its characters as printed, boxed, with the one either side: a digit left just outside shows; no ruler", async () => {
     await readSample();
-    await act(async () => document.querySelector<HTMLButtonElement>('button[aria-label="Column 2: amount"]')!.click());
+    expect(document.querySelector('button[aria-label^="Column "]')).toBeNull(); // no band to press: the rows are the one place
+    expect(sr(rows()[0]!)).toBe("Printed in the sample: \u201cAAAA0001\u201d, before a space.");
+    expect(sr(rows()[1]!)).toBe("Printed in the sample: \u201c   1,000.00\u201d, after a space.");
+    expect(printed(rows()[0]!)).toEqual({ before: null, boxes: ["AAAA0001"], after: " " });
+    // a column cut one character short: the digit it leaves out shows right after its box
+    detect = () => dto(LINES, { ...FORMAT, columns: [FORMAT.columns[0]!, { ...FORMAT.columns[1]!, end: 19 }] });
+    await readSample();
+    await act(async () => byText("button", "Use this sample's proposal instead")?.click());
     await settle();
-    expect(document.activeElement).toBe(colName(1));
-    expect(rows()[1]!.getAttribute("data-state")).toBe("selected");
-    expect(document.querySelector('button[aria-label="Column 2: amount"]')!.getAttribute("aria-pressed")).toBe("true");
+    expect(rows()[1]!.textContent).toContain("Characters 10 to 19");
+    expect(printed(rows()[1]!)).toEqual({ before: " ", boxes: ["   1,000.0"], after: "0" });
+    expect(sr(rows()[1]!)).toBe("Printed in the sample: \u201c   1,000.0\u201d, after a space, before \u201c0\u201d.");
+  });
+
+  it("a character pressed in a row's printed text picks where to split: two boxes, the Split at field filled; Split makes the column", async () => {
+    await readSample();
+    // its first character can't start a new column
+    expect(rows()[0]!.querySelector('button[title="Split here: a new column from character 1"]')).toBeNull();
+    await act(async () => rows()[0]!.querySelector<HTMLButtonElement>('button[title="Split here: a new column from character 5"]')!.click());
+    await settle();
+    const at = document.querySelector<HTMLInputElement>("#t-col-0-at")!;
+    expect(at.value).toBe("5");
+    expect(document.activeElement).toBe(at);
+    expect(printed(rows()[0]!).boxes).toEqual(["AAAA", "0001"]);
+    expect(last().columns).toHaveLength(2); // nothing split until Split
+    // a typed position shows the same way, and one outside the column shows no cut
+    await type(at, "3");
+    expect(printed(rows()[0]!).boxes).toEqual(["AA", "AA0001"]);
+    await type(at, "12");
+    expect(printed(rows()[0]!).boxes).toEqual(["AAAA0001"]);
+    await type(at, "5");
+    await act(async () => [...rows()[0]!.querySelectorAll("button")].find((b) => b.textContent === "Split code")!.click());
+    await settle();
+    expect(last().columns.map((c) => [c.name, c.start, c.end])).toEqual([["code", 0, 4], ["code_2", 4, 8], ["amount", 9, null]]);
+    expect(printed(rows()[1]!)).toEqual({ before: "A", boxes: ["0001"], after: " " });
+  });
+
+  it("a number keeping its rest apart names the rest in its row", async () => {
+    await readSample();
     const rest = () => document.querySelector<HTMLTextAreaElement>("#t-col-1-rest")!;
     expect(rest().disabled).toBe(true);
     await act(async () => document.querySelector<HTMLButtonElement>("#t-col-1-split")!.click());

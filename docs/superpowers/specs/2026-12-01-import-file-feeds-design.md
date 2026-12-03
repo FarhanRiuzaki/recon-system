@@ -184,8 +184,8 @@ on it, compares, confirms the change (a new feed version, in the activity log) a
 - **New feed › Kind: File**, a wizard:
   1. Connection and location (path template whose tokens are the File date, the server's matching files listed for a chosen date);
   2. Package (when zipped: password, member pattern, the members of a chosen date's zip);
-  3. **Read the file**: detect on a sample, the marked-up preview, record kind, columns (rename, split, merge on a
-     ruler over the sample), dates, fill-down;
+  3. **Read the file**: detect on a sample, the marked-up preview, record kind, columns (one row each, its characters as
+     printed on the sample with the one either side; rename, split, merge), dates, fill-down;
   4. Totals check (suggested line, figures, filter or scale, the result on the sample);
   5. Table and mapping, dedupe key;
   6. Schedule, due and grace.
@@ -345,7 +345,7 @@ compare there) would lift the row cap: not built.
 **Screens.** Read the file asks what the file is (Delimited or fixed width | Print report); the report editor
 (`report-read.tsx`, loaded with `next/dynamic`) reads a sample from the server or the computer, marks up every line (a
 colour chip with its words: page header, column titles, record line 1 / 2, context, total, skipped, fits no layout),
-picks the record kind, edits the columns on a ruler over a record's lines (rename, type, date form, decimal mark, split at a
+picks the record kind, edits the columns, one row each with its characters as a record's line prints them (rename, type, date form, decimal mark, split at a
 character, merge with the next, remove, fill down, keep a composite's rest), the context values, shows the rows read, the
 totals check with its result on the sample, and the every-day threshold.
 
