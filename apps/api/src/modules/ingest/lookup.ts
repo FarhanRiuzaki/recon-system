@@ -18,7 +18,9 @@
 //   other database stops the query too (PostgreSQL: statement_timeout in its READ ONLY transaction; SQL Server: the
 //   driver's requestTimeout, nothing sent but the checked SELECT). The first query of a lookup also opens its
 //   connection, so it gets the connection's connect time on top.
-// - What leaves this file in an error or the log: the lookup's name, column names and counts; never a value.
+// - What leaves this file in an error or the log: the lookup's name, column names and counts; never a value. A query the
+//   lookup's database refused keeps that database's own words apart (ConnectorError.serverText, sanitised: masked
+//   values, no host, user or password), shown only by Test on the sample, never in a pull's stored failure.
 import { lookupBatchSize, type LookupEngine, lookupKeyValue, type LookupKeyType, lookupTimeoutSeconds } from "@starterkit/shared/lookups";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
 import { type Column, type Connector, ConnectorError, type LookupKeyCol, type Row } from "./connectors";
@@ -62,7 +64,7 @@ export type Looked =
 export const lookupFailed = (name: string, e: unknown): ConnectorError => {
   if (!(e instanceof ConnectorError)) throw e;
   // a lookup's own spec problem (no such column, a refused SELECT) fails the run; it never pauses the source
-  return new ConnectorError(e.kind === "spec" ? "query" : e.kind, e.code, `Lookup ${name}: ${e.message}`, e.seconds);
+  return new ConnectorError(e.kind === "spec" ? "query" : e.kind, e.code, `Lookup ${name}: ${e.message}`, e.seconds, null, e.serverText);
 };
 const fail = (name: string, message: string) => new ConnectorError("query", null, `Lookup ${name}: ${message}`);
 

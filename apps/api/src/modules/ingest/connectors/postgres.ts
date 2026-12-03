@@ -3,10 +3,22 @@
 // set_config() on the session, but a read-only transaction can't be made read-write, and whatever it set is rolled
 // back with the transaction, so the next statement starts read-only and timed again. A snapshot streams through a
 // server-side cursor inside such a transaction. Bun.SQL has no query timeout of its own: statement_timeout is the
-// server's (S7). The startup parameters only set the same defaults; the transaction is what holds.
+// server's (S7). The startup parameters only set the same defaults; the transaction is what holds. A statement that
+// fails is noted on its error (noteSent), so a refusal's position is told against the person's query (server-text.ts).
 import { type ReservedSQL, SQL } from "bun";
 import type { Column } from "./dialect";
 import type { Driver, DriverConfig } from "./index";
+import { noteSent } from "./server-text";
+
+/** `text` run on `conn`; its error noted with the statement sent. */
+async function run<T>(conn: ReservedSQL, text: string, params: (string | null)[], values = false): Promise<T> {
+  try {
+    const q = conn.unsafe(text, params);
+    return (await (values ? q.values() : q)) as T;
+  } catch (e) {
+    throw noteSent(e, text);
+  }
+}
 
 export function postgresDriver(c: DriverConfig): Driver {
   const sql = new SQL({
@@ -33,7 +45,7 @@ export function postgresDriver(c: DriverConfig): Driver {
     throw new Error("unreachable");
   };
   return {
-    rows: (q, params) => once((conn) => conn.unsafe(q, params) as Promise<Record<string, unknown>[]>),
+    rows: (q, params) => once((conn) => run<Record<string, unknown>[]>(conn, q, params)),
     // The columns of `q` (describeSql: it returns no row) read through SQL, not the driver's result metadata: Bun.SQL
     // 1.4.3 (the pinned runtime) answers no `columns` at all, so a query described as zero columns (owner, 21 Nov).
     // `q` LEFT JOINed to one row gives a row of NULLs: its JSON object names every column in order, a name used twice
@@ -41,15 +53,15 @@ export function postgresDriver(c: DriverConfig): Driver {
     // array (no object keys to reorder).
     describe: (q, params) => once(async (conn) => {
       const shell = `(SELECT q.* FROM (SELECT 1) one LEFT JOIN (${q}) q ON true) r`;
-      const names = ((await conn.unsafe(`SELECT k.name FROM (SELECT to_json(r) AS j FROM ${shell}) x, json_object_keys(x.j) WITH ORDINALITY AS k(name, n) ORDER BY k.n`,
-        params)) as { name: string }[]).map((x) => x.name);
+      const names = (await run<{ name: string }[]>(conn, `SELECT k.name FROM (SELECT to_json(r) AS j FROM ${shell}) x, json_object_keys(x.j) WITH ORDINALITY AS k(name, n) ORDER BY k.n`,
+        params)).map((x) => x.name);
       if (!names.length || new Set(names).size !== names.length) return names.map((name): Column => ({ name, type: "unknown", nullable: null }));
       const typeOf = names.map((n) => `pg_typeof(r."${n.replaceAll('"', '""')}")::text`).join(", ");
-      const [types] = (await conn.unsafe(`SELECT ${typeOf} FROM ${shell}`, params).values()) as string[][];
+      const [types] = await run<string[][]>(conn, `SELECT ${typeOf} FROM ${shell}`, params, true);
       return names.map((name, i): Column => ({ name, type: types?.[i] ?? "text", nullable: null }));
     }),
     stream: (q, params, chunk) => readOnly(async function* (conn) {
-      await conn.unsafe(`DECLARE recon_cursor NO SCROLL CURSOR FOR ${q}`, params);
+      await run(conn, `DECLARE recon_cursor NO SCROLL CURSOR FOR ${q}`, params);
       for (;;) {
         const rows = (await conn.unsafe(`FETCH ${chunk} FROM recon_cursor`)) as Record<string, unknown>[];
         if (!rows.length) return;

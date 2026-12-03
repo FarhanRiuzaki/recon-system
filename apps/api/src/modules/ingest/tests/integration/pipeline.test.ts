@@ -263,7 +263,7 @@ describe("Review Focus 2: a snapshot that fails halfway", () => {
     expect(await snaps()).toEqual([{ status: "active", rows: 11 }, { status: "failed", rows: 10 }]); // two pages stored, then S07 broke the query (its UPDATE moved it to the end)
     expect(await current(m, D)).toBe(11);
     expect(await statusOf(m)).toBe("active");
-    expect((await cursorOf(m))?.lastError).toBe(`Snapshot ${D}: The source database refused the query (22012).`);
+    expect((await cursorOf(m))?.lastError).toBe(`Snapshot ${D}: The database refused the query (22012).`);
 
     await src`update medallion set fail = false`;
     await src`delete from medallion where sid = ${sid(11)}`;

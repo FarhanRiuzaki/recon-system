@@ -5,7 +5,7 @@
 export { celCompiler, compileDerive, type Compiled, type ExtraFunction, runCompiled, runDerive } from "./cel";
 export {
   CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkSelect, type Column, type Connector, ConnectorError, type ConnectorErrorKind, connectorFor, DEFAULT_DATABASE, type From, lookbackOf,
-  HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, type Row, type Secret, within,
+  HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, type Row, type Secret, within, withServerText,
 } from "./connectors";
 export { ingestController } from "./controller";
 export { rawHashOf } from "./copy";

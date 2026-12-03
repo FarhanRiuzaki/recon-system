@@ -245,10 +245,15 @@ describe("a version's lookups", () => {
         { line: 3, outcome: "skipped", by: "status", values: { status: null } },
       ],
     });
-    // a lookup that fails stops the preview with its sentence
+    // a lookup that fails stops the preview with its sentence and the database's own words (sanitised), its position in
+    // the lookup's own query (not in the SQL sent, the query wrapped and :keys bound)
     const bad = { ...spec, lookups: [lookup(c.id, { query: QUERY.replace("t.status", "t.nope") })] };
     const r = await call("POST", `${base()}/${s.id}/versions/${v.id}/preview`, { token: t.adm, body: { spec: bad, lookups: true } });
-    expect([r.status, (await errOf(r)).message]).toEqual([400, "Lookup status: The source database refused the query (42703)."]);
+    expect([r.status, (await errOf(r)).message]).toEqual([400, "Lookup status: The database refused the query (42703): column t.nope does not exist, at character 14."]);
+    // a value the database quotes is masked; a name it quotes stays
+    const value = { ...spec, lookups: [lookup(c.id, { query: "SELECT k._k, t.status AS status FROM :keys k JOIN lks_status t ON t.ref = k.ref AND t.status = CAST('4111111111111111' AS int)" })] };
+    const v2 = await call("POST", `${base()}/${s.id}/versions/${v.id}/preview`, { token: t.adm, body: { spec: value, lookups: true } });
+    expect([v2.status, (await errOf(v2)).message]).toEqual([400, expect.stringMatching(/^Lookup status: The database refused the query \(22003\): value "\*\*\*" is out of range for type integer/)]);
     // a spec without lookups previews as it did: no lookups part
     const plain = await json<SourcePreviewDto>(call("POST", `${base()}/${s.id}/versions/${v.id}/preview`, { token: t.adm, body: { spec: { ...dbSpec(), mapping: { business_date: { field: "updated_at" }, attrs: {} } } } }));
     expect(plain.lookups).toBeUndefined();

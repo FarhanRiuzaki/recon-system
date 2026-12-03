@@ -236,6 +236,9 @@ describe("POST …/connection/columns (a SELECT)", () => {
     const q = (token: string, body: unknown) => call("POST", `${base()}/${s.id}/connection/columns`, { token, body });
     const r = await q(t.adm, { query: "select sid, qty from conn_pos where business_date = :business_date", businessDate: "2026-11-02" });
     expect([r.status, await r.json()]).toMatchObject([200, { table: null, columns: [{ name: "sid", nullable: null }, { name: "qty", nullable: null }] }]);
+    // a query the database refuses: its own words (sanitised) after the sentence, the position in the query as typed
+    const typo = await q(t.adm, { query: "select sid, qty from conn_pos where business_date = :business_date and nope = 1", businessDate: "2026-11-02" });
+    expect([typo.status, (await errOf(typo)).message]).toEqual([400, "The database refused the query (42703): column \"nope\" does not exist, at character 72."]);
     const twice = await q(t.adm, { query: "select sid, sid from conn_pos" });
     expect([twice.status, (await errOf(twice)).message]).toEqual([400, 'The query returns column "sid" twice. Give each column its own name.']);
     expect((await q(t.mk, { query: "select 1" })).status).toBe(403);
@@ -319,6 +322,20 @@ describe("preview of a database source", () => {
     const p = await json<SourcePreviewDto>(preview(s.id, v.id, { businessDate: "2026-11-02" }));
     expect(p.records.map((r) => [r.accountRef, r.attrs.qty])).toEqual([["S1", "10.0000"], ["S2", "20.0000"]]);
     for (const businessDate of ["2026-13-40", "2026-02-30", "02/11/2026"]) expect((await preview(s.id, v.id, { businessDate })).status).toBe(400);
+  });
+
+  it("a query the database refuses answers 400 with the database's own words, sanitised; a pull keeps only the code", async () => {
+    const s = await made("db_snapshot");
+    await connect(s.id);
+    const v = await draftWith(s.id, {
+      fields: [{ name: "sid", type: "string", nullable: false, trim: true }], mapping: { business_date: { cel: '"2026-11-02"' }, account_ref: { field: "sid" }, attrs: {} },
+      derive: {}, key_fields: ["sid"], mutable: false, calendar: "id-default",
+      input: { kind: "db_snapshot", query: "select s.sid from conn_pos s where s.business_date = :business_date and s.sid = 'S1' and s.qty::text::int = 7", schedule: "0 6 * * *" },
+    });
+    const r = await preview(s.id, v.id, { businessDate: "2026-11-02" });
+    // the value in the database's message is masked, never the credential
+    const message = (await errOf(r)).message;
+    expect([r.status, message]).toEqual([400, 'The database refused the query (22P02): invalid input syntax for type integer: "***".']);
   });
 
   it("a connection that fails answers 400 with its class message", async () => {

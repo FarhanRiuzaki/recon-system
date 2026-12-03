@@ -23,14 +23,15 @@ import {
   type LookupKeyCol, lookupDescribeSql, lookupSql, minusIds, minusSeconds, nullProbeSql, pingSql, rowsSql, serverSql, tableCountSql, tablesSql,
 } from "./dialect";
 import { type DbTarget, noteRecovered, noteRefusal, retryDefaults } from "../../../kernel/db-retry";
-import { classify, ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, specError } from "./errors";
+import { classify, ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, keepDriverError, specError, type Timeouts } from "./errors";
 import { mssqlDriver } from "./mssql";
 import { mysqlDriver } from "./mysql";
 import { oracleDriver } from "./oracle";
 import { postgresDriver } from "./postgres";
 
 export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf, type LookupKeyCol } from "./dialect";
-export { ConnectorError, type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES } from "./errors";
+export { ConnectorError, type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, withServerText } from "./errors";
+export { noteSent } from "./server-text";
 
 /** The stored credential (sources.source_connections.secret_enc, decrypted). */
 export type Secret = { host: string; port: number; database: string; user: string; password: string };
@@ -105,7 +106,8 @@ export async function* batches(s: Readable, chunk: number): AsyncGenerator<Recor
 
 /** The connector of `engine`; nothing connects until the first call. Call close() when done. */
 export function connectorFor(engine: DbEngine, secret: Secret, options: ConnectorOptions): Connector {
-  const t = { connectS: options.connectTimeoutSeconds, statementS: Math.ceil(options.statementTimeoutMs / 1000) };
+  // the credential is masked in a query's refusal should the server quote it (server-text.ts)
+  const t: Timeouts = { connectS: options.connectTimeoutSeconds, statementS: Math.ceil(options.statementTimeoutMs / 1000), redact: { host: secret.host, user: secret.user, password: secret.password } };
   const perAttempt = { ...secret, ...options, connectTimeoutSeconds: Math.max(1, Math.floor(options.connectTimeoutSeconds * ATTEMPT_SHARE)) };
   return connectorOver(engine, retryingConnect(() => DRIVERS[engine](perAttempt), t, { host: secret.host, database: secret.database }), t);
 }
@@ -126,7 +128,7 @@ const ATTEMPT_SHARE = 0.4;
  * A driver that starts over on a fresh one when the connect times out (once) or the server refuses this host by its
  * pg_hba.conf (twice, after a wait); its timeout error counts the time spent. `target` names the server in the log.
  */
-export function retryingConnect(make: () => Driver, t: { connectS: number; statementS: number }, target: DbTarget = { host: null, database: null }): Driver {
+export function retryingConnect(make: () => Driver, t: Timeouts, target: DbTarget = { host: null, database: null }): Driver {
   let drv = make();
   let connected = false;
   const started = Date.now();
@@ -151,6 +153,8 @@ export function retryingConnect(make: () => Driver, t: { connectS: number; state
   async function retry(e: unknown): Promise<void> {
     const c = classify(e, t);
     const r = again(e, c);
+    // keeps the driver's error, so connectorOver reads a query's refusal again with the query it ran (server-text.ts)
+    if (r === c) throw keepDriverError(c, e);
     if (r instanceof ConnectorError) throw r;
     if (r > 0) await retryDefaults.sleep(r);
     if (closed) throw c;
@@ -194,8 +198,10 @@ export function retryingConnect(make: () => Driver, t: { connectS: number; state
 }
 
 /** The connector logic over any driver of dialect `d` (connectorFor's engine driver, or a test's fake). */
-export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; statementS: number }): Connector {
-  const wrap = <T>(p: Promise<T>): Promise<T> => p.catch((e) => { throw classify(e, t); });
+export function connectorOver(d: DbEngine, drv: Driver, t: Timeouts): Connector {
+  /** `p`'s failure as a ConnectorError; `query`: the person's SELECT the statement carried (a refusal's position is told against it). */
+  const wrap = <T>(p: Promise<T>, query?: string): Promise<T> => p.catch((e) => { throw classify(e, t, query); });
+  const queryOf = (from: From) => ("query" in from ? from.query : undefined);
   const where = (from: From) => ("table" in from ? `table ${from.table}` : "the query");
   const text = (r: Record<string, unknown>, cols: Column[]): Row => Object.fromEntries(cols.map((c) => [c.name, r[c.name] == null ? null : String(r[c.name])]));
 
@@ -208,7 +214,7 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
       return rows.map((r) => ({ name: String(r.name), type: String(r.type), nullable: yes(r.nullable), unique: yes(r.unique), indexed: yes(r.indexed) }));
     }
     const b = describeSql(d, from);
-    const cols = await wrap(drv.describe(b.sql, b.params));
+    const cols = await wrap(drv.describe(b.sql, b.params), from.query);
     // every engine: a query read as no column is refused, never answered as an empty list (a SELECT names at least one)
     if (!cols.length) throw specError("The query returns no columns. Select the columns to read, such as SELECT id, amount FROM ….");
     const twice = cols.find((c, i) => cols.findIndex((x) => x.name === c.name) !== i);
@@ -244,7 +250,7 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     if (maybeNull.length) {
       // ponytail: runs the whole SELECT once per pull when it has no NULL; a NOT NULL table column is never probed
       const probe = nullProbeSql(d, o.from, maybeNull);
-      const [hit] = await wrap(drv.rows(probe.sql, probe.params));
+      const [hit] = await wrap(drv.rows(probe.sql, probe.params), queryOf(o.from));
       if (hit) throw empty(maybeNull[Number(hit.i)] ?? maybeNull[0]!);
     }
     const keyOf = (r: Row) => [wm, ...ids].map((c) => r[c.name]);
@@ -252,7 +258,7 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     for (;;) {
       // one row past the page: when it repeats the page's last (watermark, ids…), the next page (`>` that key) would skip it
       const b = rowsSql(d, { from: o.from, columns: cols, keyset: { wm, ids, cursor }, limit: o.chunk + 1 });
-      const read = (await wrap(drv.rows(b.sql, b.params))).map((r) => text(r, cols));
+      const read = (await wrap(drv.rows(b.sql, b.params), queryOf(o.from))).map((r) => text(r, cols));
       const page = read.slice(0, o.chunk);
       for (const r of page) { const c = [wm, ...ids].find((x) => r[x.name] === null); if (c) throw empty(c); }
       const last = page[page.length - 1];
@@ -282,13 +288,13 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     try {
       for await (const page of drv.stream(b.sql, b.params, o.chunk)) yield page.map((r) => text(r, cols));
     } catch (e) {
-      throw classify(e, t);
+      throw classify(e, t, query);
     }
   }
 
   async function lookupColumns(query: string, keys: LookupKeyCol[]): Promise<Column[]> {
     const b = lookupDescribeSql(d, query, keys);
-    const cols = await wrap(drv.describe(b.sql, b.params));
+    const cols = await wrap(drv.describe(b.sql, b.params), query);
     if (!cols.length) throw specError("The query returns no columns. Select the keys and the columns to bring.");
     const twice = cols.find((c, i) => cols.findIndex((x) => x.name.toLowerCase() === c.name.toLowerCase()) !== i);
     if (twice) throw specError(`The query returns column "${twice.name}" twice. Give each column its own name.`);
@@ -301,7 +307,7 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     async lookupRows(query, keys, rows, cols) {
       const b = lookupSql(d, query, keys, rows, cols); // PostgreSQL and SQL Server only (a spec error for another)
       const names = cols.map((c) => ({ ...c, name: c.name.toLowerCase() }));
-      return (await wrap(drv.rows(b.sql, b.params))).map((r) => text(r, names));
+      return (await wrap(drv.rows(b.sql, b.params), query)).map((r) => text(r, names));
     },
     introspect,
     pullWatermark,
@@ -309,7 +315,7 @@ export function connectorOver(d: DbEngine, drv: Driver, t: { connectS: number; s
     async sample(from, columns, limit) {
       const cols = pick(await introspect(from), columns, from);
       const b = rowsSql(d, { from, columns: cols, limit });
-      return (await wrap(drv.rows(b.sql, b.params))).map((r) => text(r, cols));
+      return (await wrap(drv.rows(b.sql, b.params), queryOf(from))).map((r) => text(r, cols));
     },
     async server() {
       const [r] = await wrap(drv.rows(serverSql(d), []));

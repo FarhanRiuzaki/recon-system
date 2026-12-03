@@ -27,7 +27,7 @@ import { log } from "../../kernel/log";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
-import { CATALOG_COUNT_CAP, checkLookupSelect, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
+import { CATALOG_COUNT_CAP, checkLookupSelect, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
 import { reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
@@ -679,8 +679,11 @@ function connectorOf(t: Target): Connector {
 /** A connector over the stored connection, with the interactive timeouts. */
 const interactiveConnector = (c: StoredConnection): Connector => connectorOf(storedTarget(c));
 
-/** A connector failure's sentence; on the engine's default database (nothing typed), a refusal of that database says so. */
-const failureText = (t: Target, e: ConnectorError) => (t.defaulted && (e.kind === "database" || e.kind === "query") ? defaultRefused(t.defaulted, e.code) : e.message);
+/**
+ * A connector failure's sentence, a query's refusal with the server's own words (sanitised: withServerText); on the
+ * engine's default database (nothing typed), a refusal of that database says so.
+ */
+const failureText = (t: Target, e: ConnectorError) => (t.defaulted && (e.kind === "database" || e.kind === "query") ? defaultRefused(t.defaulted, e.code) : withServerText(e));
 
 /**
  * What a passing test can say about the server (REC-F2a): version and login, the databases (Oracle: schemas) and the
@@ -722,7 +725,7 @@ async function probe(ctx: Ctx, t: Target): Promise<ConnectionTestDto> {
     result = e.kind;
     if (t.defaulted && (e.kind === "database" || e.kind === "query")) return { ok: false, message: defaultRefused(t.defaulted, e.code), code: e.code, field: "database", version: null };
     const at = t.typed ? { engine: t.engine, host: t.secret.host, port: t.secret.port, user: t.secret.user, database: t.secret.database } : null;
-    return { ok: false, ...testFailure(e, at, e.seconds ?? Math.min(t.options.connectTimeoutSeconds, INTERACTIVE_SECONDS)), code: e.code, version: null };
+    return { ok: false, ...testFailure({ kind: e.kind, code: e.code, message: withServerText(e), certName: e.certName }, at, e.seconds ?? Math.min(t.options.connectTimeoutSeconds, INTERACTIVE_SECONDS)), code: e.code, version: null };
   } finally {
     log.info({ userId: ctx.user.id, spaceId: ctx.space!.id, engine: t.engine, host: t.secret.host, port: t.secret.port, result }, "source connection test");
   }
@@ -736,12 +739,12 @@ async function limited(l: RateLimiter, ctx: Ctx): Promise<void> {
   const wait = await l.hit(ctx.user.id);
   if (wait !== null) throw tooManyAttempts(wait, retryText(wait));
 }
-/** `fn` over the stored connection; a connector failure is 400 with its fixed sentence. */
+/** `fn` over the stored connection; a connector failure is 400 with its fixed sentence (a query's refusal with the server's own words). */
 async function overConnection<T>(c: StoredConnection, fn: (x: Connector) => Promise<T>): Promise<T> {
   try {
     return await within(interactiveConnector(c), INTERACTIVE_SECONDS, fn);
   } catch (e) {
-    throw e instanceof ConnectorError ? new ApiError("bad_request", e.message) : e;
+    throw e instanceof ConnectorError ? new ApiError("bad_request", withServerText(e)) : e;
   }
 }
 
@@ -756,7 +759,7 @@ async function workingSpec(tx: InTx, s: SourceRow): Promise<SourceSpec | null> {
  * POST …/connection/test: a database source connects with its stored credential (or the typed one, a password left out
  * only for the stored settings unchanged) and runs SELECT 1; a file inbox source reads the folder in the body (else the
  * spec being worked on's) inside INBOX_ROOTS and counts the files its pattern matches. A failure answers ok false with
- * one fixed sentence and the driver's code, never its text. Changes nothing. 429 past 20 tests a minute per user (both
+ * one fixed sentence and the driver's code (a query's refusal adds the server's own words, sanitised; never a connection error's text). Changes nothing. 429 past 20 tests a minute per user (both
  * test routes).
  */
 export async function testConnection(ctx: Ctx, id: string, b: TestConnectionBody): Promise<ConnectionTestDto> {
@@ -796,7 +799,7 @@ export async function testNewSource(ctx: Ctx, b: NewSourceTestBody): Promise<Con
  * and views it can SELECT, one table's columns, or the columns a typed SELECT gives (as …/connection/columns: the
  * query wrapped so it reads no row). Allowlisted catalog SQL only (connectors/dialect.ts), within the
  * interactive deadline; 429 past 60 lists a minute per user (apart from the tests); one log line per list, as a test's.
- * A connector failure is 400 with its fixed sentence.
+ * A connector failure is 400 with its fixed sentence (a query's refusal with the server's own words, sanitised).
  */
 export async function sourceCatalog(ctx: Ctx, id: string | null, b: SourceCatalogBody): Promise<SourceCatalogDto> {
   await limited(catalogLists, ctx);
@@ -947,7 +950,7 @@ async function withLookups<T>(runner: LookupRunner | null, fn: (r: LookupRunner 
         + "Make the lookups' queries faster (index the columns they match on), or test on a smaller sample.")), LOOKUP_TEST_DEADLINE_SECONDS * 1000);
     })]);
   } catch (e) {
-    throw e instanceof ConnectorError ? new ApiError("bad_request", e.message) : e;
+    throw e instanceof ConnectorError ? new ApiError("bad_request", withServerText(e)) : e;
   } finally {
     clearTimeout(timer);
     void runner.close();

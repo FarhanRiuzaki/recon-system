@@ -1,6 +1,8 @@
 // What went wrong talking to a source database, as one fixed English sentence per class with the driver's code
 // quoted (ORA-01017, ER_ACCESS_DENIED_ERROR, ELOGIN, 28P01 …). The driver's own message is read by nobody: it can
-// echo the host, the user or the SQL, so it never reaches an answer, a log line or this error (no `cause` kept).
+// echo the host, the user or the SQL, so it never reaches an answer, a log line or this error (no `cause` kept). The
+// one exception is a query the server refused: its own words, sanitised (server-text.ts), ride along as `serverText`,
+// apart from the sentence, and only the answers of a source admin's own actions show them (withServerText).
 //
 // Codes per driver, as far as checked: PostgreSQL (Bun.SQL) puts SQLSTATE in `errno` and its own ERR_POSTGRES_* in
 // `code` (both seen against the local cluster); mysql2 ER_* / Node socket codes; mssql ELOGIN / ESOCKET / ETIMEOUT with
@@ -11,6 +13,7 @@
 // (kernel/db-retry.ts `isHbaRefusal`, the only reading of the driver's text, never quoted): kind `access`, a sentence
 // that sends it to the database administrator, not to the password. 28000 without it and 28P01 stay `login`.
 import { isHbaRefusal } from "../../../kernel/db-retry";
+import { serverTextOf } from "./server-text";
 
 export type ConnectorErrorKind = "timeout" | "login" | "access" | "tls" | "host" | "database" | "query" | "spec";
 
@@ -50,18 +53,29 @@ const text = (kind: ConnectorErrorKind, code: string | null, seconds: number): s
     case "tls": return `The server's TLS certificate is not trusted, or the server does not offer TLS${c}.`;
     case "host": return `The host could not be reached${c}. Check the host and port, and that this server may connect to it.`;
     case "database": return `The database was not found${c}. Check the database name.`;
-    default: return `The source database refused the query${c}.`;
+    default: return `The database refused the query${c}.`;
   }
 };
 
-/** A failure of a source connector: `kind` decides the sentence, `code` is the driver's code (or null). */
+/**
+ * A failure of a source connector: `kind` decides the sentence, `code` is the driver's code (or null). `serverText`: a
+ * query's refusal in the server's own words, sanitised (server-text.ts), never part of `message`.
+ */
 export class ConnectorError extends Error {
   /** `seconds`: for a timeout, the time actually spent (all attempts); null = the connector's connect timeout. */
-  constructor(readonly kind: ConnectorErrorKind, readonly code: string | null, message: string, readonly seconds: number | null = null, readonly certName: string | null = null) {
+  constructor(readonly kind: ConnectorErrorKind, readonly code: string | null, message: string, readonly seconds: number | null = null, readonly certName: string | null = null,
+    readonly serverText: string | null = null) {
     super(message);
     this.name = "ConnectorError";
   }
 }
+
+/**
+ * `e`'s sentence with the server's own words after it ("The database refused the query (42703): column s.tid does not
+ * exist, at character 131."): for the answer of a source admin's or config maker's own action only, never a stored
+ * failure or a log line.
+ */
+export const withServerText = (e: ConnectorError): string => (e.serverText ? `${e.message.replace(/\.$/, "")}: ${e.serverText}` : e.message);
 
 /** A mistake in the source's spec against the source (unknown column, a SELECT that isn't one): the message is ours. */
 export const specError = (message: string) => new ConnectorError("spec", null, message);
@@ -96,15 +110,36 @@ function certNameOf(e: unknown): string | null {
   return null;
 }
 
-/** A driver's error as a ConnectorError; one already is passes through. `connectS` / `statementS` = the connector's timeouts. */
-export function classify(e: unknown, t: { connectS: number; statementS: number }): ConnectorError {
-  if (e instanceof ConnectorError) return e;
+/** Where a ConnectorError keeps the driver's error it was read from: a symbol, so no log line or answer ever writes it. */
+const DRIVER_ERROR = Symbol("recon.driverError");
+/** `c` keeping `e`, the driver's error it was read from, so a later classify with the query reads its refusal again. */
+export function keepDriverError(c: ConnectorError, e: unknown): ConnectorError {
+  Object.defineProperty(c, DRIVER_ERROR, { value: e, enumerable: false });
+  return c;
+}
+
+/**
+ * What classify reads besides the error: the connector's timeouts (s), and for a query's refusal the connection's
+ * host, user and password to mask (`redact`).
+ */
+export type Timeouts = { connectS: number; statementS: number; redact?: { host?: string; user?: string; password?: string } };
+
+/**
+ * A driver's error as a ConnectorError; one already is passes through. `connectS` / `statementS` = the connector's
+ * timeouts. `query`: the person's own SELECT the failed statement carried, so a refusal's position is told against it.
+ */
+export function classify(e: unknown, t: Timeouts, query?: string): ConnectorError {
+  if (e instanceof ConnectorError) {
+    const raw = (e as unknown as Record<symbol, unknown>)[DRIVER_ERROR];
+    return e.kind === "query" && query !== undefined && raw !== undefined ? classify(raw, t, query) : e;
+  }
   const codes = codesOf(e);
   const hit = codes.find((c) => KIND.has(c));
   const kind = hit === "28000" && isHbaRefusal(e) ? "access" : hit ? KIND.get(hit)! : "query";
   const code = hit ?? codes[0] ?? null;
   const certName = hit && HOSTNAME_MISMATCH_CODES.includes(hit) ? certNameOf(e) : null;
-  return new ConnectorError(kind, code, text(kind, code, hit && STATEMENT_TIMEOUTS.includes(hit) ? t.statementS : t.connectS), null, certName);
+  const serverText = kind === "query" ? serverTextOf(e, { query, redact: t.redact }) : null;
+  return new ConnectorError(kind, code, text(kind, code, hit && STATEMENT_TIMEOUTS.includes(hit) ? t.statementS : t.connectS), null, certName, serverText);
 }
 
 /** The timeout of a whole operation (connect and statements together), with no driver code. */

@@ -231,6 +231,18 @@ On the source version wizard, after **Conditions**: a **Lookups** step.
   all (`LOOKUP_TEST_DEADLINE_SECONDS`), just under the web's 60 s for the preview route (as the report detect routes) (`LOOKUP_TEST_DEADLINE_MS`,
   `packages/shared/src/body-limit.ts`). The API server's `idleTimeout` is 70 s (`API_IDLE_TIMEOUT_SECONDS`,
   `kernel/config.ts`): Bun's default 10 s cut every quiet answer past 10 s, a slow lookup's test and a report detect alike.
+- **The database's own words (owner, 3 Dec)**: a query a source or lookup database refuses is no longer only "The
+  database refused the query (42703)." The server's own message rides along apart from that sentence
+  (`ConnectorError.serverText`, `ingest/connectors/server-text.ts`), for a query's error only (never a connection,
+  login, TLS or timeout error): PostgreSQL's message, position and hint, SQL Server's message and line, MySQL's
+  `sqlMessage`, Oracle's first line; never `detail`, `where`, the SQL or the server's name. Sanitised: one line, the
+  connection's host, user and password masked, a quoted value masked (`"***"`) while a name the database quotes stays
+  (`column "k.tid"`, `Invalid column name 'tid'`), digit runs of 6 or more masked, 300 characters at most. A position
+  or line is told against the person's own query, not the SQL sent (wrapped, `:keys` bound). It is shown where a
+  source admin or config maker acts: the connection and query tests, the Fields and mapping preview, Test on the
+  sample and the lookup connection test ("Lookup status: The database refused the query (42703): column t.nope does
+  not exist, at character 14."). A pull's, file's or snapshot's stored failure keeps the sentence and the code only:
+  space members and the spaces a source is shared to read it (AGENTS.md §3). No log line carries it.
 - **Tests**: `apps/api/src/modules/ingest/tests/unit/select-check.test.ts` (every attack refused on both paths, valid
   queries accepted), `apps/api/src/modules/ingest/tests/unit/lookup.test.ts` (each SELECT-only refusal, the binding for 1–5
   keys on both engines, SQL Server's batches of ≤ 2,000 parameters, the join back, required/optional, the rolled-back

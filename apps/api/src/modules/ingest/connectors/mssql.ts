@@ -8,6 +8,12 @@ import { ConnectionPool, type Request } from "mssql";
 import type { Column } from "./dialect";
 import type { Driver, DriverConfig } from "./index";
 import { batches } from "./index";
+import { noteSent } from "./server-text";
+
+/** `q` run by `r`; its error noted with the statement sent (a refusal's line is told against the person's query: server-text.ts). */
+async function query(r: Request, q: string) {
+  try { return await r.query(q); } catch (e) { throw noteSent(e, q); }
+}
 
 export function mssqlDriver(c: DriverConfig): Driver {
   return mssqlDriverOver(new ConnectionPool({
@@ -26,9 +32,9 @@ export function mssqlDriverOver(pool: Pick<ConnectionPool, "connect" | "request"
     return r;
   };
   return {
-    rows: async (q, params) => (await (await request(params)).query(q)).recordset,
+    rows: async (q, params) => (await query(await request(params), q)).recordset,
     async describe(q, params) {
-      const { recordset } = await (await request(params)).query(q);
+      const { recordset } = await query(await request(params), q);
       // datetime2/datetimeoffset with their scale, so a cursor is read back at the column's precision (dialect.ts)
       return Object.values(recordset.columns).map((x): Column => {
         const type = x.type.declaration ?? "nvarchar";
@@ -41,6 +47,8 @@ export function mssqlDriverOver(pool: Pick<ConnectionPool, "connect" | "request"
       void r.query(q).catch(() => {}); // the stream carries the error
       try {
         yield* batches(s, chunk);
+      } catch (e) {
+        throw noteSent(e, q);
       } finally {
         s.destroy();
       }

@@ -46,8 +46,8 @@ describe("classify", () => {
     expect(classify(fake({ code: "ENOTFOUND" }), t).message).toBe("The host could not be reached (ENOTFOUND). Check the host and port, and that this server may connect to it.");
     expect(classify(fake({ code: "ER_BAD_DB_ERROR" }), t).message).toBe("The database was not found (ER_BAD_DB_ERROR). Check the database name.");
     expect(classify(fake({ code: "CERT_HAS_EXPIRED" }), t).message).toBe("The server's TLS certificate is not trusted, or the server does not offer TLS (CERT_HAS_EXPIRED).");
-    expect(classify(fake({ errno: "42501" }), t).message).toBe("The source database refused the query (42501).");
-    expect(classify(fake({}), t).message).toBe("The source database refused the query.");
+    expect(classify(fake({ errno: "42501" }), t).message).toBe("The database refused the query (42501).");
+    expect(classify(fake({}), t).message).toBe("The database refused the query.");
   });
 
   it("a login refused by the server's pg_hba.conf (28000 naming it) sends it to the administrator; a wrong password stays a login error", () => {

@@ -173,7 +173,7 @@ describe("a lookup that fails fails the pull (spec §4 step 6)", () => {
   it("a SQL error, a missing column and a key not sent fail it, never read as no match", async () => {
     await txn([["R1", "A1", "4111", "100.50"]]);
     const s = await source(spec({}, [otorisasi({ query: QUERY.replace("MAX(t.branch)", "MAX(t.no_such)") })]));
-    await failsWith(s, /^Lookup otorisasi: The source database refused the query \(42703\)\.$/);
+    await failsWith(s, /^Lookup otorisasi: The database refused the query \(42703\)\.$/);
     await truncateAll();
     await db.insert(spaces).values({ id: A, code: "a", name: "A" });
     await db.insert(calendars).values({ id: Bun.randomUUIDv7(), code: "id-default", name: "Default", weekend: [6, 7], holidays: [] });
@@ -191,7 +191,7 @@ describe("a lookup that fails fails the pull (spec §4 step 6)", () => {
     await txn([["R1", "A1", "4111", "100.50"]]);
     const q = "SELECT k._k, lk_write()::text AS auth_by, 'x' AS branch FROM :keys k";
     const s = await source(spec({}, [otorisasi({ query: q })]));
-    await failsWith(s, /^Lookup otorisasi: The source database refused the query \(25006\)\.$/); // read-only transaction
+    await failsWith(s, /^Lookup otorisasi: The database refused the query \(25006\)\.$/); // read-only transaction
     expect(await src.unsafe("select count(*)::int as n from lk_log")).toEqual([{ n: 0 }]);
   });
 });
@@ -294,15 +294,15 @@ describe("a file with lookups", () => {
     expect(await deliver(s)).toEqual(["failed"]);
     const tried = async () => (await db.select().from(sourceFiles).where(eq(sourceFiles.sourceId, s.sourceId)));
     const [f1] = await tried();
-    expect(f1).toMatchObject({ status: "failed", attempts: 1, reason: "Lookup otorisasi: The source database refused the query (42703). Read again in 15 minutes.", rowsTotal: 0 });
+    expect(f1).toMatchObject({ status: "failed", attempts: 1, reason: "Lookup otorisasi: The database refused the query (42703). Read again in 15 minutes.", rowsTotal: 0 });
     expect(f1!.retryAt!.getTime() - before).toBeGreaterThanOrEqual(15 * 60_000 - 1000);
-    expect((await cursor(s))?.lastError).toBe("t20261102.txt: Lookup otorisasi: The source database refused the query (42703).");
+    expect((await cursor(s))?.lastError).toBe("t20261102.txt: Lookup otorisasi: The database refused the query (42703).");
     expect(await recs(s)).toEqual([]);
     expect(await scanSource(s, probe, Date.now() + 61_000)).toEqual([]); // not before its retry
     await db.update(sourceFiles).set({ retryAt: new Date(Date.now() - 1000) }).where(eq(sourceFiles.sourceId, s.sourceId));
     expect(await deliver(s)).toEqual(["failed"]);
     const [f2] = await tried();
-    expect(f2).toMatchObject({ status: "failed", attempts: 2, reason: "Lookup otorisasi: The source database refused the query (42703). Read again in an hour." });
+    expect(f2).toMatchObject({ status: "failed", attempts: 2, reason: "Lookup otorisasi: The database refused the query (42703). Read again in an hour." });
     // the lookup fixed (a new version would do it; here its table gets the column), the due retry ingests the file
     await db.update(sourceFiles).set({ retryAt: new Date(Date.now() - 1000) }).where(eq(sourceFiles.sourceId, s.sourceId));
     await src.unsafe("alter table lk_auth add column no_such text");
