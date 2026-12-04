@@ -38,9 +38,11 @@ import {
 import { FilePreview } from "./file-preview";
 import { LOCATION_LABELS, LocationFields, ReadTheFile } from "./file-source";
 import { feedHref } from "./import-model";
+import { RestoredNotice } from "./restored-notice";
 import { ScheduleFields, scheduleProblem } from "./schedule-tab";
 import { billerLayout, EMPTY_DRAFT, errorLabels, FILE_CARD, fileSpecWithDraft, type TableDraft, validateDraft, withRenamedSource } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
+import { useWizardDraft } from "./wizard-draft";
 
 const TableMappingEditor = dynamic(() => import("./table-columns-editor").then((m) => m.TableMappingEditor), { ssr: false, loading: () => <div className="h-64" /> });
 
@@ -59,7 +61,14 @@ const STEP1: readonly (keyof SettingsValues & string)[] = ["startDate", "dueDays
 const SETTINGS_LABELS = settingsLabels("file");
 const STEP1_LABELS = { ...SETTINGS_LABELS, ...LOCATION_LABELS };
 
-export function CreateFileFeed() {
+/** What the file wizard keeps in the tab (wizard-draft.ts): everything typed and the step, never the password, key or zip password. */
+type FileKept = {
+  step: number; values: SettingsValues; sourceEdited: boolean; conn: ConnectionDraft; loc: LocationDraft; read: ImportFileRead | null; draft: TableDraft;
+  crons: string[]; max: string; choice: TableChoice; advancedOpen: boolean; biller: BillerKey | "";
+};
+const NO_SECRET = { password: "", privateKey: "", passphrase: "", zipPassword: "" } as const;
+
+export function CreateFileFeed({ onStartOver }: { onStartOver: () => void }) {
   const router = useRouter();
   const qc = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -105,6 +114,18 @@ export function CreateFileFeed() {
   });
   const dirty = !done && !!(values.name || conn.host || loc.path || read || draft.rows.length);
   const guard = useLeaveGuard(dirty && !busy);
+  // kept in the tab while it is filled, so Back pressed by mistake loses nothing (owner, 4 Dec); the secrets aren't
+  // kept, so it comes back on Server, where they are typed again, every other step as it was left
+  const [restored, setRestored] = useState(false);
+  const kept = useWizardDraft<FileKept>("imports.new-feed.file", 1,
+    dirty ? { step, values, sourceEdited, conn: { ...conn, ...NO_SECRET }, loc, read, draft, crons, max, choice, advancedOpen, biller } : null,
+    (k) => {
+      f.reset(k.values);
+      setSourceEdited(k.sourceEdited); setConn({ ...connectionDraftOf(), ...k.conn, ...NO_SECRET }); setLoc(k.loc); setRead(k.read); setDraft(k.draft);
+      setCrons(k.crons); setMax(k.max); setChoice(k.choice); setAdvancedOpen(k.advancedOpen); setBiller(k.biller);
+      setStep(0);
+      setRestored(true);
+    });
   // the history source follows the name (its first word + _FILE) until it is typed in itself
   const settingsForm = { ...f, text: (k: keyof SettingsValues & string) => {
     const t = f.text(k);
@@ -140,6 +161,7 @@ export function CreateFileFeed() {
 
   const go = (to: number) => {
     setStep(to);
+    setRestored(false);
     if (to === 2) setReadOpened(true);
     setError(null);
     requestAnimationFrame(() => heading.current?.focus());
@@ -240,6 +262,7 @@ export function CreateFileFeed() {
   return (
     <div className="grid gap-section">
       <PageHeader title="New feed" description={DESCRIPTION[step]} trail={[{ label: "Feeds", href: "/imports/feeds" }]} />
+      {restored && kept.restoredAt !== null && <RestoredNotice at={kept.restoredAt} extra="Type the server's password or key again; Next takes you through the steps you filled." onStartOver={() => { kept.forget(); onStartOver(); }} />}
       <Wizard title="Setup progress" steps={steps}>
         <form noValidate aria-label="New feed" onSubmit={next} className="grid gap-section">
           <h2 ref={heading} tabIndex={-1} className="sr-only">Step {step + 1} of {STEPS.length} · {STEPS[step]}</h2>
@@ -342,7 +365,7 @@ export function CreateFileFeed() {
       {guard.leaving && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) guard.stay(); }} auditFields={false} reasons={[]} destructive title="Leave without creating"
           onCloseAutoFocus={(e) => { e.preventDefault(); guard.restoreFocus(); }}
-          description="This feed isn't created yet: nothing is saved." impact={["What you entered is discarded."]} actionLabel="Leave page" onConfirm={async () => guard.leave()} />
+          description="This feed isn't created yet: nothing is saved." impact={["What you entered is discarded."]} actionLabel="Leave page" onConfirm={async () => { kept.forget(); guard.leave(); }} />
       )}
     </div>
   );

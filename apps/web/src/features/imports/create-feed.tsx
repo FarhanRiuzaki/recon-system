@@ -27,9 +27,11 @@ import { CodesLine, QueryCards } from "./query-cards";
 import { type CardDraft, cardLabels, OVERLAP_REASON, overlapProblem, validateCards, withOneCard } from "./query-cards-model";
 import { QueryField } from "./query-field";
 import { QueryTest } from "./query-test";
+import { RestoredNotice } from "./restored-notice";
 import { ScheduleFields, scheduleProblem } from "./schedule-tab";
 import { cardLabel, cardToFix, editRule, EMPTY_DRAFT, errorLabels, exprIn, specWith, type TableDraft, validateDraft, withCard, withoutCard } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
+import { useWizardDraft } from "./wizard-draft";
 
 // The Table and mapping step's editors load once the wizard mounts, outside the page's first load (bundle budget,
 // DEC-040; as a new source's Fields step), with a block of their height until they arrive
@@ -73,11 +75,20 @@ export function suggestedTable(name: string): string {
  */
 export function CreateFeed() {
   const params = useSearchParams();
-  return params.get("kind") === "file" ? <CreateFileFeed /> : <CreateHostFeed />;
+  // Start over remounts the wizard empty (its kept copy forgotten first)
+  const [round, setRound] = useState(0);
+  const again = () => setRound((n) => n + 1);
+  return params.get("kind") === "file" ? <CreateFileFeed key={round} onStartOver={again} /> : <CreateHostFeed key={round} onStartOver={again} />;
 }
 
 /** The host feed's wizard (reads the DWH). */
-function CreateHostFeed() {
+/** What the host wizard keeps in the tab (wizard-draft.ts): everything typed and the step; no secret is typed here. */
+type HostKept = {
+  step: number; values: SettingsValues; sourceEdited: boolean; cards: CardDraft[]; ready: string; columns: Record<string, string[]>; card: string;
+  draft: TableDraft; crons: string[]; max: string; choice: TableChoice; advancedOpen: boolean;
+};
+
+function CreateHostFeed({ onStartOver }: { onStartOver: () => void }) {
   const router = useRouter();
   const qc = useQueryClient();
   const conn = useHostConnection();
@@ -137,6 +148,16 @@ function CreateHostFeed() {
   ]) : {};
   const dirty = !done && !!(f.values.name || cards.some((c) => c.query.trim()) || f.values.startDate || draft.rows.length);
   const guard = useLeaveGuard(dirty && !busy);
+  // kept in the tab while it is filled, so Back pressed by mistake loses nothing (owner, 4 Dec)
+  const [restored, setRestored] = useState(false);
+  const kept = useWizardDraft<HostKept>("imports.new-feed.host", 1,
+    dirty ? { step, values, sourceEdited, cards, ready, columns, card, draft, crons, max, choice, advancedOpen } : null,
+    (k) => {
+      f.reset(k.values);
+      setSourceEdited(k.sourceEdited); setCards(k.cards); setReady(k.ready); setColumns(k.columns); setCard(k.card); setDraft(k.draft);
+      setCrons(k.crons); setMax(k.max); setChoice(k.choice); setAdvancedOpen(k.advancedOpen); setStep(Math.min(Math.max(k.step, 0), STEPS.length - 1));
+      setRestored(true);
+    });
   // the history source follows the name (its first word + _TLHIST) until it is typed in itself: one value, the form's
   const settingsForm = { ...f, text: (k: keyof SettingsValues & string) => {
     const t = f.text(k);
@@ -147,6 +168,7 @@ function CreateHostFeed() {
 
   const go = (to: number) => {
     setStep(to);
+    setRestored(false);
     setError(null);
     requestAnimationFrame(() => heading.current?.focus());
   };
@@ -237,6 +259,7 @@ function CreateHostFeed() {
   return (
     <div className="grid gap-section">
       <PageHeader title="New feed" description={DESCRIPTION[step]} trail={[{ label: "Feeds", href: "/imports/feeds" }]} />
+      {restored && kept.restoredAt !== null && <RestoredNotice at={kept.restoredAt} onStartOver={() => { kept.forget(); onStartOver(); }} />}
       <Wizard title="Setup progress" steps={steps}>
         <form noValidate aria-label="New feed" onSubmit={next} className="grid gap-section">
           <h2 ref={heading} tabIndex={-1} className="sr-only">Step {step + 1} of {STEPS.length} · {STEPS[step]}</h2>
@@ -334,7 +357,7 @@ function CreateHostFeed() {
       {guard.leaving && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) guard.stay(); }} auditFields={false} reasons={[]} destructive title="Leave without creating"
           onCloseAutoFocus={(e) => { e.preventDefault(); guard.restoreFocus(); }}
-          description="This feed isn't created yet: nothing is saved." impact={["What you entered is discarded."]} actionLabel="Leave page" onConfirm={async () => guard.leave()} />
+          description="This feed isn't created yet: nothing is saved." impact={["What you entered is discarded."]} actionLabel="Leave page" onConfirm={async () => { kept.forget(); guard.leave(); }} />
       )}
     </div>
   );
