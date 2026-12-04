@@ -216,6 +216,20 @@ describe("label blocks and page headers", () => {
     expect(rows.map((r) => r.amt)).toEqual(["1000.00", "2000.00"]);
   });
 
+  it("a labels column split by a separator reads its part of the value; a part the value lacks is blank (owner, 4 Dec)", () => {
+    const p1 = ["REPORT", "ISSUER : AA-BANK"];
+    const f = fmt([key(p1)], { columns: [
+      { name: "rsn", label: "RSN", type: "text" },
+      { name: "cap", label: "CAP", pick: { sep: "-", from: 0, to: 1 }, type: "text" },
+      { name: "entry", label: "CAP", pick: { sep: "-", from: 1, to: null }, type: "text" },
+    ] });
+    expect(ImportReportFormatSchema.safeParse(f).success).toBe(true);
+    const rows = read([...p1, "  PAN:1    CAP:5-07-X", "  RSN :1401", "  PAN:2    CAP:9", "  RSN :1402"], f);
+    expect(rows.map((r) => [r.rsn, r.cap, r.entry])).toEqual([["1401", "5", "07-X"], ["1402", "9", ""]]);
+    const bad = (pick: unknown) => ImportReportFormatSchema.safeParse({ ...f, columns: [{ name: "cap", label: "CAP", pick, type: "text" }] }).success;
+    expect([bad({ sep: "", from: 0, to: 1 }), bad({ sep: "-", from: 1, to: 1 }), bad({ sep: "------", from: 0, to: null })]).toEqual([false, false, false]);
+  });
+
   it("a labels kind without its lead label is refused at save", () => {
     const p1 = ["REPORT", "ISSUER : AA-BANK"];
     const f = fmt([key(p1)]);

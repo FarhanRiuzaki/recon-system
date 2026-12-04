@@ -9,7 +9,7 @@ import type {
 import type { ImportFileRead } from "@starterkit/shared/contracts/imports";
 import { FILE_COLUMN_NAME } from "@starterkit/shared/import-files";
 import {
-  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_CODES_MAX, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, type ReportDateForm, ReportReader,
+  blockLabel, blockNumbers, type LineInfo, readReportLines, REPORT_CODES_MAX, REPORT_FIGURES_MAX, REPORT_LINE_ROLE_LABEL, REPORT_PICK_PARTS_MAX, REPORT_PICK_SEP_MAX, type ReportDateForm, ReportReader,
   type ReportLineRole, reportRowNames,
   totalsScope, unclassifiedAllowed,
 } from "@starterkit/shared/import-report";
@@ -83,6 +83,31 @@ export function splitColumn(f: ImportReportFormat, i: number, at: number): Impor
   return { ...f, columns: [...f.columns.slice(0, i), left, right, ...f.columns.slice(i + 1)] };
 }
 
+/**
+ * A labels layout's column `i` split by `sep` (owner, 4 Dec): it keeps what is before the separator's first appearance
+ * in its value (its name and rule), a new text column takes what is after it. A column split before is split again by
+ * the same separator only (`splitByProblem`).
+ */
+export function splitColumnBy(f: ImportReportFormat, i: number, sep: string): ImportReportFormat {
+  const c = f.columns[i];
+  if (!c || c.label === undefined || splitByProblem(c, sep) !== null) return f;
+  const from = c.pick?.from ?? 0;
+  const left: ImportReportColumn = { ...c, pick: { sep, from, to: from + 1 } };
+  const right: ImportReportColumn = { name: freeName(f, `${c.name}_2`), label: c.label, pick: { sep, from: from + 1, to: c.pick?.to ?? null }, type: "text" };
+  return { ...f, columns: [...f.columns.slice(0, i), left, right, ...f.columns.slice(i + 1)] };
+}
+
+/** Why column `c` can't be split by `sep`, or null (its sample value, when known, must hold the separator). */
+export function splitByProblem(c: ImportReportColumn, sep: string, sampleValue?: string | null): string | null {
+  if (!sep) return "Type the separator, such as -.";
+  if (sep.length > REPORT_PICK_SEP_MAX) return `A separator is ${REPORT_PICK_SEP_MAX} characters at most.`;
+  if (c.pick && c.pick.sep !== sep) return `It is split by \u201c${c.pick.sep}\u201d already: split it by that again, or remove the part.`;
+  if (c.pick && c.pick.to !== null && c.pick.to - c.pick.from < 2) return "It is one part already.";
+  if ((c.pick?.from ?? 0) + 1 >= REPORT_PICK_PARTS_MAX) return `A value splits into ${REPORT_PICK_PARTS_MAX} parts at most.`;
+  if (sampleValue && !sampleValue.includes(sep)) return `The sample's value has no \u201c${sep}\u201d.`;
+  return null;
+}
+
 /** The column after `i` on the same line, or -1. */
 export function nextOnLine(f: ImportReportFormat, i: number): number {
   const c = f.columns[i]!;
@@ -123,8 +148,14 @@ export function columnPlace(f: ImportReportFormat, ci: number): string {
   const c = f.columns[ci];
   if (!c) return "";
   const kind = loadedKind(f);
-  return kind.layout === "labels" ? `Label ${c.label ?? c.name}`
+  return kind.layout === "labels" ? `Label ${c.label ?? c.name}${c.pick ? `, ${partText(c.pick)} of its value split by \u201c${c.pick.sep}\u201d` : ""}`
     : `Characters ${(c.start ?? 0) + 1} to ${c.end ?? "the end"}${kind.lines.length > 1 ? ` of record line ${(c.line ?? 0) + 1}` : ""}`;
+}
+
+/** Which parts a pick keeps, in words: "part 1", "parts 2 to 3", "parts 2 on". */
+function partText(p: { from: number; to: number | null }): string {
+  if (p.to === p.from + 1) return `part ${p.from + 1}`;
+  return p.to === null ? `parts ${p.from + 1} on` : `parts ${p.from + 1} to ${p.to}`;
 }
 
 /**

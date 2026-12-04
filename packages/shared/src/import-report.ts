@@ -15,6 +15,9 @@ import type {
 
 /** Characters of a line the reader looks at (a longer line is cut). */
 export const REPORT_WIDTH_MAX = 2000;
+/** A labels column's split (`pick`): its separator's characters at most, and the parts a value splits into at most. */
+export const REPORT_PICK_SEP_MAX = 5;
+export const REPORT_PICK_PARTS_MAX = 50;
 /** Lines one record may span (a lead line and its continuations). */
 export const REPORT_LINES_MAX = 4;
 /** Record kinds a format tells apart, columns a kind's row has, figures a totals check compares. */
@@ -289,6 +292,15 @@ export function readTime(s: string): string | null {
   if (m[3] === undefined && !s.includes(":")) return null; // "1430" alone is a number, not a time
   return `${m[1]}:${m[2]}:${m[3] ?? "00"}`;
 }
+/**
+ * A labels layout's value cut by its column's `pick`: parts [from, to) of it split at `sep`, joined by `sep` again and
+ * trimmed; a part the value doesn't have is blank. No pick: the value as printed.
+ */
+export function pickOf(value: string, pick: { sep: string; from: number; to: number | null } | undefined): string {
+  if (!pick) return value;
+  return value.split(pick.sep).slice(pick.from, pick.to ?? undefined).join(pick.sep).trim();
+}
+
 /** A composite value split into its number and the rest ("1,185,000.00-360 (2)" → "1,185,000.00", "360 (2)"; "0.00-" → "0.00-", ""). */
 export function splitComposite(s: string): [string, string] {
   const m = /^\s*([-+]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:[.,]\d+)?)(-?)(.*)$/.exec(s);
@@ -659,7 +671,7 @@ export class ReportReader {
 
   private rawOf(r: Rec, c: ImportReportColumn): string {
     let v: string;
-    if (r.kind.layout === "labels") v = (c.label !== undefined ? r.kv![c.label] : undefined) ?? "";
+    if (r.kind.layout === "labels") v = pickOf((c.label !== undefined ? r.kv![c.label] : undefined) ?? "", c.pick);
     else {
       const line = r.lines[c.line ?? 0] ?? "";
       const others = this.beside.get(c);

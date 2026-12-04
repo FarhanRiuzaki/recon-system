@@ -5,7 +5,7 @@ import { readProblems, readSummary, reportCheckText, totalsState, unclassifiedNo
 import { totalsShort } from "./import-model";
 import {
   addFigure, codesOf, codesText, columnPlace, freeName, lineNumber, mergeWithNext, readOf, readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, roleLabel, scopedTotals,
-  rowNameIndex, scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf, totalLines, withKind, withScope,
+  rowNameIndex, scopeNote, setColumn, setContext, setFigure, splitByProblem, splitColumn, splitColumnBy, summaryOf, totalLines, withKind, withScope,
 } from "./report-model";
 
 /** A one-page report: a title, a ruler, rows of a code and an amount, a TOTAL line. */
@@ -151,6 +151,26 @@ describe("the Columns card's rows", () => {
     expect(columnPlace(two, 0)).toBe("Characters 1 to 8 of record line 2");
     const labels = { ...f, kinds: [{ ...f.kinds[0]!, layout: "labels" as const }], columns: [{ name: "merchant", label: "MERCHANT NAME", type: "text" as const }] };
     expect(columnPlace(labels, 0)).toBe("Label MERCHANT NAME");
+  });
+
+  it("a labels column splits by a separator (owner, 4 Dec): the left keeps its name and rule, the right is new text; again by the same separator only", () => {
+    const base = format();
+    const f = { ...base, kinds: [{ ...base.kinds[0]!, layout: "labels" as const, lines: [], lead: "PAN" }], columns: [{ name: "cap", label: "POS CAP-ENTRY", type: "number" as const }], totals: null };
+    const once = splitColumnBy(f, 0, "-");
+    expect(once.columns).toEqual([
+      { name: "cap", label: "POS CAP-ENTRY", type: "number", pick: { sep: "-", from: 0, to: 1 } },
+      { name: "cap_2", label: "POS CAP-ENTRY", type: "text", pick: { sep: "-", from: 1, to: null } },
+    ]);
+    expect(columnPlace(once, 0)).toBe("Label POS CAP-ENTRY, part 1 of its value split by \u201c-\u201d");
+    expect(columnPlace(once, 1)).toBe("Label POS CAP-ENTRY, parts 2 on of its value split by \u201c-\u201d");
+    const twice = splitColumnBy(once, 1, "-");
+    expect(twice.columns.slice(1).map((c) => [c.name, c.pick])).toEqual([["cap_2", { sep: "-", from: 1, to: 2 }], ["cap_2_2", { sep: "-", from: 2, to: null }]]);
+    // refused: another separator on a split column, a single part, an empty separator, a sample value without it
+    expect(splitColumnBy(once, 1, "/")).toBe(once);
+    expect(splitByProblem(once.columns[0]!, "-")).toBe("It is one part already.");
+    expect(splitByProblem(f.columns[0]!, "")).toBe("Type the separator, such as -.");
+    expect(splitByProblem(f.columns[0]!, "/", "5-07")).toBe("The sample's value has no \u201c/\u201d.");
+    expect(splitByProblem(f.columns[0]!, "-", "5-07")).toBeNull();
   });
 
   it("a column's place among the row's names counts the split rests before it", () => {

@@ -4,7 +4,8 @@
 import { z } from "zod";
 import { FILE_COLUMN_NAME } from "../import-files";
 import {
-  REPORT_CODES_MAX, REPORT_COLUMNS_MAX, REPORT_CONTEXT_MAX, REPORT_DATE_FORMS, REPORT_FIGURES_MAX, REPORT_KINDS_MAX, REPORT_LINES_MAX, REPORT_SHAPE_MAX, REPORT_UNCLASSIFIED_MAX, REPORT_VALUE_TYPES,
+  REPORT_CODES_MAX, REPORT_COLUMNS_MAX, REPORT_CONTEXT_MAX, REPORT_DATE_FORMS, REPORT_FIGURES_MAX, REPORT_KINDS_MAX, REPORT_LINES_MAX, REPORT_PICK_PARTS_MAX, REPORT_PICK_SEP_MAX,
+  REPORT_SHAPE_MAX, REPORT_UNCLASSIFIED_MAX, REPORT_VALUE_TYPES,
   REPORT_WIDTH_MAX, reportRowNames,
 } from "../import-report";
 import { FILE_ENCODINGS } from "../sources";
@@ -24,8 +25,17 @@ const valueRule = {
 /**
  * One column of the loaded kind's row. A columns layout reads characters [start, end) of the record's line `line` (0 =
  * the lead line; end null = to the end of the line); a labels layout reads the value of `label` ("TRAN DTE", a repeat
- * "CONV RTE #2"). `fillDown`: blank = the value above (a column printed once per group).
+ * "CONV RTE #2"). `fillDown`: blank = the value above (a column printed once per group). `pick` (a labels layout's, owner
+ * 4 Dec): the value cut at `sep` and parts [from, to) of it kept, joined by `sep` again (to null = every part from
+ * `from` on): "5-07" split by "-" is { from 0, to 1 } "5" and { from 1, to null } "07".
  */
+export const ImportReportPick = z.strictObject({
+  sep: z.string().min(1).max(REPORT_PICK_SEP_MAX),
+  from: z.number().int().min(0).max(REPORT_PICK_PARTS_MAX - 1),
+  to: z.number().int().min(1).max(REPORT_PICK_PARTS_MAX).nullable(),
+}).refine((p) => p.to === null || p.to > p.from, { message: "A part's end comes after its start." });
+export type ImportReportPick = z.infer<typeof ImportReportPick>;
+
 export const ImportReportColumn = z.strictObject({
   name,
   line: z.number().int().min(0).max(REPORT_LINES_MAX - 1).optional(),
@@ -33,6 +43,7 @@ export const ImportReportColumn = z.strictObject({
   end: z.number().int().min(1).max(REPORT_WIDTH_MAX).nullable().optional(),
   label: z.string().min(1).max(80).optional(),
   fillDown: z.boolean().optional(),
+  pick: ImportReportPick.optional(),
   ...valueRule,
 });
 export type ImportReportColumn = z.infer<typeof ImportReportColumn>;

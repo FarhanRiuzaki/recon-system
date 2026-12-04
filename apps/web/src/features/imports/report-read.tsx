@@ -20,7 +20,7 @@ import { Select } from "@starterkit/ui/ui/select";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
 import type { ImportReportColumn, ImportReportDetectDto, ImportReportFormat, ImportReportTotals } from "@starterkit/shared/contracts/import-report";
 import type { ImportFileConnectionTyped, ImportFileLocation, ImportFileRead } from "@starterkit/shared/contracts/imports";
-import { REPORT_DATE_FORMS, REPORT_UNCLASSIFIED_MAX, REPORT_UPLOAD_HEAD, REPORT_UPLOAD_MAX, REPORT_UPLOAD_TAIL, REPORT_VALUE_TYPE_LABEL, REPORT_VALUE_TYPES, type ReportDateForm, type ReportValueType, reportRowNames } from "@starterkit/shared/import-report";
+import { REPORT_DATE_FORMS, REPORT_UNCLASSIFIED_MAX, REPORT_UPLOAD_HEAD, REPORT_UPLOAD_MAX, REPORT_UPLOAD_TAIL, REPORT_VALUE_TYPE_LABEL, REPORT_PICK_SEP_MAX, REPORT_VALUE_TYPES, type ReportDateForm, type ReportValueType, reportRowNames } from "@starterkit/shared/import-report";
 import { isZipName, resolveMember } from "@starterkit/shared/import-files";
 import { HeaderName } from "@/components/file-read/file-read";
 import { Cap, NameField, ROW_CARDS, ROW_TOP, RowHeads, type RowHead, STICK_CELL } from "./column-rows";
@@ -29,7 +29,7 @@ import { feedUrl } from "./feed-api";
 import { invalidNames, lookAt, unclassifiedNote } from "./file-model";
 import {
   addFigure, codesOf, codesText, columnPlace, dateOptions, isReport, LINE_FILTER_LABEL, LINE_FILTERS, type LineFilter, lineNumber, loadedKind, mergeWithNext, newTotals, nextOnLine, numberColumns, readOf,
-  readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, ROLE_SLOT, rowNameIndex, roleLabel, scopedTotals, scopeNote, setColumn, setContext, setFigure, splitColumn, summaryOf,
+  readSample, readsLike, removeColumn, removeFigure, renameRowName, reportProblems, ROLE_SLOT, rowNameIndex, roleLabel, scopedTotals, scopeNote, setColumn, setContext, setFigure, splitByProblem, splitColumn, splitColumnBy, summaryOf,
   totalLines, withKind, withScope,
 } from "./report-model";
 
@@ -294,7 +294,8 @@ function RowsRead({ format, rowsFormat, rows, sample, invalid, canChange, idPref
 
 /**
  * What each setting of a column is, behind its header's ⓘ (and the card's label below 1280 px), as Sources' Columns.
- * Fill down and Split at are a columns layout's only; a labels layout leaves them out.
+ * Fill down and Split at are a columns layout's only; a labels layout splits a value by a separator instead (Split by,
+ * owner 4 Dec) and has no fill down.
  */
 const COLUMN_HEADS: readonly RowHead[] = [
   ["Column", "The column's name, its place on the record, its value in the sample's first row and its characters as printed there, boxed, with the one either side of the box. The mapping reads it as row.<name>; Rows read below shows the same name in its header.", "xl:w-64 xl:min-w-64"],
@@ -305,6 +306,9 @@ const COLUMN_HEADS: readonly RowHead[] = [
   ["Split at", "The character where a new column starts, counted from the line's first: type it, or press that character in the column's printed text. Split makes the new column."],
   ["", "Merge or remove"],
 ];
+const SPLIT_BY_HEAD: RowHead = ["Split by", "A separator in the value, such as - in 5-07: the column keeps what is before it, a new column takes what is after it. Split again to cut the rest."];
+/** A labels layout's settings: Split by in the place of Fill down and Split at. */
+const LABEL_HEADS: readonly RowHead[] = [...COLUMN_HEADS.filter(([h]) => h !== "Fill down" && h !== "Split at" && h !== ""), SPLIT_BY_HEAD, COLUMN_HEADS.at(-1)!];
 
 /**
  * The loaded kind's columns, one row per column with every setting in place, as the Sources wizard lists a source's
@@ -320,7 +324,7 @@ function ColumnsPanel({ format, found, examples, onChange, canChange, invalid, i
   const kind = loadedKind(format);
   const proposal = found.kinds.find((k) => k.id === format.load);
   const record = useMemo(() => (kind.layout === "columns" ? recordLines(found, format) : []), [found, format, kind.layout]);
-  const heads = kind.layout === "columns" ? COLUMN_HEADS : COLUMN_HEADS.filter(([h]) => h !== "Fill down" && h !== "Split at");
+  const heads = kind.layout === "columns" ? COLUMN_HEADS : LABEL_HEADS;
   // where focus goes once the rows changed (a column removed: the name of the one now in its place, or the one before
   // when it was the last; merged: its Merge, which may have become blocked); a new object each time, so the same again counts
   const [want, focusTo] = useReducer((_: { ids: string[] } | null, next: { ids: string[] }) => next, null);
@@ -330,10 +334,10 @@ function ColumnsPanel({ format, found, examples, onChange, canChange, invalid, i
   }, [want]);
   const colId = (i: number, k: string) => `${idPrefix}-col-${i}-${k}`;
   // a key that stays with the column while others come and go (its place on its line), so a row's typed split stays its own
-  const keys = format.columns.map((x, i) => (kind.layout === "columns" ? `${x.line ?? 0}:${x.start ?? 0}` : `${i}`));
+  const keys = format.columns.map((x, i) => (kind.layout === "columns" ? `${x.line ?? 0}:${x.start ?? 0}` : x.label !== undefined ? `${x.label}:${x.pick?.from ?? 0}` : `${i}`));
   return (
     <Panel flush title="Columns" description={kind.layout === "labels"
-      ? "Each label of a record's block is a column: name it, say how its value is read, or leave it out."
+      ? "Each label of a record's block is a column: name it, say how its value is read, split its value by a separator into more columns, or leave it out."
       : `Each row is a column of the record's line${kind.lines.length > 1 ? "s" : ""}, its characters boxed as the sample's first record prints them. Name each column, say how it is read, split it where a character starts the next, merge it with the next, or leave it out.`}>
         <fieldset disabled={!canChange} className="min-w-0">
           <legend className="sr-only">Columns</legend>
@@ -413,7 +417,7 @@ function PrintedSpan({ text, start, end, cut, onPick }: { text: string; start: n
 
 /**
  * One column's row: every setting in place, only those that apply to it (a date's form, a number's decimal mark and its
- * rest; fill down on a record's first line; split and merge on a columns layout). Its names are Rows read's header's
+ * rest; fill down on a record's first line, split and merge on a columns layout; split by a separator on a labels layout). Its names are Rows read's header's
  * (what the mapping reads as `row.<name>`), renamed the same way.
  */
 function ColumnRow({ format, index: i, column: c, example, heads, printed, confirm, card, onChange, onRemove, onMerge, canChange, invalid, id }: {
@@ -423,6 +427,7 @@ function ColumnRow({ format, index: i, column: c, example, heads, printed, confi
   onChange: (f: ImportReportFormat) => void; onRemove: () => void; onMerge: () => void; canChange: boolean; invalid: ReadonlySet<number>; id: (k: string) => string;
 }) {
   const [splitAt, setSplitAt] = useState("");
+  const [splitBy, setSplitBy] = useState(c.pick?.sep ?? "");
   const asks = c.type === "date" ? confirm.find((x) => x.name === c.name) : undefined;
   const kind = loadedKind(format);
   const columns = kind.layout === "columns";
@@ -430,6 +435,8 @@ function ColumnRow({ format, index: i, column: c, example, heads, printed, confi
   const at = Number(splitAt) - 1;
   const canSplit = columns && splitAt !== "" && at > (c.start ?? 0) && at < (c.end ?? Infinity);
   const split = () => { onChange(splitColumn(format, i, at)); setSplitAt(""); };
+  const byWhy = columns ? null : splitByProblem(c, splitBy, example);
+  const splitBySep = () => { if (!byWhy) onChange(splitColumnBy(format, i, splitBy)); };
   const nameAt = rowNameIndex(format, i);
   const rename = (k: number, name: string) => onChange(renameRowName(format, k, name));
   const called = c.name || `column ${i + 1}`;
@@ -514,6 +521,18 @@ function ColumnRow({ format, index: i, column: c, example, heads, printed, confi
               onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") { e.preventDefault(); if (canSplit) split(); } }} />
             <BlockedButton type="button" variant="secondary" size="sm" caption={false} reason={canSplit ? null : `Type a character from ${(c.start ?? 0) + 2} to ${c.end ?? "the line's end"}.`}
               onClick={split}>Split<span className="sr-only"> {called}</span></BlockedButton>
+          </span>
+        </TableCell>
+      )}
+      {!columns && (
+        <TableCell className="max-xl:col-span-2">
+          <Cap heads={heads}>Split by</Cap>
+          <span className="flex items-center gap-2">
+            {/* Enter splits here: in a form (the New feed wizard's) it would otherwise submit the step */}
+            <Input id={id("by")} aria-label={`Split ${called} by separator`} value={splitBy} className="w-20 font-mono" autoComplete="off" spellCheck={false}
+              placeholder="-" maxLength={REPORT_PICK_SEP_MAX} onChange={(e) => setSplitBy(e.target.value)}
+              onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => { if (e.key === "Enter") { e.preventDefault(); splitBySep(); } }} />
+            <BlockedButton type="button" variant="secondary" size="sm" caption={false} reason={byWhy} onClick={splitBySep}>Split<span className="sr-only"> {called}</span></BlockedButton>
           </span>
         </TableCell>
       )}

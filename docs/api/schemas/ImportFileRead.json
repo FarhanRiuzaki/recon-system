@@ -655,6 +655,39 @@
                   "fillDown": {
                     "type": "boolean"
                   },
+                  "pick": {
+                    "type": "object",
+                    "properties": {
+                      "sep": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 5
+                      },
+                      "from": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 49
+                      },
+                      "to": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 50
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "sep",
+                      "from",
+                      "to"
+                    ],
+                    "additionalProperties": false
+                  },
                   "type": {
                     "type": "string",
                     "enum": [
