@@ -409,6 +409,27 @@ describe("versions of a date", () => {
     expect(after.attention.some((a) => a.kind === "file_changed")).toBe(false);
   });
 
+  it("the same bytes sent again on a later day: one check; a run of the date finds no change and the item goes, not said again (owner, 4 Dec)", async () => {
+    const now = Date.now();
+    const d2 = shiftDate(appDate(now), -1);
+    const f = await feedOf(spec({ startDate: d2 }));
+    const file = `${d2.replaceAll("-", "")}/MEGA_KAI_${d2.replaceAll("-", "")}.txt`;
+    await ftp.put(file, KAI_FILE, new Date(now - 2 * 86_400_000));
+    expect((await runPending(db, f, { trigger: "schedule" }, now)).outcomes).toEqual(["SUCCESS"]);
+    const touched = new Date(now - 3_600_000);
+    await ftp.put(file, KAI_FILE, touched);
+    expect((await runPending(db, f, { trigger: "schedule" }, now)).outcomes).toEqual([]);
+    expect((await checks()).filter((c) => c.message?.startsWith(FILE_CHANGED)).length).toBe(1);
+    expect(await processDate(db, f, d2, { ...manual, force: true })).toBe("SKIPPED");
+    expect((await checks()).at(-1)!.message).toContain("No change");
+    const imported = (await hist()).find((h) => h.status === "IMPORTED")!;
+    expect((imported.remote_mtime as Date).getTime()).toBe(Math.floor(touched.getTime() / 1000) * 1000);
+    expect((await runPending(db, f, { trigger: "schedule" }, now)).outcomes).toEqual([]);
+    expect((await checks()).filter((c) => c.message?.startsWith(FILE_CHANGED)).length).toBe(1);
+    const m = await json<{ attention: { kind: string }[] }>(call("GET", "/v1/imports/monitoring", { token: sa }));
+    expect(m.attention.some((a) => a.kind === "file_changed")).toBe(false);
+  });
+
   it("a date a recon reading the table signed off is revised by a new file like any other (owner, 2 Dec: each source keeps it final)", async () => {
     const f = await feedOf();
     await ftp.put(`20261102/MEGA_KAI_20261102.txt`, KAI_FILE);

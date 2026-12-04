@@ -337,10 +337,11 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
       return "SKIPPED";
     }
   }
+  let versions: { id: string; status: string }[] | null = null;
   try {
     if (got.unreadable) throw new ImportFailure(got.unreadable);
     // holding the batch now: its versions as they stand, in case another run finished one since decide()
-    const versions = historyId ? await versionsAfterClaim(st, spec.historySource, got.key, historyId) : null;
+    versions = historyId ? await versionsAfterClaim(st, spec.historySource, got.key, historyId) : null;
     const earlier = versions ? versions.map((v) => v.id) : d.replaceIds;
     // a version the date's state hangs on (set to rerun, failed): even an unchanged revision records a new one over it
     const mustRecord = versions ? versions.some((v) => v.status === "RERUN" || v.status === "FAILED") : true;
@@ -357,6 +358,10 @@ async function loadDate(on: Tx, feed: FeedRow, spec: ImportFeedSpec, date: strin
   } catch (e) {
     if (e instanceof NotWritten) {
       if (historyId) await closeClaim(st, historyId, e.message).catch(() => {}); // else reclaimed as stale after 60 minutes
+      // the file read again gives the rows loaded: the imported version remembers the server's size and time now, so
+      // the next look doesn't say again that the file changed (a later-day resend only touched, owner 4 Dec)
+      const current = versions?.find((v) => v.status === "IMPORTED")?.id;
+      if (got.remote && current) await updateRemote(st, current, got.remote).catch(() => {});
       const r = e.counts?.revision;
       await check(on, feed, date, o, "skipped", { rows: total, file, totals, reportDate, members, historyId, dates: e.counts?.dates, ...(r ? { inserted: 0, updated: 0, deleted: 0, unchanged: r.unchanged } : {}), message: e.message });
       log.info({ ...tag, kind: e.kind }, "import date not written");
