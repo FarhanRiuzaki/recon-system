@@ -1,7 +1,10 @@
 # Deploy on your own Docker server
 
 The production stack (`docker-compose.yml`): PostgreSQL 18, `migrate` (migrations, then the system seed, then the demo
-seed when asked), the API (no published port), the job worker and the web. Only the web is published.
+seed when asked), the API (no published port), the job workers and the web. Only the web is published. The workers are
+one process per group of queues (`worker-files`: Import feeds and file inboxes; `worker-recon`: recon runs; `worker-ingest`:
+source pulls and Count all rows; `worker-misc`: reports, Open API actions, maintenance), so a big file or a long recon run
+doesn't hold up the rest; `WORKER_<GROUP>_MEMORY` and `WORKER_<GROUP>_CONCURRENCY` in `.env.compose` size each one.
 
 ## Prerequisites
 
@@ -37,7 +40,7 @@ openssl rand -base64 32    # DATA_ENCRYPTION_KEY
 
 ```sh
 docker compose --env-file .env.compose up -d --build
-docker compose --env-file .env.compose ps          # migrate exited 0; postgres, api, worker, web healthy
+docker compose --env-file .env.compose ps          # migrate exited 0; postgres, api, the four workers, web healthy
 docker compose --env-file .env.compose logs migrate
 ```
 
@@ -85,7 +88,8 @@ git pull
 docker compose --env-file .env.compose up -d --build
 ```
 
-`migrate` applies new migrations before the API and worker start (they wait for it). Back up first (below).
+`migrate` applies new migrations before the API and the workers start (they wait for it). Back up first (below).
+A stack from before the split still has a `worker` container: `up -d --remove-orphans` removes it.
 
 ## Backup
 

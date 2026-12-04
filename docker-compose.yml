@@ -1,5 +1,5 @@
 # The stack as it runs in production: PostgreSQL 18, one-shot migrations, the API (reachable only inside the compose
-# network), the job worker and the web on http://localhost:${WEB_PORT:-3001} (3001 by default, beside a dev server on
+# network), the job workers and the web on http://localhost:${WEB_PORT:-3001} (3001 by default, beside a dev server on
 # :3000; set WEB_PORT=3000 in .env.compose when no dev server runs).
 #   cp .env.compose.example .env.compose   # then replace every change-me and fill the secrets
 #   docker compose --env-file .env.compose up -d --build   # migrate also seeds the first Superadmin (SEED_SUPERADMIN_*)
@@ -7,6 +7,56 @@
 # Every compose command needs `--env-file .env.compose`: the values are interpolated into each service's own
 # allow-list below, so a service sees only the keys it names. A required key that is unset or empty stops compose.
 name: ${COMPOSE_PROJECT_NAME:-starterkit}
+
+# The job workers (apps/api/src/worker.ts): the API's image, pg-boss consumers and cron, connected as the app role, one
+# process per group of queues (WORKER_QUEUES, kernel/jobs.ts WORKER_GROUPS; owner 4 Dec 2026), so a big file, a recon
+# run and a pull don't share one thread and one memory: worker-files (Import feeds, file inboxes), worker-recon (recon
+# runs and upkeep), worker-ingest (source pulls, Count all rows), worker-misc (reports, Open API actions, maintenance).
+# They publish no port; each probe answers inside its container on 4100 (WORKER_HEALTH_PORT's default).
+x-worker: &worker
+  build: { context: ., dockerfile: apps/api/Dockerfile }
+  image: ${COMPOSE_PROJECT_NAME:-starterkit}-api:local
+  command: ["bun", "src/worker.ts"]
+  # SIGTERM, then up to 25 s for running jobs (STOP_GRACE_MS in kernel/jobs.ts) before Docker's SIGKILL (default 10 s).
+  stop_grace_period: 30s
+  environment: &worker-env
+    DATABASE_URL: ${DATABASE_URL:?set in .env.compose}
+    # Decrypts a source's stored connection for its pulls (kernel/crypto.ts).
+    DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?set in .env.compose}
+    # Optional (apps/api/.env.example); empty = the default. INBOX_ROOTS: the file inbox folders, the same value and
+    # mounts as the api service (one folder below, /data/inbox; another root needs its mount in both services).
+    INBOX_ROOTS: ${INBOX_ROOTS:-/data/inbox}
+    WORKER_DB_POOL_MAX: ${WORKER_DB_POOL_MAX:-}
+    EXCEL_MAX_MB: ${EXCEL_MAX_MB:-}
+    REPORT_RETENTION_DAYS: ${REPORT_RETENTION_DAYS:-}
+    JOB_STATEMENT_TIMEOUT_MS: ${JOB_STATEMENT_TIMEOUT_MS:-}
+    JOBS_POOL_MAX: ${JOBS_POOL_MAX:-}
+    # The Import section's staging database (DEC-066); empty = not set up. Same values in the api and the worker.
+    STAGING_DATABASE_URL: ${STAGING_DATABASE_URL:-}
+    STAGING_SCHEMA: ${STAGING_SCHEMA:-}
+    STAGING_HISTORY_TABLE: ${STAGING_HISTORY_TABLE:-}
+    STAGING_READONLY_ROLE: ${STAGING_READONLY_ROLE:-}
+    STAGING_POOL_MAX: ${STAGING_POOL_MAX:-}
+    # Import file feeds (spec 2026-12-01 §5): where each downloaded file is kept, and for how many days (default 30).
+    IMPORT_FILES_DIR: ${IMPORT_FILES_DIR:-/data/import-files}
+    IMPORT_FILE_RETENTION_DAYS: ${IMPORT_FILE_RETENTION_DAYS:-}
+    IMPORT_FILE_MAX_MB: ${IMPORT_FILE_MAX_MB:-}
+    IMPORT_FILE_MAX_ROWS: ${IMPORT_FILE_MAX_ROWS:-}
+  volumes:
+    - ${INBOX_DIR:-./inbox}:/data/inbox:ro
+    - import-files:/data/import-files
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  healthcheck:
+    test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+    interval: 10s
+    timeout: 3s
+    start_period: 10s
+    retries: 3
+  depends_on:
+    migrate: { condition: service_completed_successfully }
+  # WORKER_<GROUP>_MEMORY (e.g. 10g) caps a worker's memory, so one that runs out stops alone; 0 = no cap.
+  restart: unless-stopped
 
 services:
   postgres:
@@ -124,51 +174,37 @@ services:
       migrate: { condition: service_completed_successfully }
     restart: unless-stopped
 
-  # The job worker (apps/api/src/worker.ts): the API's image, pg-boss consumer and cron, connected as the app role. It
-  # publishes no port; its probe answers inside the container on 4100 (WORKER_HEALTH_PORT's default).
-  worker:
-    build: { context: ., dockerfile: apps/api/Dockerfile }
-    image: ${COMPOSE_PROJECT_NAME:-starterkit}-api:local
-    command: ["bun", "src/worker.ts"]
-    # SIGTERM, then up to 25 s for running jobs (STOP_GRACE_MS in kernel/jobs.ts) before Docker's SIGKILL (default 10 s).
-    stop_grace_period: 30s
+  worker-files:
+    <<: *worker
     environment:
-      DATABASE_URL: ${DATABASE_URL:?set in .env.compose}
-      # Decrypts a source's stored connection for its pulls (kernel/crypto.ts).
-      DATA_ENCRYPTION_KEY: ${DATA_ENCRYPTION_KEY:?set in .env.compose}
-      # Optional (apps/api/.env.example); empty = the default. INBOX_ROOTS: the file inbox folders, the same value and
-      # mounts as the api service (one folder below, /data/inbox; another root needs its mount in both services).
-      INBOX_ROOTS: ${INBOX_ROOTS:-/data/inbox}
-      WORKER_DB_POOL_MAX: ${WORKER_DB_POOL_MAX:-}
-      EXCEL_MAX_MB: ${EXCEL_MAX_MB:-}
-      REPORT_RETENTION_DAYS: ${REPORT_RETENTION_DAYS:-}
-      JOB_STATEMENT_TIMEOUT_MS: ${JOB_STATEMENT_TIMEOUT_MS:-}
-      JOBS_POOL_MAX: ${JOBS_POOL_MAX:-}
-      # The Import section's staging database (DEC-066); empty = not set up. Same values in the api and the worker.
-      STAGING_DATABASE_URL: ${STAGING_DATABASE_URL:-}
-      STAGING_SCHEMA: ${STAGING_SCHEMA:-}
-      STAGING_HISTORY_TABLE: ${STAGING_HISTORY_TABLE:-}
-      STAGING_READONLY_ROLE: ${STAGING_READONLY_ROLE:-}
-      STAGING_POOL_MAX: ${STAGING_POOL_MAX:-}
-      # Import file feeds (spec 2026-12-01 §5): where each downloaded file is kept, and for how many days (default 30).
-      IMPORT_FILES_DIR: ${IMPORT_FILES_DIR:-/data/import-files}
-      IMPORT_FILE_RETENTION_DAYS: ${IMPORT_FILE_RETENTION_DAYS:-}
-      IMPORT_FILE_MAX_MB: ${IMPORT_FILE_MAX_MB:-}
-      IMPORT_FILE_MAX_ROWS: ${IMPORT_FILE_MAX_ROWS:-}
-    volumes:
-      - ${INBOX_DIR:-./inbox}:/data/inbox:ro
-      - import-files:/data/import-files
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    healthcheck:
-      test: ["CMD", "bun", "-e", "fetch('http://127.0.0.1:4100/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-      interval: 10s
-      timeout: 3s
-      start_period: 10s
-      retries: 3
-    depends_on:
-      migrate: { condition: service_completed_successfully }
-    restart: unless-stopped
+      <<: *worker-env
+      WORKER_QUEUES: files
+      WORKER_CONCURRENCY: ${WORKER_FILES_CONCURRENCY:-}
+    mem_limit: ${WORKER_FILES_MEMORY:-0}
+
+  worker-recon:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_QUEUES: recon
+      WORKER_CONCURRENCY: ${WORKER_RECON_CONCURRENCY:-}
+    mem_limit: ${WORKER_RECON_MEMORY:-0}
+
+  worker-ingest:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_QUEUES: ingest
+      WORKER_CONCURRENCY: ${WORKER_INGEST_CONCURRENCY:-}
+    mem_limit: ${WORKER_INGEST_MEMORY:-0}
+
+  worker-misc:
+    <<: *worker
+    environment:
+      <<: *worker-env
+      WORKER_QUEUES: misc
+      WORKER_CONCURRENCY: ${WORKER_MISC_CONCURRENCY:-}
+    mem_limit: ${WORKER_MISC_MEMORY:-0}
 
   web:
     build: { context: ., dockerfile: apps/web/Dockerfile }

@@ -20,6 +20,13 @@ const Fields = z.object({
   WORKER_DB_POOL_MAX: int(1, 100, 10),
   JOB_STATEMENT_TIMEOUT_MS: int(1000, 3_600_000, 120_000),
   WORKER_HEALTH_PORT: int(1, 65535, 4100),
+  /**
+   * The job queues this worker process takes (kernel/jobs.ts workerPlan): groups (files, recon, ingest, misc) or queue
+   * names, comma-separated; empty = every queue (one worker for all, as dev and tests run it).
+   */
+  WORKER_QUEUES: z.string().max(500).default(""),
+  /** Jobs of a queue this worker runs at once, over CONCURRENCY: "imports.run=3,recon.tick=4"; empty = the defaults. */
+  WORKER_CONCURRENCY: z.string().max(500).default(""),
   /** pg-boss's own pool (kernel/jobs.ts), in the API and the worker: its statements are short, so it stays small. */
   JOBS_POOL_MAX: int(1, 20, 3),
   /** The role of DATABASE_URL; db:migrate grants it DML on pg-boss's schema (it never runs DDL there). */
@@ -121,7 +128,7 @@ const JobsFields = Fields.pick({ DATABASE_URL: true, JOBS_POOL_MAX: true });
 /** What the worker process reads (src/worker.ts, kernel/worker-db.ts); it needs none of the API's secrets. */
 const WorkerFields = Fields.pick({
   DATABASE_URL: true, JOBS_POOL_MAX: true, API_HOST: true, WORKER_DB_POOL_MAX: true, JOB_STATEMENT_TIMEOUT_MS: true, WORKER_HEALTH_PORT: true,
-  DATA_ENCRYPTION_KEY: true, INBOX_ROOTS: true, EXCEL_MAX_MB: true, REPORT_RETENTION_DAYS: true, REPORT_CHROMIUM_PATH: true,
+  WORKER_QUEUES: true, WORKER_CONCURRENCY: true, DATA_ENCRYPTION_KEY: true, INBOX_ROOTS: true, EXCEL_MAX_MB: true, REPORT_RETENTION_DAYS: true, REPORT_CHROMIUM_PATH: true,
   STAGING_DATABASE_URL: true, STAGING_SCHEMA: true, STAGING_HISTORY_TABLE: true, STAGING_READONLY_ROLE: true, STAGING_POOL_MAX: true,
   IMPORT_FILES_DIR: true, IMPORT_FILE_RETENTION_DAYS: true, IMPORT_FILE_MAX_MB: true, IMPORT_FILE_MAX_ROWS: true,
 });

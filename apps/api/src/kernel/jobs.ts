@@ -42,6 +42,50 @@ export const CONCURRENCY: Record<QueueName, number> = {
 };
 
 /**
+ * The worker processes a deployment may split the queues into (owner, 4 Dec 2026), so a big file, a recon run and a pull
+ * don't share one process's thread and memory: `files` the Import feeds and file inboxes, `recon` the recon runs and
+ * their upkeep, `ingest` the source pulls and Count all rows, `misc` reports, Open API actions and maintenance. Every
+ * queue is in exactly one group; a worker takes the groups or queues WORKER_QUEUES names (empty = all).
+ */
+export const WORKER_GROUPS = {
+  files: ["imports.run", "imports.beat", "ingest.file"],
+  recon: ["recon.schedule", "recon.tick", "recon.daily", "recon.heavy", "breaks.sla", "recon.stats"],
+  ingest: ["ingest.pull", "ingest.snapshot", "sources.count"],
+  misc: ["reports.make", "integrations.action", "maintenance.partitions"],
+} as const satisfies Record<string, readonly QueueName[]>;
+/** The most jobs of one queue a worker may be told to run at once (WORKER_CONCURRENCY). */
+export const WORKER_CONCURRENCY_MAX = 32;
+
+/** A worker process's queues and how many jobs of each it runs at once. */
+export type WorkerPlan = { queues: QueueName[]; concurrency: Record<QueueName, number> };
+
+/**
+ * WORKER_QUEUES and WORKER_CONCURRENCY read (config.ts): the queues of the groups and names listed (empty = every
+ * queue), each at CONCURRENCY unless WORKER_CONCURRENCY says `queue=n`. Throws naming the key and the word it can't read.
+ */
+export function workerPlan(queuesText: string, concurrencyText: string): WorkerPlan {
+  const all = Object.values(QUEUES) as QueueName[];
+  const isQueue = (w: string): w is QueueName => (all as string[]).includes(w);
+  const words = queuesText.split(",").map((w) => w.trim()).filter(Boolean);
+  const picked = new Set<QueueName>();
+  for (const w of words) {
+    if (w in WORKER_GROUPS) for (const q of WORKER_GROUPS[w as keyof typeof WORKER_GROUPS]) picked.add(q);
+    else if (isQueue(w)) picked.add(w);
+    else throw new Error(`Invalid configuration: WORKER_QUEUES: "${w}" is neither a group (${Object.keys(WORKER_GROUPS).join(", ")}) nor a queue name.`);
+  }
+  const concurrency = { ...CONCURRENCY };
+  for (const e of concurrencyText.split(",").map((w) => w.trim()).filter(Boolean)) {
+    const m = /^([a-z.]+)\s*=\s*(\d+)$/.exec(e);
+    const n = m ? Number(m[2]) : NaN;
+    if (!m || !isQueue(m[1]!) || !(n >= 1 && n <= WORKER_CONCURRENCY_MAX)) {
+      throw new Error(`Invalid configuration: WORKER_CONCURRENCY: "${e}" isn't <queue>=<1 to ${WORKER_CONCURRENCY_MAX}>.`);
+    }
+    concurrency[m[1] as QueueName] = n;
+  }
+  return { queues: words.length ? all.filter((q) => picked.has(q)) : all, concurrency };
+}
+
+/**
  * Queue options that boss() writes to every queue on start (create, then update, so an existing queue takes a change).
  * heartbeatSeconds: a running handler refreshes its job every heartbeatSeconds / 2 (pg-boss's default refresh); a job
  * whose worker died is failed and retried once its heartbeat is that old, plus up to one supervise pass (60 s), instead
@@ -186,18 +230,18 @@ export type WorkerTuning = { pollingSeconds?: number; superviseSeconds?: number 
 const running = new Set<PgBoss>();
 
 /**
- * Runs `handlers`, each queue at most CONCURRENCY[queue] jobs at once in this process, plus pg-boss's maintenance
+ * Runs `handlers`, each queue at most `concurrency[queue]` (CONCURRENCY, or the worker's plan) jobs at once in this process, plus pg-boss's maintenance
  * (expiry of jobs whose worker died) and the cron. A handler that throws fails the job, which pg-boss retries. Returns
  * stop: it takes no new job, waits for the running ones (STOP_GRACE_MS at most) and fails what is still running.
  */
-export async function startWorker(handlers: Partial<Record<QueueName, JobHandler>>, tuning: WorkerTuning = {}): Promise<() => Promise<void>> {
+export async function startWorker(handlers: Partial<Record<QueueName, JobHandler>>, tuning: WorkerTuning = {}, concurrency: Record<QueueName, number> = CONCURRENCY): Promise<() => Promise<void>> {
   await boss(); // the queues exist
   const { pollingSeconds = 2, superviseSeconds = 60 } = tuning;
   // reindex: false: REINDEX needs the owner, and the worker connects as the app role.
   const b = newBoss({ supervise: true, schedule: true, reindex: false, superviseIntervalSeconds: superviseSeconds, monitorIntervalSeconds: superviseSeconds });
   await b.start();
   for (const [queue, handle] of Object.entries(handlers) as [QueueName, JobHandler][]) {
-    await b.work(queue, { localConcurrency: CONCURRENCY[queue], pollingIntervalSeconds: pollingSeconds }, async ([job]) => {
+    await b.work(queue, { localConcurrency: concurrency[queue], pollingIntervalSeconds: pollingSeconds }, async ([job]) => {
       if (job) await handle({ id: job.id, data: job.data, signal: job.signal });
     });
   }
