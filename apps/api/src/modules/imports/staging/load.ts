@@ -12,6 +12,11 @@ import { columnType } from "./table";
 const BATCH = 1000;
 /** Keys per existence query (import-host's EXISTING_KEYS_CHUNK). */
 const KEYS_CHUNK = 5000;
+/**
+ * The largest JSON (characters) one revision statement sends with the date's rows read again (revise step 1): far under
+ * PostgreSQL's 256 MB jsonb limit, and a bounded string in the worker. A field so tests can make it small.
+ */
+export const reviseLimits = { jsonBytes: 32 * 1024 * 1024 };
 
 const q = (name: string) => {
   if (!/^[a-z_][a-z0-9_]{0,62}$/.test(name)) throw new Error(`not an identifier: ${name}`);
@@ -195,10 +200,24 @@ export async function revise(on: Tx, t: ImportTable, rows: Record<string, string
   const [midK, endK] = afterE.split("$K$") as [string, string];
   type Hit = { i: number; uuid: string; gone: boolean; changed: boolean };
   const hits = new Map<number, Hit>();
-  // one statement for every row: the date's rows are read once (chunks would read them again for each)
+  // one statement for every row while their JSON stays under reviseLimits.jsonBytes: the date's rows are then read once.
+  // A larger date (FILE SCM5420H_02, owner 7 Dec: 560k-1.1M rows, a JSON over PostgreSQL's 256 MB jsonb limit and a
+  // worker out of memory) goes in parts of that size, each part reading the date's rows again: a few more reads, never
+  // one parameter too large. Each row is matched on its own, so the parts find what one statement would.
   if (rows.length && earlier.length) {
-    const found = (await on.execute(sql`${sql.raw(beforeE)}${JSON.stringify(earlier)}${sql.raw(midK)}${JSON.stringify(rows.map((r, i) => ({ i, ...r })))}${sql.raw(endK)}`)) as unknown as Hit[];
-    for (const h of found) hits.set(Number(h.i), { ...h, i: Number(h.i) });
+    const earlierJson = JSON.stringify(earlier);
+    let part: string[] = [], bytes = 2;
+    const send = async () => {
+      const found = (await on.execute(sql`${sql.raw(beforeE)}${earlierJson}${sql.raw(midK)}${`[${part.join(",")}]`}${sql.raw(endK)}`)) as unknown as Hit[];
+      for (const h of found) hits.set(Number(h.i), { ...h, i: Number(h.i) });
+      part = []; bytes = 2;
+    };
+    for (let i = 0; i < rows.length; i++) {
+      const one = JSON.stringify({ i, ...rows[i] });
+      if (part.length && bytes + one.length + 1 > reviseLimits.jsonBytes) await send();
+      part.push(one); bytes += one.length + 1;
+    }
+    if (part.length) await send();
   }
   const [live] = (await on.execute(sql`SELECT count(*)::int AS n FROM ${sql.raw(tableRef(t))} WHERE deleted_at IS NULL AND file_history_id IN ${ids(earlier)}`)) as unknown as { n: number }[];
   // 2. keys not the date's: another date's row (through the unique index; a key with a NULL part is never one)

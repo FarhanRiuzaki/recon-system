@@ -24,6 +24,7 @@ import { spaces } from "../../../spaces";
 import { type FeedRow, PREPARE_FIRST, processDate } from "../../engine";
 import { importChecks, importConnections, importFeeds } from "../../schema";
 import { batchRows, setRerun } from "../../staging/history";
+import { reviseLimits } from "../../staging/load";
 import { staging } from "../../staging/pool";
 import { changeDedupe, createTable } from "../../staging/table";
 
@@ -111,6 +112,28 @@ describe("a date read again (revision)", () => {
     expect(third.get(ref(4))!.updated > second.get(ref(4))!.updated).toBe(true);
     for (const n of [1, 2, 3, 5]) expect(third.get(ref(n))!.updated).toBe(second.get(ref(n))!.updated);
     expect(new Set([...third.values()].map((r) => r.h)).size).toBe(1); // every row of the date belongs to the newest batch
+  });
+
+  it("a date whose rows don't fit one statement is compared in parts and revised the same (owner, 7 Dec: SCM02's 560k rows passed PostgreSQL's jsonb limit)", async () => {
+    await dwh.insert([1, 2, 3, 4, 5, 6].map((n) => kaiRow(J, { TLBF16: n })));
+    expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
+    const first = byRef(await stg());
+    await dwh.exec(`UPDATE "HISTORY_TLHIST" SET "TLTXOK" = 'N' WHERE "TLBF16" IN (2, 5)`);
+    await dwh.exec(`DELETE FROM "HISTORY_TLHIST" WHERE "TLBF16" = 6`);
+    await dwh.insert([kaiRow(J, { TLBF16: 7 })]);
+    const was = reviseLimits.jsonBytes;
+    reviseLimits.jsonBytes = 1; // every row its own part
+    try {
+      expect(await processDate(db, feed, D, manual)).toBe("SUCCESS");
+    } finally {
+      reviseLimits.jsonBytes = was;
+    }
+    expect(await lastCheck()).toMatchObject({ result: "imported", rows: 6, inserted: 1, updated: 2, deleted: 1, unchanged: 3 });
+    const second = byRef(await stg());
+    for (const n of [1, 3, 4]) expect(second.get(ref(n))!.updated).toBe(first.get(ref(n))!.updated);
+    for (const n of [2, 5]) expect(second.get(ref(n))).toMatchObject({ uuid: first.get(ref(n))!.uuid, status: "Failed", deleted: null });
+    expect(second.get(ref(6))!.deleted).not.toBeNull();
+    expect(second.size).toBe(7);
   });
 
   it("a dry run counts what the revision would do and writes nothing", async () => {
