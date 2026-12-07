@@ -43,11 +43,14 @@ const preview = (id: string, v: string, body: unknown = {}) => call("POST", `${b
 
 beforeAll(async () => {
   ({ sql: src, secret } = await sourceDb());
-  await src.unsafe(`drop table if exists conn_txn, conn_pos;
+  await src.unsafe(`drop table if exists conn_txn, conn_pos, conn_days;
     create table conn_txn (id bigint primary key, updated_at timestamptz not null, ref text, amount numeric(18,2), note text);
     insert into conn_txn values (1, '2026-11-02 01:00:00.000001+00', 'R1', 100.50, ''), (2, '2026-11-02 02:00:00+00', 'R2', 7, null), (3, '2026-11-02 03:00:00+00', null, 1, 'x');
     create table conn_pos (business_date date not null, sid text not null, qty numeric(30,4));
-    insert into conn_pos values ('2026-11-02', 'S1', 10), ('2026-11-02', 'S2', 20), ('2026-11-03', 'S1', 11)`);
+    insert into conn_pos values ('2026-11-02', 'S1', 10), ('2026-11-02', 'S2', 20), ('2026-11-03', 'S1', 11);
+    create table conn_days (id bigint primary key, d date not null, ts timestamptz not null, dtext text not null, ref text not null);
+    insert into conn_days select n, d, d + time '05:00' at time zone 'UTC', to_char(d, 'YYYYMMDD'), 'D' || n
+      from (values (1, date '2026-11-01'), (2, date '2026-11-01'), (3, date '2026-11-01'), (4, date '2026-11-02'), (5, date '2026-11-02'), (6, date '2026-11-03')) v(n, d)`);
 });
 
 beforeEach(async () => {
@@ -309,6 +312,29 @@ describe("preview of a database source", () => {
     expect((await errOf(await preview(s.id, v.id))).message).toBe('Check input.lookback_seconds: The watermark column "id" is an integer (a sequence), so it looks back a number of ids, not seconds.');
     await set({ watermark: { column: "id", id_columns: ["id"] }, lookback_ids: 1000 });
     expect((await preview(s.id, v.id)).status).toBe(200);
+  });
+
+  it("a watermark source previewed for one business date (owner, 7 Dec) gives only that date's rows: by a date column, a time column, or a text one dated by the mapping", async () => {
+    const s = await made("db_watermark");
+    await connect(s.id);
+    const spec = (date: Record<string, unknown>, by = String(date.name)) => ({
+      fields: [{ name: "ref", type: "string", nullable: false, trim: true }, { name: "id", type: "integer", nullable: false, trim: true }, { name: "ts", type: "datetime", nullable: false, trim: true }, date],
+      mapping: { business_date: { field: by }, ext_ref: { field: "ref" }, attrs: {} }, derive: {}, key_fields: ["ref"], mutable: false, calendar: "id-default",
+      input: { kind: "db_watermark", table: "conn_days", watermark: { column: "id", id_columns: ["id"] }, lookback_ids: 10, chunk: 1000 },
+    });
+    const v = await draftWith(s.id, spec({ name: "d", type: "date", nullable: false, trim: true }));
+    const refs = async (body: unknown) => (await json<SourcePreviewDto>(preview(s.id, v.id, body))).records.map((r) => [r.extRef, r.businessDate]);
+    expect(await refs({ businessDate: "2026-11-02" })).toEqual([["D4", "2026-11-02"], ["D5", "2026-11-02"]]);
+    expect(await refs({ businessDate: "2026-11-05" })).toEqual([]);
+    expect((await refs({})).length).toBe(6); // no date: the first rows, every date
+    const set = async (date: Record<string, unknown>, by?: string) => { const r = await call("PATCH", `${base()}/${s.id}/versions/${v.id}`, { token: t.adm, body: { spec: spec(date, by) } }); expect([r.status, r.status === 200 ? "" : await r.text()]).toEqual([200, ""]); };
+    // the business date from the time column (Asia/Jakarta): the database's range is a day either side, the mapping decides
+    await set({ name: "d", type: "date", nullable: false, trim: true }, "ts");
+    const p = await json<SourcePreviewDto>(preview(s.id, v.id, { businessDate: "2026-11-01" }));
+    expect([p.lines, p.records.map((r) => r.extRef)]).toEqual([3, ["D1", "D2", "D3"]]);
+    // from a text column (yyyyMMdd): no filter in the database, the rows read are dated by the mapping
+    await set({ name: "dtext", type: "date", nullable: false, trim: true, format: { date: "yyyyMMdd" } });
+    expect(await refs({ businessDate: "2026-11-03" })).toEqual([["D6", "2026-11-03"]]);
   });
 
   it("a snapshot source pulls the query for the business date in the body", async () => {

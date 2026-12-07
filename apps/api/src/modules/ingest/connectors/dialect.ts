@@ -384,16 +384,30 @@ const textKey = (d: Dialect, x: string) => ({
 // ponytail: an index on a text id no longer serves its ORDER BY outside PostgreSQL; the watermark range still seeks
 const idExpr = (d: Dialect, c: Column, x: string) => (familyOf(d, c.type) === "text" ? textKey(d, x) : x);
 
+/** A date (YYYY-MM-DD) in placeholder `ph` as the engine's date, to compare a date or time column with. */
+const dateFrom = (d: Dialect, ph: string) => (d === "oracle" ? `TO_DATE(${ph}, 'YYYY-MM-DD')` : `CAST(${ph} AS date)`);
+
+/** Days `from` ≤ column < `to` (dates, YYYY-MM-DD) of a sample: a date or time column only (`days.column`, from the catalog). */
+export type SampleDays = { column: Column; from: string; to: string };
+
 /**
- * SELECT `columns` (as text) FROM `from` [WHERE keyset] [ORDER BY watermark, ids…] [first `limit` rows]. Without a
- * keyset (a sample, a snapshot) there is no predicate and no order. `columns` must come from the source's catalog.
+ * SELECT `columns` (as text) FROM `from` [WHERE keyset | days] [ORDER BY watermark, ids…] [first `limit` rows]. Without
+ * a keyset (a sample, a snapshot) there is no order; a sample of some days (Preview with a business date, owner 7 Dec)
+ * takes a range on one date or time column, its dates bound as parameters. `columns` must come from the source's catalog.
  */
-export function rowsSql(d: Dialect, o: { from: From; columns: Column[]; keyset?: { wm: Column; ids: Column[]; cursor: Cursor }; limit?: number }): Built {
+export function rowsSql(d: Dialect, o: { from: From; columns: Column[]; keyset?: { wm: Column; ids: Column[]; cursor: Cursor }; days?: SampleDays; limit?: number }): Built {
   const { params, p } = binder(d);
   const ref = (c: Column) => `t.${quoteIdent(d, c.name)}`;
   const cols = o.columns.map((c) => `${asText(d, c, ref(c))} AS ${quoteIdent(d, c.name)}`).join(", ");
   let sql = `SELECT ${cols} FROM ${fromSql(d, o.from, p)} t`;
   let ordered = false;
+  if (o.days && o.keyset) throw new Error("a sample of some days has no keyset");
+  if (o.days) {
+    const { column, from, to } = o.days;
+    if (!["date", "ts", "tstz"].includes(familyOf(d, column.type))) throw new Error("a sample's days need a date or time column");
+    if (![from, to].every((x) => /^\d{4}-\d{2}-\d{2}$/.test(x))) throw new Error("a sample's days are dates");
+    sql += ` WHERE ${ref(column)} >= ${dateFrom(d, p(from))} AND ${ref(column)} < ${dateFrom(d, p(to))}`;
+  }
   if (o.keyset) {
     const { wm, ids, cursor } = o.keyset;
     if (!WM_FAMILIES.includes(familyOf(d, wm.type))) throw specError(`The watermark column "${wm.name}" is ${wm.type}; it must be a date, a timestamp or an integer.`);

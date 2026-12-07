@@ -80,6 +80,18 @@ describe("minusSeconds", () => {
 });
 
 describe("rowsSql", () => {
+  it("a sample of some days (Preview for one business date, owner 7 Dec): a range on the date or time column, its dates bound, never a keyset", () => {
+    const c = [col("ref", "text"), col("d", "date")];
+    expect(rowsSql("postgres", { from: { table: "stg_x" }, columns: c, days: { column: c[1]!, from: "2026-11-02", to: "2026-11-03" }, limit: 5000 }))
+      .toEqual({ sql: 'SELECT t."ref"::text AS "ref", to_char(t."d", \'YYYY-MM-DD\') AS "d" FROM "stg_x" t WHERE t."d" >= CAST($1 AS date) AND t."d" < CAST($2 AS date) LIMIT 5000', params: ["2026-11-02", "2026-11-03"] });
+    const m = rowsSql("mssql", { from: { table: "dbo.txn" }, columns: [col("ts", "datetime2")], days: { column: col("ts", "datetime2"), from: "2026-11-01", to: "2026-11-04" }, limit: 200 });
+    expect(m.sql).toContain("WHERE t.[ts] >= CAST(@p0 AS date) AND t.[ts] < CAST(@p1 AS date) ORDER BY (SELECT NULL) OFFSET 0 ROWS FETCH NEXT 200 ROWS ONLY");
+    expect(rowsSql("oracle", { from: { table: "TXN" }, columns: [col("D", "DATE")], days: { column: col("D", "DATE"), from: "2026-11-02", to: "2026-11-03" } }).sql)
+      .toContain(`WHERE t."D" >= TO_DATE(:p0, 'YYYY-MM-DD') AND t."D" < TO_DATE(:p1, 'YYYY-MM-DD')`);
+    expect(() => rowsSql("postgres", { from: { table: "x" }, columns: c, days: { column: c[0]!, from: "2026-11-02", to: "2026-11-03" } })).toThrow("a date or time column");
+    expect(() => rowsSql("postgres", { from: { table: "x" }, columns: c, days: { column: c[1]!, from: "2026-11-02'--", to: "2026-11-03" } })).toThrow("are dates");
+  });
+
   const cols = [col("ref", "text"), col("amount", "numeric(18,2)"), col("updated_at", "timestamp with time zone"), col("id", "bigint")];
   const keyset = (wm: Column, id: Column) => ({ wm, ids: [id], cursor: { after: { wm: "2026-11-19T00:00:00.000001Z", ids: ["42"] } } as const });
 

@@ -636,11 +636,12 @@ function PreviewPanel(p: FieldsStepProps) {
   const r = p.preview.result;
   const file = p.d.spec.input.kind === "file_inbox";
   return (
-    <Panel flush title="Preview" description={file ? `${p.fileName || "the sample"} · updates as you change columns · not stored` : "Up to 200 rows of the source · updates as you change things · not stored"}>
+    <Panel flush title="Preview" description={file ? `${p.fileName || "the sample"} · updates as you change columns · not stored` : `Up to 200 rows of the source${p.businessDate && p.d.spec.input.kind !== "file_inbox" ? ` for ${p.businessDate}` : ""} · updates as you change things · not stored`}>
       <div className="grid gap-3 p-4">
-        {p.d.spec.input.kind === "db_snapshot" && (
+        {(p.d.spec.input.kind === "db_snapshot" || p.d.spec.input.kind === "db_watermark") && (
           <div className="max-w-xs">
-            <Field id="src-preview-date" label="Business date">
+            <Field id="src-preview-date" label="Business date" optional={p.d.spec.input.kind === "db_watermark"}
+              note={p.d.spec.input.kind === "db_watermark" ? "Only this date's rows, as the mapping dates them. Empty: the first rows of any date" : undefined}>
               <Input id="src-preview-date" type="date" value={p.businessDate} onChange={(e) => p.onBusinessDate(e.target.value)} />
             </Field>
           </div>
@@ -664,13 +665,18 @@ function PreviewPanel(p: FieldsStepProps) {
 }
 
 /** The preview's counts, its first records and its quarantined lines with a reason per column. Shared with the version page. */
-export function PreviewResult({ preview, file, onOpenLookup }: { preview: Preview; file: boolean; onOpenLookup?: (id: string) => void }) {
+/**
+ * The preview's outcome and its records. `all` (Test on the sample without lookups, owner 7 Dec): every record and
+ * quarantined row the preview gave, in a box that scrolls, without the sentence and notices the test shows itself.
+ */
+export function PreviewResult({ preview, file, onOpenLookup, all = false }: { preview: Preview; file: boolean; onOpenLookup?: (id: string) => void; all?: boolean }) {
   const r = preview.result;
   const lookup = preview.lookup;
+  const listed = all ? Number.MAX_SAFE_INTEGER : PREVIEW_ROWS;
   return (
-    <div aria-busy={preview.pending || undefined} className="grid gap-3">
+    <div aria-busy={(!all && preview.pending) || undefined} className="grid gap-3">
       {/* while a new preview runs, the last one's failure goes: a failure never stands beside a spinner */}
-      {preview.pending ? <Notice tone="progress" live>Updating the preview</Notice> : preview.error && (
+      {all ? null : preview.pending ? <Notice tone="progress" live>Updating the preview</Notice> : preview.error && (
         <Notice tone="warn" live>
           {preview.error}
           {/* a lookup's error is fixed on its own step: the link opens it at the field */}
@@ -679,14 +685,14 @@ export function PreviewResult({ preview, file, onOpenLookup }: { preview: Previe
       )}
       {r && !preview.columnsOnly && (
         <>
-          <p role="status" className="text-body-sm text-fg">
+          {!all && <p role="status" className="text-body-sm text-fg">
             {formatNumber(r.lines)} rows read: {formatNumber(r.ok)} become records,{r.skipped ? ` ${formatNumber(r.skipped)} left out by the conditions,` : ""} {formatNumber(r.quarantined)} go to quarantine. Quarantined rows don&apos;t stop the {file ? "file" : "pull"}.
-          </p>
+          </p>}
           {r.records.length > 0 && (() => {
             // every recon field the records carry, so each mapping (a computed column's too) can be checked here;
             // a field no record has stays out (Match key only for a source whose rows change)
             // five rows tell whether the mapping reads right; the counts above say how the whole sample went
-            const rows = r.records.slice(0, PREVIEW_ROWS);
+            const rows = r.records.slice(0, listed);
             const amount = (x: (typeof rows)[number]) => {
               if (x.amountMinor === null) return "—";
               const exp = x.currency ? CURRENCY_EXPONENT[x.currency] : undefined;
@@ -703,7 +709,7 @@ export function PreviewResult({ preview, file, onOpenLookup }: { preview: Previe
               { head: "Match key", help: "The columns that name the row. A newer row with the same match key replaces it.", cell: (x) => x.naturalKey?.replaceAll("\u001f", " · ") ?? null },
             ];
             const cols = all.filter((c) => rows.some((x) => c.cell(x) !== null));
-            return (
+            const table = (
               <Table aria-label="Preview records">
                 <TableHeader><TableRow>
                   <TableHead>Row<InfoTip label="Row">The row&apos;s position in the sample, so you can find it in the source.</InfoTip></TableHead>
@@ -723,16 +729,17 @@ export function PreviewResult({ preview, file, onOpenLookup }: { preview: Previe
                 </TableBody>
               </Table>
             );
+            return all ? <div className="max-h-96 min-w-0 overflow-auto rounded-md border border-line scroll-quiet">{table}</div> : table;
           })()}
           {r.quarantine.length > 0 && (
             <div className="grid gap-1">
               <h3 className="text-label text-fg">Quarantined</h3>
               <ul className="grid gap-1 text-body-sm text-fg">
-                {r.quarantine.slice(0, PREVIEW_ROWS).map((q) => (
+                {r.quarantine.slice(0, listed).map((q) => (
                   <li key={q.line}>Row {q.line} · {Object.entries(q.reasons).map(([k, v]) => (k === "_row" ? v : v.startsWith(k) ? v : `${k}: ${v}`)).join("; ")}</li>
                 ))}
               </ul>
-              {r.quarantined > PREVIEW_ROWS && <p className="text-caption text-fg-3">and {formatNumber(r.quarantined - PREVIEW_ROWS)} more in the sample.</p>}
+              {r.quarantined > Math.min(listed, r.quarantine.length) && <p className="text-caption text-fg-3">and {formatNumber(r.quarantined - Math.min(listed, r.quarantine.length))} more in the sample.</p>}
             </div>
           )}
         </>

@@ -13,7 +13,7 @@ export { rawHashOf } from "./copy";
 export { type HealthSource, type SourceHealth, sourceHealth } from "./health";
 export { detect, type DetectOutcome, type Sample, sampleOfFile, sniffKind } from "./detect";
 export { inboxFile, inboxFolder, inboxProbe } from "./inbox";
-export { type Calendar, type CalendarData, type CoreRecord, fileDateOf, makeCalendar, signedAmount, toRecord, specCelError } from "./map";
+export { businessDateOf, type Calendar, type CalendarData, type CoreRecord, fileDateOf, makeCalendar, signedAmount, toRecord, specCelError } from "./map";
 export { type ParsedLine, parseDelimited, parseText } from "./parse";
 export { readRows } from "./read";
 export { decodeStream } from "./decode";

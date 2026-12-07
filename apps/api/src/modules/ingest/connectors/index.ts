@@ -20,7 +20,7 @@ import type { DbEngine } from "@starterkit/shared/sources";
 import type { Readable } from "node:stream";
 import {
   CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogFilter, type CatalogTable, catalogSql, type Column, type Cursor, databasesSql, describeSql, type From, type Lookback, lookbackOf,
-  countSql, type LookupKeyCol, lookupDescribeSql, lookupSql, minusIds, minusSeconds, nullProbeSql, pingSql, rowsSql, serverSql, tableCountSql, tablesSql,
+  countSql, familyOf, type LookupKeyCol, lookupDescribeSql, lookupSql, minusIds, minusSeconds, nullProbeSql, pingSql, rowsSql, serverSql, tableCountSql, tablesSql,
 } from "./dialect";
 import { type DbTarget, noteRecovered, noteRefusal, retryDefaults } from "../../../kernel/db-retry";
 import { classify, ConnectorError, connectTimeoutError, deadlineError, isConnectTimeout, keepDriverError, specError, type Timeouts } from "./errors";
@@ -75,6 +75,12 @@ export type Connector = {
   pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number; julianDate?: number }): AsyncGenerator<Row[]>;
   /** The first `limit` rows of `from`, no watermark predicate (preview). */
   sample(from: From, columns: string[], limit: number): Promise<Row[]>;
+  /**
+   * The first `limit` rows of `from` whose column `days.column` is on or after `days.from` and before `days.to` (dates):
+   * a watermark source's preview for one business date (owner, 7 Dec). A column that isn't a date or time can't be
+   * filtered there: the first `limit` rows, `filtered` false.
+   */
+  sampleDays(from: From, columns: string[], limit: number, days: { column: string; from: string; to: string }): Promise<{ rows: Row[]; filtered: boolean }>;
   /** How many rows `from` has (Count all rows): SELECT COUNT(*) over the table, or over the checked query with its parameters bound. */
   count(from: From): Promise<number>;
   /** Every row of `from`, no watermark predicate and no order, streamed `chunk` rows at a time (Count all rows). */
@@ -337,6 +343,14 @@ export function connectorOver(d: DbEngine, drv: Driver, t: Timeouts): Connector 
       const cols = pick(await introspect(from), columns, from);
       const b = rowsSql(d, { from, columns: cols, limit });
       return (await wrap(drv.rows(b.sql, b.params), queryOf(from))).map((r) => text(r, cols));
+    },
+    async sampleDays(from, columns, limit, days) {
+      const all = await introspect(from);
+      const cols = pick(all, columns, from);
+      const [on] = pick(all, [days.column], from) as [Column];
+      const filtered = ["date", "ts", "tstz"].includes(familyOf(d, on.type));
+      const b = rowsSql(d, { from, columns: cols, limit, ...(filtered ? { days: { column: on, from: days.from, to: days.to } } : {}) });
+      return { rows: (await wrap(drv.rows(b.sql, b.params), queryOf(from))).map((r) => text(r, cols)), filtered };
     },
     async server() {
       const [r] = await wrap(drv.rows(serverSql(d), []));

@@ -4,6 +4,7 @@
 // the sources shared to it; the queries also filter by space themselves, so an answer never depends on the role the
 // pool connects as. A change locks the source row first, so changes to one source run one after the other.
 import { isSuperadmin } from "@starterkit/shared/permissions";
+import { shiftDate } from "@starterkit/ui/lib/format";
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type { ActivityDto, TargetActivityQuery } from "@starterkit/shared/contracts/audit";
 import type {
@@ -27,7 +28,7 @@ import { log } from "../../kernel/log";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
-import { CATALOG_COUNT_CAP, checkLookupSelect, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
+import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
 import { reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
@@ -672,6 +673,21 @@ export function updateVersion(ctx: Ctx, id: string, versionId: string, b: Update
 export const INTERACTIVE_SECONDS = 8;
 /** Rows a database preview pulls at most. */
 export const PREVIEW_PULL_ROWS = 200;
+/** Rows a watermark source's preview for one business date reads to find that date's PREVIEW_PULL_ROWS (previewVersion). */
+export const PREVIEW_DATE_SCAN_ROWS = 5000;
+
+/**
+ * The column range a watermark source's rows of business date `day` sit in, for the database to filter on: the business
+ * date's own column when it is one (`{ field }`) of type date or datetime: that day for a date, or a time read in its
+ * field's time zone; a day either side for one the database keeps with its offset (it is compared in UTC). Null when
+ * the date comes from an expression or a text column: no filter in the database.
+ */
+export function dateRangeOf(spec: SourceSpec, day: string): { column: string; from: string; to: string } | null {
+  const ref = spec.mapping.business_date;
+  const f = "field" in ref ? spec.fields.find((x) => x.name === ref.field) : undefined;
+  if (!f || (f.type !== "date" && f.type !== "datetime")) return null;
+  return f.type === "date" ? { column: f.name, from: day, to: shiftDate(day, 1) } : { column: f.name, from: shiftDate(day, -1), to: shiftDate(day, 2) };
+}
 
 /** How long a preview's pulled sample answers the same reading again, and how many samples are held. */
 export const SAMPLE_TTL_MS = 120_000;
@@ -959,21 +975,33 @@ export async function previewVersion(ctx: Ctx, id: string, versionId: string, b:
   if ("sample" in b) throw new ApiError("bad_request", "A database source previews rows pulled through its connection: send no sample.");
   if (!conn) throw noConnection();
   const columns = spec.fields.map((f) => f.name);
-  const day = ("businessDate" in b ? b.businessDate : undefined) ?? todayJakarta();
+  const asked = "businessDate" in b ? b.businessDate : undefined;
+  const day = asked ?? todayJakarta();
+  // a watermark source previewed for one business date (owner, 7 Dec: see a date's rows before the first pull): the
+  // database keeps the rows of that date's column range when the business date is a date or time column, and the
+  // mapping then gives each row its date; else the first PREVIEW_DATE_SCAN_ROWS rows are read and dated here
+  const days = input.kind === "db_watermark" && asked ? dateRangeOf(spec, asked) : null;
   // the same reading (connection, table or query, columns, day) answers from the sample of the last 2 minutes, so a
   // preview after each mapping change maps those rows again instead of querying the bank's database again
   // a watermark source's look back is checked against its watermark column's type there (lookbackOf), so the watermark
   // and look back are part of the reading
   const key = JSON.stringify([sourceId, Bun.hash(conn.secretEnc).toString(), input.kind === "db_snapshot" ? [input.query, day]
-    : [input.table ?? null, input.query ?? null, input.watermark.column, input.lookback_seconds ?? null, input.lookback_ids ?? null], [...columns].sort()]);
+    : [input.table ?? null, input.query ?? null, input.watermark.column, input.lookback_seconds ?? null, input.lookback_ids ?? null, asked ? [asked, days] : null], [...columns].sort()]);
   const rows = await sampleOf(key, "fresh" in b && b.fresh === true, () => overConnection(conn, async (c) => {
     if (input.kind === "db_snapshot") return c.sample({ query: input.query, businessDate: day }, columns, PREVIEW_PULL_ROWS);
     const from: From = input.table !== undefined ? { table: input.table } : { query: input.query! };
     const wm = (await c.introspect(from)).find((x) => x.name === input.watermark.column);
     const lb = wm ? lookbackOf(conn.engine as DbEngine, wm, { seconds: input.lookback_seconds, ids: input.lookback_ids }) : null;
     if (lb && "problem" in lb) throw new ApiError("bad_request", `Check input.${lb.field}: ${lb.problem}`);
-    return c.sample(from, columns, PREVIEW_PULL_ROWS);
+    if (!asked) return c.sample(from, columns, PREVIEW_PULL_ROWS);
+    const got = days ? await c.sampleDays(from, columns, PREVIEW_DATE_SCAN_ROWS, days) : { rows: await c.sample(from, columns, PREVIEW_DATE_SCAN_ROWS) };
+    return got.rows;
   }));
+  if (input.kind === "db_watermark" && asked) {
+    const calendar = makeCalendar(cal);
+    const mine = rows.filter((r) => businessDateOf(r, spec, { calendar }) === asked).slice(0, PREVIEW_PULL_ROWS);
+    return previewRows(spec, mine, cal, undefined, runner);
+  }
   return previewRows(spec, rows, cal, input.kind === "db_snapshot" ? day : undefined, runner);
   });
 }

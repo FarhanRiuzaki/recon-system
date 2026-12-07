@@ -24,6 +24,7 @@ import { type StatusMeaning, statusTone } from "@/lib/shared/categories";
 import { lookupServers, TYPE_LABEL } from "../spec-draft";
 import { sourceApi } from "../use-sources";
 import { CountPanel } from "./count-panel";
+import { PreviewResult } from "./fields";
 import { ctl, type Preview } from "./model";
 import {
   attrFor, identOf, KEY_NO_REASON, plainSql, lookupErrorLabel, lookupProblems, LOOKUP_USES, type LookupUse, lookupUseOf, newLookup, normIdent, removeLookup, renameLookup, rowFields, rowOf, rowRef,
@@ -61,6 +62,9 @@ export type LookupsStepProps = {
   /** Count all rows (a database source's version): the version and the preview's business date; null for a file source. */
   count: { versionId: string; businessDate: string } | null;
 };
+
+/** The lookups' part of a test of a spec without lookups: nothing sent, nothing skipped, no row listed by a lookup. */
+const NO_LOOKUPS: NonNullable<SourcePreviewDto["lookups"]> = { skipped: 0, each: [], rows: [] };
 
 /** How long after the last keystroke a query's keys and columns are read again. */
 const SYNC_DELAY_MS = 400;
@@ -107,7 +111,8 @@ export function LookupsStep(p: LookupsStepProps) {
         )}
       </Panel>
       {list.map((l, i) => <LookupCard key={i} i={i} l={l} {...p} err={err} leave={leave} />)}
-      {list.length > 0 && <TestPanel {...p} />}
+      {/* without lookups too (owner, 7 Dec): the sample's outcome and Count all rows check a source before its first pull */}
+      <TestPanel {...p} />
     </div>
   );
 }
@@ -489,8 +494,9 @@ type RowFilter = "all" | SampleOutcome;
  */
 function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsStepProps) {
   const result = preview.result;
-  const r = result?.lookups;
   const list = spec.lookups ?? [];
+  // a spec without lookups runs the sample through its conditions and mapping alone: no keys sent, no row skipped
+  const r = result?.lookups ?? (result && !list.length && !preview.columnsOnly ? NO_LOOKUPS : undefined);
   const [filter, setFilter] = useState<RowFilter>("all");
   const loading = useDelayedFlag(preview.pending && !r);
   const busy = useDelayedFlag(preview.pending && !!r);
@@ -503,8 +509,10 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
       {preview.pending && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Test on the sample
     </Button>
   );
+  const day = count?.businessDate ? ` of ${count.businessDate}` : "";
+  const what = list.length ? `Runs the lookups on the preview's rows${day}` : `Runs the preview's rows${day} through the conditions and the mapping`;
   return (
-    <Panel title="Test on the sample" description={sum ? "Nothing is stored" : "Runs the lookups on the preview's rows · nothing is stored"}
+    <Panel title="Test on the sample" description={sum ? `${day ? `Rows${day} · ` : ""}Nothing is stored` : `${what} · nothing is stored`}
       actions={testButton} bodyClassName="grid gap-4">
       {preview.error && (
         <div className="grid gap-2">
@@ -525,7 +533,7 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
           <StatTiles>
             <StatTile label="Sample rows" value={formatNumber(result.lines)} progress={1} caption="Read for the test" />
             <StatTile label="Kept" value={formatNumber(result.ok)} progress={share(result.ok)} caption="Become records" />
-            {sum.skippedBy.length ? sum.skippedBy.map((x) => (
+            {!list.length ? null : sum.skippedBy.length ? sum.skippedBy.map((x) => (
               <StatTile key={x.name ?? ""} label={`Skipped by ${x.name ?? "a lookup"}`} value={formatNumber(x.count)} progress={share(x.count)} caption="No match" />
             )) : <StatTile label="Skipped, no match" value="0" progress={0} caption="No row skipped" />}
             {result.skipped > 0 && <StatTile label="Left out by the conditions" value={formatNumber(result.skipped)} progress={share(result.skipped)} caption="Not loaded" />}
@@ -537,8 +545,8 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
       {count && <CountPanel spaceId={spaceId} sourceId={sourceId} versionId={count.versionId} spec={spec} businessDate={count.businessDate} />}
       {sum && result && r && (
         <div aria-busy={busy || undefined} className={busy ? "grid gap-4 opacity-60 transition-opacity duration-(--dur-fast)" : "grid gap-4"}>
-          <div className="grid gap-4 md:grid-cols-2">
-            <section aria-labelledby="src-lookups-test-keys" className="grid content-start gap-2">
+          <div className={list.length ? "grid gap-4 md:grid-cols-2" : "grid gap-4"}>
+            {list.length > 0 && <section aria-labelledby="src-lookups-test-keys" className="grid content-start gap-2">
               <h3 id="src-lookups-test-keys" className="text-title-3 text-fg">Keys per lookup</h3>
               <ul className="grid gap-1 text-body-sm text-fg-2">
                 {r.each.map((e) => (
@@ -548,7 +556,7 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
                   </li>
                 ))}
               </ul>
-            </section>
+            </section>}
             <section aria-labelledby="src-lookups-test-reasons" className="grid content-start gap-2">
               <h3 id="src-lookups-test-reasons" className="text-title-3 text-fg">Why rows were quarantined</h3>
               {sum.reasons.length ? (
@@ -563,7 +571,13 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
               {sum.reasonsPartial && <p className="text-caption text-fg-3">Counted over the first {formatNumber(result.quarantine.length)} quarantined rows.</p>}
             </section>
           </div>
-          <section aria-labelledby="src-lookups-test-rows" className="grid gap-2">
+          {!list.length && (
+            <section aria-labelledby="src-lookups-test-rows" className="grid gap-2">
+              <h3 id="src-lookups-test-rows" className="text-title-3 text-fg">Sample records</h3>
+              <PreviewResult preview={{ ...preview, pending: false, error: null }} file={!count} all />
+            </section>
+          )}
+          {list.length > 0 && <section aria-labelledby="src-lookups-test-rows" className="grid gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <h3 id="src-lookups-test-rows" className="text-title-3 text-fg">Sample rows</h3>
               <div className="min-w-0 max-w-full overflow-x-auto scroll-quiet">
@@ -598,7 +612,7 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
                 </Table>
               </div>
             )}
-          </section>
+          </section>}
         </div>
       )}
     </Panel>
