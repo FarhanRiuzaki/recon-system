@@ -1,6 +1,6 @@
 import { isAbsolute } from "node:path";
 import { z } from "zod";
-import { DEDUPE_KEY_DEADLINE_MS, LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "@starterkit/shared/body-limit";
+import { DEDUPE_KEY_DEADLINE_MS, LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS, SOURCE_DELETE_DEADLINE_MS } from "@starterkit/shared/body-limit";
 
 const int = (min: number, max: number, dflt: number) => z.coerce.number().int().min(min).max(max).default(dflt);
 const flag = z.enum(["true", "false"]).default("false").transform((v) => v === "true");
@@ -151,7 +151,7 @@ export type Config = z.output<typeof Schema>;
  * lookups, an Import report detect) and Change dedupe key (4 minutes: packages/shared/src/body-limit.ts), whose API deadlines sit under it; the idle
  * timeout is past them, so the API's own deadline answers, never a reset connection. Bun allows up to 255.
  */
-export const API_IDLE_TIMEOUT_SECONDS = Math.ceil(Math.max(LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS, DEDUPE_KEY_DEADLINE_MS) / 1000) + 10;
+export const API_IDLE_TIMEOUT_SECONDS = Math.ceil(Math.max(LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS, DEDUPE_KEY_DEADLINE_MS, SOURCE_DELETE_DEADLINE_MS) / 1000) + 10;
 
 export const CONFIG_KEYS = Object.keys(Fields.shape);
 

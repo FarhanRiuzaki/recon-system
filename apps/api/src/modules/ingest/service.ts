@@ -26,7 +26,7 @@ import { decryptSecret } from "../../kernel/crypto";
 import { type DbTarget, refusalTally } from "../../kernel/db-retry";
 import type { InTx, Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
-import { enqueue, type JobHandler, type QueueName, QUEUES, scheduleEvery } from "../../kernel/jobs";
+import { enqueue, type JobHandler, type QueueName, QUEUES, scheduleEvery, unschedule } from "../../kernel/jobs";
 import { sourceLock } from "../../kernel/locks";
 import { likeEscape, one, pageQuery } from "../../kernel/pagination";
 import { ensureMonthPartitions } from "../../kernel/partitions";
@@ -976,6 +976,11 @@ export async function runSource(s: Scope, on: Tx, now = new Date()): Promise<voi
 export async function scheduleSource(s: Scope, spec: SourceSpec): Promise<void> {
   // "When to read" (owner, 21 Nov): a pulled or folder source every N minutes, between its hours; a snapshot on its cron
   await scheduleEvery(QUEUES.ingestPull, s.sourceId, spec.input.kind === "db_snapshot" ? spec.input.schedule : readCron(spec.input.when), s);
+}
+
+/** A deleted source's pull schedule goes with it (Delete source, owner 7 Dec); none = nothing to do. */
+export async function unscheduleSource(sourceId: string): Promise<void> {
+  await unschedule(QUEUES.ingestPull, sourceId);
 }
 
 /** maintenance.partitions: this month and the next two of raw_rows and records, so ingest never has to make one. */

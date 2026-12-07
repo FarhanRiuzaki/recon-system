@@ -155,6 +155,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "source.share": ["source", "–", "`{ space: { id, code, name } }`"],
   "source.unshare": ["source", "`{ space: { id, code, name } }`", "–"],
   "source.discard": ["source", "`{ code, name, kind }`", "–"],
+  "source.delete": ["source", "`{ code, name, kind, publishedVersion, records }` (`publishedVersion` null when none was published; `records` = how many went with it)", "–"],
   "source.run": ["source", "–", "`{ businessDate }` (the snapshot date pulled again, or null for a pull or scan)"],
   "source.rollback": ["source", "–", "`{ pullId, startedAt, pulls }` (the pull rolled back from, when it started, and how many pulls that stored rows it covers)"],
   "inbox.upload": ["space", "–", "`{ folder, name, size, sha256 }`"],

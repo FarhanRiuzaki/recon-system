@@ -8,4 +8,4 @@ export { checkReconSpec, usedFields } from "./rules";
 export { reconCategories, reconConfigs, reconConfigVersions, reconResultColumns, reconSourceUses } from "./schema";
 export { type ReconOfSource, reconCategoryList, reconsOfSources, sourceCategoryCounts, sourceCategoryFilter } from "./categories";
 export { type ResultColumnsOf, resultColumnsOf } from "./result-columns";
-export { discardDraft, draftToSimulate, markSimulated, reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources } from "./service";
+export { discardDraft, draftToSimulate, markSimulated, reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources } from "./service";

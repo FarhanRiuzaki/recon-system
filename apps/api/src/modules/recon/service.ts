@@ -561,6 +561,18 @@ export async function reconsUsingSource(tx: InTx, sourceId: string): Promise<{ i
   return [...by.values()].map((x) => ({ ...x, fields: [...new Set(x.fields)].sort() })).sort((a, b) => a.name.localeCompare(b.name));
 }
 
+/**
+ * The names of the recons of `spaceId` with a version that reads source `sourceId` (draft, in review, published or
+ * retired): a source a recon reads, or once read, isn't deleted (Delete source, owner 7 Dec), since the recon's spec and
+ * its results point at the source and its records.
+ */
+export async function reconsReadingSource(tx: InTx, spaceId: string, sourceId: string): Promise<string[]> {
+  const rows = await tx.selectDistinct({ name: reconConfigs.name }).from(reconConfigVersions)
+    .innerJoin(reconConfigs, and(eq(reconConfigs.spaceId, reconConfigVersions.spaceId), eq(reconConfigs.id, reconConfigVersions.configId)))
+    .where(and(eq(reconConfigVersions.spaceId, spaceId), sql`${reconConfigVersions.spec} -> 'sides' @> ${JSON.stringify([{ source_id: sourceId }])}::text::jsonb`));
+  return rows.map((r) => r.name).sort((a, b) => a.localeCompare(b));
+}
+
 /** How many published recons read each of `sourceIds` (those `tx` can read), by source id. */
 export async function reconsUsingSources(tx: InTx, sourceIds: string[]): Promise<Map<string, number>> {
   if (!sourceIds.length) return new Map();

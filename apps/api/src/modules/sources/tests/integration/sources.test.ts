@@ -209,7 +209,7 @@ describe("create in one call, delete a draft source (fix round 1)", () => {
     expect((await create(t.mk, { code: "x9", name: "X", kind: "file_inbox", draft: true })).status).toBe(403);
   });
 
-  it("DELETE removes a draft source nobody submitted, with its connection and draft; anything with a history is 409", async () => {
+  it("DELETE removes a draft source nobody submitted as source.discard; a source with a history as source.delete (delete.test.ts); shared is 409", async () => {
     const draftOnly = await json<SourceDto>(create(t.adm, { code: "core-bifast", name: "BI-FAST", kind: "db_watermark", connection: CONNECTION, draft: true }));
     const del = (token: string, id: string, s = A) => call("DELETE", `${base(s)}/${id}`, { token });
     expect((await del(t.mk, draftOnly.id)).status).toBe(403);
@@ -218,18 +218,19 @@ describe("create in one call, delete a draft source (fix round 1)", () => {
     expect((await detail(t.op, draftOnly.id)).status).toBe(404);
     expect(await db.select().from(sourceConnections)).toHaveLength(0);
     expect((await acts()).map((e) => [e.action, e.before])).toContainEqual(["source.discard", { code: "core-bifast", name: "BI-FAST", kind: "db_watermark" }]);
-    // published: kept
+    // published: deleted with its history, as source.delete
     const { s } = await published();
-    const r = await del(t.adm, s.id);
-    expect([r.status, await code(r)]).toEqual([409, "invalid_state"]);
-    // sent back once: kept (it was submitted)
+    expect((await del(t.adm, s.id)).status).toBe(200);
+    expect((await acts()).at(-1)).toMatchObject({ action: "source.delete", targetId: s.id, before: { code: "ksei-act", publishedVersion: 1, records: 0 } });
+    // sent back once: it was submitted, so source.delete too
     const back = await made({ code: "back", name: "Back", kind: "file_inbox" });
     const bv = await json<SourceVersionDto>(draft(t.mk, back.id));
     await adminSetsReading(bv.id, ksei());
     expect((await step(t.mk, back.id, bv.id, "submit")).status).toBe(200);
     const sentBack = await json<SourceVersionDto>(step(t.ck, back.id, bv.id, "reject", { comment: "no" }));
     expect([sentBack.status, sentBack.reviewComment, sentBack.checkerId]).toEqual(["draft", "no", await idOf("google")]); // who sent it back
-    expect((await del(t.adm, back.id)).status).toBe(409);
+    expect((await del(t.adm, back.id)).status).toBe(200);
+    expect((await acts()).at(-1)).toMatchObject({ action: "source.delete", targetId: back.id, before: { publishedVersion: null } });
     // shared: kept, and through the share it is 404
     const shared = await made({ code: "shared", name: "Shared", kind: "file_inbox" });
     expect((await call("PUT", `${base(A)}/${shared.id}/shares/${B}`, { token: t.both })).status).toBe(200);

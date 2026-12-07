@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DEDUPE_KEY_DEADLINE_MS, inboxDeadlineMs, isReportSample, LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "./body-limit";
+import { DEDUPE_KEY_DEADLINE_MS, inboxDeadlineMs, SOURCE_DELETE_DEADLINE_MS, isReportSample, LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "./body-limit";
 import { LOOKUP_TEST_SECONDS } from "./lookups";
 
 describe("an Import report sample upload", () => {
@@ -32,6 +32,16 @@ describe("Change dedupe key (owner, 7 Dec: 48 s on 4.3M rows, past the default 1
     expect(inboxDeadlineMs("POST", `/v1/imports/feeds/${F}/table/dedupe`)).toBeNull();
     expect(inboxDeadlineMs("PUT", `/v1/imports/feeds/${F}/table/dedupe/x`)).toBeNull();
     expect(inboxDeadlineMs("POST", `/v1/imports/feeds/${F}/table/revisions`)).toBeNull();
+  });
+});
+
+describe("Delete source (owner, 7 Dec: its records, raw rows and pulls go with it in one transaction)", () => {
+  it("the DELETE waits 4 minutes in the web; the source's other calls keep the default", () => {
+    const S = "0193b6a2-0000-7000-8000-00000000000a", P = `/v1/spaces/0193b6a2-0000-7000-8000-000000000001/sources/${S}`;
+    expect(SOURCE_DELETE_DEADLINE_MS).toBe(240_000);
+    expect(inboxDeadlineMs("DELETE", P)).toBe(SOURCE_DELETE_DEADLINE_MS);
+    expect(inboxDeadlineMs("GET", P)).toBeNull();
+    expect(inboxDeadlineMs("DELETE", `${P}/shares/0193b6a2-0000-7000-8000-000000000002`)).toBeNull();
   });
 });
 

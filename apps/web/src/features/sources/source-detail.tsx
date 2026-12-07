@@ -22,7 +22,7 @@ import { LoadingShape } from "@/components/route-skeleton";
 import { PageHeader } from "@/components/shell/page-header";
 import { api, isNotFound } from "@/lib/client/api";
 import { SOURCES_KEY } from "@/lib/shared/queries";
-import { discardConfirm } from "./discard-dialog";
+import { deleteBlocked, deleteConfirm, discardConfirm } from "./discard-dialog";
 import type { PlainAction } from "@/components/shell/page-header";
 import { PullHistory } from "./pull-history";
 import { SourceConfig } from "./source-config";
@@ -178,17 +178,20 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const edit = editAction(s, spaceId, roles, { busy: start.isPending, run: () => start.mutate() });
   // a copy to change only its query or lookups (owner, 7 Dec): a source admin's, as adding a source is
   const duplicate: PlainAction = mayDo(roles, "connectSource") ? { label: "Duplicate source", onSelect: () => setDuplicating(true) } : { label: "Duplicate source", reason: NEW_SOURCE_REASON };
+  /** DELETE …/sources/{id}: the source goes (a draft one, or one with everything it took in), and the list opens. */
+  const remove = async (what: string) => {
+    await api(sourceApi(spaceId, id), { method: "DELETE" });
+    toast(`Deleted ${what} ${s.name}.`);
+    await qc.invalidateQueries({ queryKey: SOURCES_KEY });
+    router.push(sourcesHref(spaceId));
+  };
   const tabHref = (t: SourceTab) => (t === "overview" ? sourceHref(spaceId, id) : `${sourceHref(spaceId, id)}?tab=${t}`);
 
   return (
     <div className="grid gap-section">
       <PageHeader title={s.name} status={<SourceStatusChip s={s} />} description={summary(s)} actions={pull || undefined}
-        more={own ? [edit, duplicate, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, async () => {
-          await api(sourceApi(spaceId, id), { method: "DELETE" });
-          toast(`Deleted the draft source ${s.name}.`);
-          await qc.invalidateQueries({ queryKey: SOURCES_KEY });
-          router.push(sourcesHref(spaceId));
-        }) }] : [])] : undefined} />
+        more={own ? [edit, duplicate, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, () => remove("the draft source")) }]
+          : mayDo(roles, "connectSource") ? [{ label: "Delete source", destructive: true as const, reason: deleteBlocked(s), confirm: deleteConfirm(s.name, () => remove("the source")) }] : [])] : undefined} />
       {duplicating && <DuplicateSourceDialog spaceId={spaceId} source={s} onClose={() => setDuplicating(false)} />}
       {s.owner && (
         <>

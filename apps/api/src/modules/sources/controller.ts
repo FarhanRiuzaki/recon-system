@@ -16,7 +16,7 @@ import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { countState, startCount } from "./count";
 import {
-  approveVersion, createDraft, createLookupConnection, createSource, detectInbox, detectPicked, discardSource, duplicateSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
+  approveVersion, createDraft, createLookupConnection, createSource, detectInbox, detectPicked, duplicateSource, previewVersion, queryColumns, refusedSpec, rejectVersion, removeSource, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
   sourceCatalog, sourceFacets, sourcePage, sourceSummary, submitVersion, testConnection, testLookupConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
 } from "./service";
 
@@ -48,9 +48,9 @@ export const sourcesController = () =>
     /** What a new source's typed connection can read (databases, tables, a table's columns); nothing is stored. */
     .post("/v1/spaces/:spaceId/sources/catalog", async (c) => sourceCatalog(c.ctx, null, await body(c, SourceCatalogBody)), { guard: { space: SPACE_ACTION.connectSource } })
     .get("/v1/spaces/:spaceId/sources/:sourceId", ({ ctx, params }) => sourceDetail(ctx, idParam(params.sourceId, "source")), { guard: { space: SPACE_ROLES } })
-    /** A draft source never submitted nor shared, deleted with its connection and draft. */
+    /** A source with all its data, unless it is shared, a recon reads it or it is taking in data (removeSource). */
     .delete("/v1/spaces/:spaceId/sources/:sourceId", async ({ ctx, params }) => {
-      await discardSource(ctx, idParam(params.sourceId, "source"));
+      await removeSource(ctx, idParam(params.sourceId, "source"));
       return { ok: true };
     }, { guard: { space: SPACE_ACTION.connectSource } })
     /** A new source like this one (its connection, its lookups' connections, draft 1 with its spec), to edit and submit. */

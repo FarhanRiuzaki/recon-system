@@ -4,7 +4,8 @@
 // the sources shared to it; the queries also filter by space themselves, so an answer never depends on the role the
 // pool connects as. A change locks the source row first, so changes to one source run one after the other.
 import { isSuperadmin } from "@starterkit/shared/permissions";
-import { shiftDate } from "@starterkit/ui/lib/format";
+import { plural, shiftDate } from "@starterkit/ui/lib/format";
+import { SOURCE_DELETE_DEADLINE_MS } from "@starterkit/shared/body-limit";
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type { ActivityDto, TargetActivityQuery } from "@starterkit/shared/contracts/audit";
 import type {
@@ -17,19 +18,19 @@ import type { LookupEngine } from "@starterkit/shared/lookups";
 import { SourceSpec as SourceSpecSchema } from "@starterkit/shared/contracts/sources";
 import type { LiveSourceDto } from "@starterkit/shared/contracts/recon";
 import { amountUnit, type DbEngine, isLocalHost, type SourceKind, type SourceStateFilter, type SourceStatus, type VersionStatus } from "@starterkit/shared/sources";
-import { and, asc, eq, exists, ilike, inArray, max, ne, not, or, type SQL, sql } from "drizzle-orm";
+import { and, asc, count, eq, exists, ilike, inArray, max, ne, not, or, type SQL, sql } from "drizzle-orm";
 import { config } from "../../kernel/config";
 import { decryptSecret, encryptSecret } from "../../kernel/crypto";
 import type { InTx } from "../../kernel/db";
-import { ApiError, isUniqueViolation, notFound, tooManyAttempts } from "../../kernel/errors";
+import { ApiError, isLockTimeout, isStatementTimeout, isUniqueViolation, notFound, tooManyAttempts } from "../../kernel/errors";
 import { isCron } from "../../kernel/jobs";
-import { sourceFieldsLock } from "../../kernel/locks";
+import { sourceFieldsLock, trySourceLock } from "../../kernel/locks";
 import { log } from "../../kernel/log";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
-import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile } from "../ingest";
-import { reconHealthInputs, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
+import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile, records, unscheduleSource } from "../ingest";
+import { reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -1135,21 +1136,51 @@ export function rejectVersion(ctx: Ctx, id: string, versionId: string, b: Reject
 }
 
 /**
- * DELETE …/sources/:sourceId: a draft source nobody ever submitted (no version in review, published, retired or sent
- * back) and that is shared nowhere, with its connection and draft (cascade); `source.discard` in the same transaction.
- * Anything else is 409 invalid_state: a source with a history stays.
+ * DELETE …/sources/:sourceId, with its connection, versions, lookup connections and all its data (files, pulls,
+ * snapshots, raw rows, records, quarantine; every table cascades from the source row), in one transaction. A draft
+ * source nobody ever submitted is `source.discard`; any other is `source.delete` with its published version and how many
+ * records went (owner, 7 Dec: a source whose data came in wrong is deleted and made again). Refused (409 invalid_state,
+ * nothing deleted) while it is shared, while a recon reads it (any version of a recon of the space, or a published one
+ * anywhere: their results point at its records) and while an ingest step of it runs. Its staging table, inbox files and
+ * activity entries stay. The statements may take up to SOURCE_DELETE_STATEMENT_SECONDS (a big source's records), under
+ * the web's wait for this call; its pull schedule goes after the commit.
  */
-export function discardSource(ctx: Ctx, id: string): Promise<void> {
-  return inSpace(ctx, async (tx, spaceId) => {
+/** Delete source's count and delete statements: under the web's wait for the call, with room for the answer. */
+export const SOURCE_DELETE_STATEMENT_SECONDS = Math.floor(SOURCE_DELETE_DEADLINE_MS / 1000 - 20);
+
+export async function removeSource(ctx: Ctx, id: string): Promise<void> {
+  const deleted = await inSpace(ctx, async (tx, spaceId) => {
+    await tx.execute(sql`select set_config('lock_timeout', '10s', true)`);
     const s = await ownSource(tx, spaceId, id);
-    const vs = await tx.select({ status: sourceVersions.status, submittedAt: sourceVersions.submittedAt }).from(sourceVersions).where(ofSource(s));
+    const vs = await tx.select({ status: sourceVersions.status, submittedAt: sourceVersions.submittedAt, version: sourceVersions.version }).from(sourceVersions).where(ofSource(s));
     const [share] = await tx.select({ to: sourceShares.toSpaceId }).from(sourceShares).where(and(eq(sourceShares.spaceId, spaceId), eq(sourceShares.sourceId, id))).limit(1);
-    if (vs.some((v) => v.status !== "draft" || v.submittedAt !== null) || share) {
-      throw wrongState("Only a source that was never submitted for approval or shared can be deleted. Its history stays.");
+    if (share) throw wrongState(`${s.name} is shared with another space. Remove its shares first; nothing was deleted.`);
+    const draftOnly = vs.every((v) => v.status === "draft" && v.submittedAt === null);
+    if (draftOnly) {
+      await tx.delete(sources).where(and(eq(sources.spaceId, spaceId), eq(sources.id, id)));
+      await recordActivity(tx, ctx, { action: "source.discard", target: target(s), before: { code: s.code, name: s.name, kind: s.kind } });
+      return false;
     }
+    // a recon published on the source meanwhile writes its uses under this lock (publishing takes it too)
+    await sourceFieldsLock(tx, id);
+    const recons = [...new Set([...(await reconsUsingSource(tx, id)).map((r) => r.name), ...(await reconsReadingSource(tx, spaceId, id))])].sort((a, b) => a.localeCompare(b));
+    if (recons.length) {
+      const list = recons.length > 3 ? `${recons.slice(0, 3).join(", ")} and ${recons.length - 3} more` : recons.join(", ");
+      throw wrongState(`${plural(recons.length, "recon reads", "recons read")} ${s.name}: ${list}. A source a recon reads stays; nothing was deleted.`);
+    }
+    if (!(await trySourceLock(tx, id))) throw wrongState(`${s.name} is taking in data right now. Try again once it has finished; nothing was deleted.`);
+    await tx.execute(sql`select set_config('statement_timeout', ${`${SOURCE_DELETE_STATEMENT_SECONDS}s`}, true)`);
+    const [n] = await tx.select({ n: count() }).from(records).where(and(eq(records.spaceId, spaceId), eq(records.sourceId, id)));
     await tx.delete(sources).where(and(eq(sources.spaceId, spaceId), eq(sources.id, id)));
-    await recordActivity(tx, ctx, { action: "source.discard", target: target(s), before: { code: s.code, name: s.name, kind: s.kind } });
+    const published = vs.find((v) => v.status === "published")?.version ?? null;
+    await recordActivity(tx, ctx, { action: "source.delete", target: target(s), before: { code: s.code, name: s.name, kind: s.kind, publishedVersion: published, records: n?.n ?? 0 } });
+    return true;
+  }).catch((e: unknown) => {
+    if (isStatementTimeout(e)) throw wrongState(`Deleting the source and its data took longer than ${SOURCE_DELETE_DEADLINE_MS / 60_000} minutes, so nothing was deleted. Try again later.`);
+    if (isLockTimeout(e)) throw wrongState("The source is busy: another change to it is still running. Try again in a minute; nothing was deleted.");
+    throw e;
   });
+  if (deleted) await unscheduleSource(id).catch((e: unknown) => log.warn({ err: e, sourceId: id }, "a deleted source's pull schedule stays: it finds no source and does nothing"));
 }
 
 /** The space `toSpaceId` as a share answer; 400 for the source's own space, 404 for no such space. */

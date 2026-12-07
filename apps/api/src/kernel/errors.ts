@@ -55,6 +55,8 @@ export const isUniqueViolation = (e: unknown) => ((e as { cause?: { errno?: stri
  */
 /** A lock waited past the transaction's lock_timeout (55P03: lock_not_available), e.g. a table another writer holds. */
 export const isLockTimeout = (e: unknown) => ((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno === "55P03";
+/** A statement ran past the transaction's statement_timeout (57014: query_canceled). */
+export const isStatementTimeout = (e: unknown) => ((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno === "57014";
 export const isForeignKeyViolation = (e: unknown) => ["23503", "23001"].includes(((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno ?? "");
 
 /** 429 with Retry-After (seconds). */
