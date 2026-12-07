@@ -144,8 +144,32 @@ function jobsPool(): SQL {
   return (pool = new SQL(DATABASE_URL, { max: JOBS_POOL_MAX, connection: { statement_timeout: 5000, idle_in_transaction_session_timeout: 10000 } }));
 }
 
+/** A PostgreSQL uuid[] as Bun.SQL answers it: its text, `{}` or `{<uuid>,<uuid>,…}`. */
+const UUID_ARRAY = /^\{(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}(?:,[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})*)?\}$/i;
+
+/**
+ * pg-boss's database over Bun.SQL (fromBunSql) with each uuid[] in an answer as an array of ids. Bun answers a uuid[]
+ * column as its text, and pg-boss 12 reads the ids its heartbeat refreshed from one (touch: `settled`): as text no job
+ * was among them, so every job still running at its first refresh (heartbeatSeconds / 2, 15 s) was taken as no longer
+ * its worker's and had its signal aborted (owner, 7 Dec: Count all rows stopped after 15 s, said to have taken 3 hours;
+ * a recon run past 15 s stopped between steps the same way). Only values that are exactly such a list change.
+ */
+export function bossDatabase(client: SQL): ReturnType<typeof fromBunSql> {
+  const base = fromBunSql(client);
+  return {
+    ...base,
+    async executeSql(text: string, values?: unknown[]) {
+      const r = await base.executeSql(text, values);
+      for (const row of (r.rows ?? []) as Record<string, unknown>[]) {
+        for (const [k, v] of Object.entries(row)) if (typeof v === "string" && UUID_ARRAY.test(v)) row[k] = v === "{}" ? [] : v.slice(1, -1).split(",");
+      }
+      return r;
+    },
+  };
+}
+
 function newBoss(options: ConstructorOptions): PgBoss {
-  const b = new PgBoss({ db: fromBunSql(jobsPool()), migrate: false, ...options });
+  const b = new PgBoss({ db: bossDatabase(jobsPool()), migrate: false, ...options });
   b.on("error", (err) => log.error({ err: errorDetail(err) }, "job queue error"));
   return b;
 }

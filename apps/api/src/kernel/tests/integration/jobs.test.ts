@@ -7,9 +7,10 @@ import path from "node:path";
 import { fromBunSql, PgBoss } from "pg-boss";
 import { migrateJobs } from "../../../db/migrate";
 import { asAppRole } from "../../../../test/helpers/app-role";
+import { testDatabaseUrl } from "../../../../test/helpers/test-url";
 import { applyOnce, dropProbe, effects, resetProbe } from "../../../../test/helpers/jobs";
 import { db } from "../../db";
-import { boss, closeJobs, enqueue, ensureQueues, QUEUE_OPTIONS, QUEUES, scheduleEvery, startWorker, unschedule, workerAlive } from "../../jobs";
+import { boss, bossDatabase, closeJobs, enqueue, ensureQueues, QUEUE_OPTIONS, QUEUES, scheduleEvery, startWorker, unschedule, workerAlive } from "../../jobs";
 import { log } from "../../log";
 import { workerDb } from "../../worker-db";
 
@@ -141,25 +142,39 @@ describe("job kernel", () => {
     }
   }, 60_000);
 
-  it("a live handler that runs past its heartbeat keeps the job (pg-boss refreshes it while the handler runs)", async () => {
+  it("a live handler that runs past its heartbeat keeps the job and its signal (pg-boss refreshes it while the handler runs)", async () => {
     await ensureQueues({ ...QUEUE_OPTIONS, [QUEUES.reconHeavy]: { heartbeatSeconds: 10 } });
     let calls = 0;
+    const aborted: boolean[] = [];
     const stop = await startWorker({
-      [QUEUES.reconHeavy]: async () => {
+      [QUEUES.reconHeavy]: async ({ signal }) => {
         calls++;
         await Bun.sleep(13_000); // longer than the heartbeat; the supervisor checks every second
+        // owner, 7 Dec: the refresh read its own answer as text and aborted the signal at the first refresh (5 s here)
+        aborted.push(!!signal?.aborted);
       },
     }, FAST);
     try {
       const id = await enqueue(QUEUES.reconHeavy, {}, { key: "long" });
       await until(async () => (await stateOf(QUEUES.reconHeavy, id!))?.state === "completed", 25_000);
       expect((await stateOf(QUEUES.reconHeavy, id!))?.retryCount).toBe(0);
-      expect(calls).toBe(1);
+      expect([calls, aborted]).toEqual([1, [false]]);
     } finally {
       await stop();
       await ensureQueues();
     }
   }, 40_000);
+
+  it("pg-boss's database answers a uuid[] as an array of ids (Bun.SQL answers its text), and leaves other values alone", async () => {
+    const pool = new SQL(testDatabaseUrl(process.env), { max: 1 });
+    try {
+      const a = Bun.randomUUIDv7(), b = Bun.randomUUIDv7();
+      const r = await bossDatabase(pool).executeSql("SELECT $1::uuid[] AS ids, '{}'::uuid[] AS none, '{x}' AS text, $2::text AS braces", [[a, b], `{${a}}x`]);
+      expect(r.rows).toEqual([{ ids: [a, b], none: [], text: "{x}", braces: `{${a}}x` }]);
+    } finally {
+      await pool.close();
+    }
+  });
 
   it("a change of the queue options reaches a queue that already exists", async () => {
     const read = async () => (await (await boss()).getQueue(QUEUES.ingestPull))?.heartbeatSeconds;

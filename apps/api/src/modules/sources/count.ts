@@ -201,7 +201,10 @@ export async function runCount(on: Tx, spaceId: string, countId: string, signal?
     await set({ rowsTotal: total });
     // 3. every row through the lookups and the mapping, as a pull reads them
     for await (const page of connector.scan(from, spec.fields.map((f) => f.name), SCAN_CHUNK)) {
-      if (signal?.aborted) throw new CountStop(`The count took longer than ${COUNT_MAX_HOURS} hours, so it stopped. Count one business date, or make the lookups faster.`);
+      // pg-boss aborts the signal past COUNT_MAX_HOURS, or once the job is no longer this worker's (it stopped, or lost it)
+      if (signal?.aborted) {
+        throw new CountStop(Date.now() - started >= COUNT_MAX_HOURS * 3_600_000 ? `The count took longer than ${COUNT_MAX_HOURS} hours, so it stopped. Count one business date, or make the lookups faster.` : STOPPED);
+      }
       if (t.read + page.length > COUNT_ROWS_MAX) throw new CountStop(`The query gave more than ${COUNT_ROWS_MAX.toLocaleString("en-US")} rows while it was read. Count again, or narrow its WHERE.`);
       await tallyRows(t, page, spec, { calendar: makeCalendar(got.cal), arrivedDate: snapshot ? date! : undefined, businessDate: snapshot ? null : date, lookups: runner });
       await set({ rowsDone: t.read, rowsTotal: Math.max(total, t.read) });
