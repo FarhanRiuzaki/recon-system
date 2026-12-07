@@ -59,8 +59,11 @@ export type LookupsStepProps = {
   preview: Preview;
   /** Runs the preview with the lookups (Test on the sample); null when there is no sample to run it on yet. */
   onTest: (() => void) | null;
-  /** Count all rows (a database source's version): the version and the preview's business date; null for a file source. */
-  count: { versionId: string; businessDate: string } | null;
+  /**
+   * Count all rows (a database source's version): the version, the preview's business date and the spec as sent (the
+   * preview's: a watermark source's table or query, not both, owner 7 Dec); null for a file source.
+   */
+  count: { versionId: string; businessDate: string; spec: SourceSpec } | null;
 };
 
 /** The lookups' part of a test of a spec without lookups: nothing sent, nothing skipped, no row listed by a lookup. */
@@ -542,7 +545,7 @@ function TestPanel({ spec, preview, onTest, count, spaceId, sourceId }: LookupsS
         </div>
       )}
       {/* all rows, counted on the server: under the sample's summary, in one place whatever the test shows, so a count keeps its state */}
-      {count && <CountPanel spaceId={spaceId} sourceId={sourceId} versionId={count.versionId} spec={spec} businessDate={count.businessDate} />}
+      {count && <CountPanel spaceId={spaceId} sourceId={sourceId} versionId={count.versionId} spec={count.spec} businessDate={count.businessDate} />}
       {sum && result && r && (
         <div aria-busy={busy || undefined} className={busy ? "grid gap-4 opacity-60 transition-opacity duration-(--dur-fast)" : "grid gap-4"}>
           <div className={list.length ? "grid gap-4 md:grid-cols-2" : "grid gap-4"}>

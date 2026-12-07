@@ -37,6 +37,14 @@ describe("the connection on screen against the stored one (fix round 1, I2)", ()
     const withFields = { ...d, spec: { ...d.spec, fields: [{ name: "a", type: "string" as const, nullable: true, trim: true }, { name: "gone", type: "string" as const, nullable: true, trim: true }] } };
     expect(buildSpec(withFields, ["gone"]).fields.map((f) => f.name)).toEqual(["a"]);
   });
+  it("a watermark source switched from its table to a SELECT sends the SELECT alone (owner, 7 Dec: Count all rows sent both: 'Give either a table or a query')", () => {
+    const i = { ...emptySpec("db_watermark").input, table: "public.stg_scm5420_01", query: "SELECT * FROM public.stg_scm5420_01 WHERE card <> ''" } as SourceSpec["input"];
+    const both = db({ from: "query", spec: { ...emptySpec("db_watermark"), input: i } });
+    const sent = buildSpec(both).input;
+    expect(["table" in sent, "query" in sent && sent.query]).toEqual([false, "SELECT * FROM public.stg_scm5420_01 WHERE card <> ''"]);
+    const back = buildSpec({ ...both, from: "table" }).input;
+    expect(["table" in back && back.table, "query" in back]).toEqual(["public.stg_scm5420_01", false]);
+  });
   it("the deleted-row column is sent only for rows that can change and while it is a column read; a match key's column is not offered", () => {
     const cols = [{ name: "id", type: "string" as const, nullable: false, trim: true }, { name: "deleted_at", type: "datetime" as const, nullable: true, trim: true }];
     const d = db({ spec: { ...emptySpec("db_watermark"), fields: cols, key_fields: ["id"], mutable: true, deleted_when: { field: "deleted_at" } } });

@@ -76,7 +76,7 @@ describe("Test on the sample's result (owner, 3 Dec)", () => {
 
 describe("Count all rows under Test on the sample (owner, 3 Dec)", () => {
   it("a database source's step offers Count all rows with its limits and an optional business date; a file source's doesn't", () => {
-    const html = render(lookup(), { count: { versionId: "v", businessDate: "" } });
+    const html = render(lookup(), { count: { versionId: "v", businessDate: "", spec: spec(lookup()) } });
     expect(html).toContain(">All rows</h3>");
     expect(html).toContain("Count all rows</button>");
     expect(html).toContain("Reads every row of the source on the server, up to 200,000, through each lookup as a pull would. No rows are loaded.");
