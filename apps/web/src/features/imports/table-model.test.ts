@@ -4,7 +4,7 @@ import { canonicalJson, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE } from "@starter
 import {
   addRow, cardRefs, cardToFix, cleared, columnNameProblem, columnOf, draftOf, draftValue, EMPTY_DRAFT, editRow, editRule, errorLabels, exprIn, fromQuery, hostLayout, nextId, queryColumnOf,
   readColumn, removeRow, rowIdOf, sameSources, savedValue, setSource, sizeOf, sizeProblem, specWith, type TableDraft, tableNameProblem, toggleDedupe, toggleNormalize, typeText,
-  validateDraft, valueOf, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText, withRenamedSource, fileValueOf, suggestedFileValue,
+  validateDraft, valueOf, readTypes, SYSTEM_COLUMNS_TEXT, sameSize, withCard, withoutCard, correctableKeyColumns, dedupeText, withRenamedSource, fileValueOf, suggestedFileValue,
 } from "./table-model";
 
 const spec = (over: Partial<ImportDbFeedSpec> = {}): ImportDbFeedSpec => ({
@@ -115,6 +115,30 @@ describe("starts", () => {
     expect(d.name).toBe("stg_kai_host");
     expect(d.rows.map((r) => [r.name, exprIn(r, "q1")])).toEqual([["tlbtcd", "row.TLBTCD"], ["mis date", 'row["MIS DATE"]']]);
     expect(d.dedupe).toEqual([]);
+  });
+
+  it("a print report's columns start with the type its reading gives them (owner, 7 Dec); a text reading's stay varchar", () => {
+    const read = {
+      columns: ["tanggal", "jam", "amount", "amount_2", "merchant", "issuer"],
+      format: {
+        kind: "report", encoding: "utf-8", asa: false, page: { start: null, header: [["SEP"]] }, skip: [], contextLines: [], headerFree: [],
+        kinds: [{ id: "k1", title: "Rows", layout: "columns", pages: ["R"], titles: [], lines: [{ shapes: [[0, 1]] }] }], load: "k1",
+        columns: [
+          { name: "tanggal", line: 0, start: 0, end: 8, type: "date", date: "ddMMyy" }, { name: "jam", line: 0, start: 8, end: 16, type: "time" },
+          { name: "amount", line: 0, start: 16, end: 30, type: "number", split: { name: "amount_2" } }, { name: "merchant", line: 0, start: 30, end: null, type: "text" },
+        ],
+        context: [{ from: "ISSUER", name: "issuer", type: "text" }], unclassified: 0,
+      },
+    } as unknown as Parameters<typeof readTypes>[0];
+    const types = readTypes(read);
+    expect(types).toEqual({ tanggal: "date", jam: "time", amount: "numeric", amount_2: "varchar", merchant: "varchar", issuer: "varchar" });
+    const d = fromQuery(EMPTY_DRAFT, read!.columns, ["file"], types);
+    expect(d.rows.map((r) => [r.name, r.type, r.size])).toEqual([
+      ["tanggal", "date", ""], ["jam", "time", ""], ["amount", "numeric", ""], ["amount_2", "varchar", ""], ["merchant", "varchar", ""], ["issuer", "varchar", ""],
+    ]);
+    expect(readTypes({ format: { kind: "delimited", delimiter: ";", quote: null, header: false, encoding: "utf-8" }, columns: ["a"] })).toEqual({});
+    expect(readTypes(null)).toEqual({});
+    expect(fromQuery(EMPTY_DRAFT, ["a"], ["file"]).rows[0]!.type).toBe("varchar");
   });
 
   it("the host-biller layout brings its columns and its dedupe key in its order", () => {

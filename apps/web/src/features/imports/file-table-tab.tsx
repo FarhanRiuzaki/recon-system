@@ -20,7 +20,7 @@ import type { FileFeed } from "./import-model";
 import { LeaveGuard } from "./leave-guard";
 import { TableMappingEditor } from "./table-columns-editor";
 import { StagingTable } from "./table-mapping-tab";
-import { errorLabels, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, type TableDraft, validateDraft } from "./table-model";
+import { errorLabels, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, readTypes, type TableDraft, validateDraft } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
 
 export function FileTableTab({ feed }: { feed: FileFeed }) {
@@ -65,7 +65,7 @@ export function FileTableTab({ feed }: { feed: FileFeed }) {
             {checked && <ErrorSummary errors={shown} idPrefix="ftm" labels={errorLabels(draft)} />}
             {fixed && <Notice>The table is {feed.tableState}, so its name and columns stay as they are. A column&apos;s source can still change; under Staging table you can add an optional column and change the dedupe key.</Notice>}
             {!columns.length && <Notice>Read a sample of the file on the File tab: its columns are the sources a column can take.</Notice>}
-            <TableMappingEditor value={draft} onChange={setDraft} queryColumns={{ [FILE_CARD.id]: columns }} cards={[FILE_CARD]} errors={shown} reveal={reveal}
+            <TableMappingEditor value={draft} onChange={setDraft} queryColumns={{ [FILE_CARD.id]: columns }} columnTypes={readTypes(feed.spec.read)} cards={[FILE_CARD]} errors={shown} reveal={reveal}
               fixed={fixed} readOnly={!manage} idPrefix="ftm" kind="file" />
           </div>
         </Panel>

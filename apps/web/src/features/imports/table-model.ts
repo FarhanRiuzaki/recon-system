@@ -8,7 +8,8 @@
 // card's sources (only what its rows read differently needs editing).
 //
 // A file feed (spec 2026-12-01) has one mapping: the draft has one card, FILE_CARD, and the file's columns as sources.
-import type { ImportCodeRules, ImportColumn, ImportDbFeedSpec, ImportFileFeedSpec, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
+import type { ImportCodeRules, ImportColumn, ImportDbFeedSpec, ImportFileFeedSpec, ImportFileRead, ImportMapping, ImportQueryCard, ImportTable } from "@starterkit/shared/contracts/imports";
+import type { ImportReportColumn } from "@starterkit/shared/contracts/import-report";
 import { BILLER_DEDUPE, BILLER_FILE_PRESETS, type BillerKey, type FeedKind, FILE_MAPPING_VALUES, type FileMappingKey, SOURCE_MEMBER, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import { COLUMN_NAME, type ColumnType, HOST_BILLER_COLUMNS, HOST_BILLER_DEDUPE, HOST_BILLER_MAPPING, STG_TABLE_NAME, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 
@@ -300,9 +301,31 @@ export function withRenamedSource(d: TableDraft, before: readonly string[], afte
   return moved ? { ...d, rows } : d;
 }
 
-/** One column per query column, named in lower case, as text, taken as it is, the same way in every card of `cards`. */
-export function fromQuery(d: TableDraft, columns: readonly string[], cards: readonly string[] = [FIRST_CARD.id]): TableDraft {
-  return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: "varchar", size: "", required: false, allowed: "", exprs: everyCard(cards, readColumn(c)) })), dedupe: [] };
+/**
+ * One column per query column, named in lower case, taken as it is, the same way in every card of `cards`; its type is
+ * the one `types` gives it (a print report's value rules: readTypes), else text (varchar).
+ */
+export function fromQuery(d: TableDraft, columns: readonly string[], cards: readonly string[] = [FIRST_CARD.id], types: Readonly<Record<string, ColumnType>> = {}): TableDraft {
+  return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: types[c] ?? "varchar", size: "", required: false, allowed: "", exprs: everyCard(cards, readColumn(c)) })), dedupe: [] };
+}
+
+const READ_TYPE = { text: "varchar", number: "numeric", date: "date", time: "time" } as const satisfies Record<ImportReportColumn["type"], ColumnType>;
+
+/**
+ * The table type each column of a file's reading takes when the table starts from the file's columns (owner, 7 Dec: a
+ * date read as a date is a date column, not varchar): a print report's value rules, number = numeric (no size, so no
+ * decimal is refused), date, time, text = varchar; a split value's rest is text. A delimited or fixed-width reading
+ * has no types: every column stays varchar.
+ */
+export function readTypes(read: ImportFileRead | null | undefined): Record<string, ColumnType> {
+  if (read?.format.kind !== "report") return {};
+  const out: Record<string, ColumnType> = {};
+  for (const c of read.format.columns) {
+    out[c.name] = READ_TYPE[c.type];
+    if (c.split) out[c.split.name] = "varchar";
+  }
+  for (const c of read.format.context) out[c.name] = READ_TYPE[c.type];
+  return out;
 }
 
 /** The host-biller table layout, its mapping (in every card of `cards`) and its dedupe key. */

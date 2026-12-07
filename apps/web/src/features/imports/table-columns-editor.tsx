@@ -109,6 +109,8 @@ export type TableMappingEditorProps = {
   onChange: (next: TableDraft) => void;
   /** Each card's tested query columns, by card id: the sources a column can take there, and a start. None = not tested yet. */
   queryColumns: Readonly<Record<string, readonly string[]>>;
+  /** The type a column takes when the table starts from those columns (a print report's value rules: readTypes); else varchar. */
+  columnTypes?: Readonly<Record<string, ColumnType>>;
   /** The feed's query cards (left out: one). With two or more, "Sources from" picks the card whose sources show. */
   cards?: readonly CardRef[];
   /** The card shown, when the caller keeps it (Test mapping shows the same one); else the editor keeps it. */
@@ -170,7 +172,7 @@ function headsOf(source: string, file: boolean, actions: boolean): RowHead[] {
  * A table that exists (`fixed`) keeps its name and columns: only each source changes, the rest reads back, its check
  * boxes saying why; a reader (`readOnly`) sees the same rows read back.
  */
-export function TableMappingEditor({ value: d, onChange, queryColumns, cards: given, card: shownCard, onCard, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm", kind = "db_host" }: TableMappingEditorProps) {
+export function TableMappingEditor({ value: d, onChange, queryColumns, columnTypes, cards: given, card: shownCard, onCard, errors = {}, reveal = 0, fixed = false, readOnly = false, idPrefix = "tm", kind = "db_host" }: TableMappingEditorProps) {
   const file = kind === "file";
   const cards = given?.length ? given : [FIRST_CARD];
   const first = cards[0]!;
@@ -214,7 +216,7 @@ export function TableMappingEditor({ value: d, onChange, queryColumns, cards: gi
   const apply = (k: Start) => {
     const ids = cards.map((c) => c.id);
     const biller = billerOf(k);
-    onChange(k === "query" ? fromQuery(d, columnsOf, ids) : k === "host" ? hostLayout(d, ids) : biller ? billerLayout(d, biller) : cleared(d));
+    onChange(k === "query" ? fromQuery(d, columnsOf, ids, columnTypes) : k === "host" ? hostLayout(d, ids) : biller ? billerLayout(d, biller) : cleared(d));
     focus({ row: 0, on: '[data-focus="name"]' });
   };
   const start = (k: Start) => (d.rows.length ? setReplacing(k) : apply(k));

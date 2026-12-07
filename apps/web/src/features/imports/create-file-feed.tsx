@@ -40,7 +40,7 @@ import { LOCATION_LABELS, LocationFields, ReadTheFile } from "./file-source";
 import { feedHref } from "./import-model";
 import { RestoredNotice } from "./restored-notice";
 import { ScheduleFields, scheduleProblem } from "./schedule-tab";
-import { billerLayout, EMPTY_DRAFT, errorLabels, FILE_CARD, fileSpecWithDraft, type TableDraft, validateDraft, withRenamedSource } from "./table-model";
+import { billerLayout, EMPTY_DRAFT, errorLabels, FILE_CARD, fileSpecWithDraft, readTypes, type TableDraft, validateDraft, withRenamedSource } from "./table-model";
 import { IMPORTS_KEY } from "./use-imports";
 import { useWizardDraft } from "./wizard-draft";
 
@@ -320,7 +320,7 @@ export function CreateFileFeed({ onStartOver }: { onStartOver: () => void }) {
               <Panel title="Table and mapping" description="The table in the staging database: one line per column, and which column of the file, or which expression, fills it.">
                 <div className="grid gap-4">
                   {tried[3] && Object.keys(tableErrors).length > 0 && <ErrorSummary errors={tableErrors} idPrefix="nff-tm" labels={errorLabels(draft)} />}
-                  <TableMappingEditor value={draft} onChange={setDraft} queryColumns={{ [FILE_CARD.id]: read?.columns ?? [] }} cards={[FILE_CARD]} errors={tableErrors} reveal={reveal} idPrefix="nff-tm" kind="file" />
+                  <TableMappingEditor value={draft} onChange={setDraft} queryColumns={{ [FILE_CARD.id]: read?.columns ?? [] }} columnTypes={readTypes(read)} cards={[FILE_CARD]} errors={tableErrors} reveal={reveal} idPrefix="nff-tm" kind="file" />
                 </div>
               </Panel>
               <Panel title="Preview a date" description="A File date's file read and mapped as a run would: each row's problems, the report's checks. Nothing is written.">
