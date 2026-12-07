@@ -2,8 +2,10 @@
 
 import { mayDo } from "@starterkit/shared/spaces";
 import { useQueryClient } from "@tanstack/react-query";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { useState } from "react";
 import { toast } from "@starterkit/ui/ui/toast";
 import { BarChart, CHART_HEIGHT } from "@starterkit/ui/charts";
 import { BlockedButton, CategoryChip, type Column, DataTable, Facts, Failure, LazyMount, Notice, Panel, RouteTabs, StatTile, StatTiles } from "@starterkit/ui/ds";
@@ -29,7 +31,9 @@ import { SourceStatusChip } from "./source-status-chip";
 import { SOURCE_DETAIL_SHAPE } from "./shapes";
 import { SOURCE_TABS, type SourceTab } from "./source-text";
 import { at, CONNECT_TIMEOUT_LABEL, connectTimeoutText, day, errorSentence, KIND_LABEL, lagText, missingText, scheduleText } from "./source-text";
-import { EDIT_REASON, newVersionHref, RUN_REASON, sourceApi, sourceHref, sourcesHref, useRunSource, useSpaceRoles, useStartVersion, useWatchedSource, versionHref } from "./use-sources";
+import { EDIT_REASON, NEW_SOURCE_REASON, newVersionHref, RUN_REASON, sourceApi, sourceHref, sourcesHref, useRunSource, useSpaceRoles, useStartVersion, useWatchedSource, versionHref } from "./use-sources";
+
+const DuplicateSourceDialog = dynamic(() => import("./duplicate-dialog").then((m) => m.DuplicateSourceDialog), { ssr: false });
 
 export const ENGINE: Record<DbEngine, string> = { postgres: "PostgreSQL", mysql: "MySQL", mssql: "SQL Server", oracle: "Oracle" };
 const TAB_LABEL: Record<SourceTab, string> = { overview: "Overview", records: "Records", configuration: "Configuration", history: "History" };
@@ -148,6 +152,7 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const run = useRunSource(spaceId, id, q.data?.kind, watch);
   const reading = run.isPending || watching;
   const start = useStartVersion(spaceId, id);
+  const [duplicating, setDuplicating] = useState(false);
   const router = useRouter();
   const qc = useQueryClient();
   const skeleton = useDelayedFlag(!q.data && !q.error);
@@ -171,17 +176,20 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const shown: SourceTab = own ? tab : "overview";
   const missing = !!h?.missingDate;
   const edit = editAction(s, spaceId, roles, { busy: start.isPending, run: () => start.mutate() });
+  // a copy to change only its query or lookups (owner, 7 Dec): a source admin's, as adding a source is
+  const duplicate: PlainAction = mayDo(roles, "connectSource") ? { label: "Duplicate source", onSelect: () => setDuplicating(true) } : { label: "Duplicate source", reason: NEW_SOURCE_REASON };
   const tabHref = (t: SourceTab) => (t === "overview" ? sourceHref(spaceId, id) : `${sourceHref(spaceId, id)}?tab=${t}`);
 
   return (
     <div className="grid gap-section">
       <PageHeader title={s.name} status={<SourceStatusChip s={s} />} description={summary(s)} actions={pull || undefined}
-        more={own ? [edit, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, async () => {
+        more={own ? [edit, duplicate, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, async () => {
           await api(sourceApi(spaceId, id), { method: "DELETE" });
           toast(`Deleted the draft source ${s.name}.`);
           await qc.invalidateQueries({ queryKey: SOURCES_KEY });
           router.push(sourcesHref(spaceId));
         }) }] : [])] : undefined} />
+      {duplicating && <DuplicateSourceDialog spaceId={spaceId} source={s} onClose={() => setDuplicating(false)} />}
       {s.owner && (
         <>
           <span><CategoryChip label={`Shared from ${s.owner.name}`} slot="neutral" /></span>

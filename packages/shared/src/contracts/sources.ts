@@ -400,6 +400,17 @@ export const CreateSourceBody = z.strictObject({
 });
 export type CreateSourceBody = z.infer<typeof CreateSourceBody>;
 
+/**
+ * POST /api/spaces/{spaceId}/sources/{sourceId}/duplicate (owner, 7 Dec): a new source of the same kind under its own
+ * code and name, with a copy of the source's connection, of the lookup connections its spec names, and a first draft
+ * holding that spec (the published version's, else the open draft's), to edit and submit like any draft.
+ */
+export const DuplicateSourceBody = z.strictObject({
+  code: z.string().trim().toLowerCase().regex(SOURCE_CODE),
+  name: z.string().trim().min(1).max(SOURCE_NAME_MAX),
+});
+export type DuplicateSourceBody = z.infer<typeof DuplicateSourceBody>;
+
 /** PATCH /api/spaces/{spaceId}/sources/{sourceId}/versions/{versionId}: the draft's whole spec. */
 export const UpdateSourceVersionBody = z.strictObject({ spec: SourceSpec });
 export type UpdateSourceVersionBody = z.infer<typeof UpdateSourceVersionBody>;

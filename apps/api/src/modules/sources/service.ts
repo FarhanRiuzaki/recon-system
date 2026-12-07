@@ -10,7 +10,7 @@ import type {
   ConnectionTestDto, CreateSourceBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceColumnsDto, SourceConnectionDto,
   SourceDto, SourceListQuery, SourceRowDto, SourceShareDto, SourceSummaryDto, SourcePreviewDto, SourceSpec, SourceVersionDetailDto, SourceVersionDto, SourceVersionListQuery,
   SourceCatalogBody, SourceCatalogDto, SourceVersionRowDto, TestConnectionBody, TypedConnection, UpdateSourceVersionBody,
-  DetectBody, DetectDto, LookupConnectionBody, LookupConnectionDto,
+  DetectBody, DetectDto, DuplicateSourceBody, LookupConnectionBody, LookupConnectionDto,
 } from "@starterkit/shared/contracts/sources";
 import type { LookupEngine } from "@starterkit/shared/lookups";
 import { SourceSpec as SourceSpecSchema } from "@starterkit/shared/contracts/sources";
@@ -373,6 +373,59 @@ export function createSource(ctx: Ctx, b: CreateSourceBody): Promise<SourceDto> 
     await recordActivity(tx, ctx, { action: "source.create", target: target(s), after: { code: s.code, name: s.name, kind: s.kind } });
     if (b.connection) await writeConnection(tx, ctx, s, b.connection);
     if (b.draft) await insertDraft(tx, ctx, s);
+    return detailDto(tx, s, spaceId, isSourceAdmin(ctx));
+  });
+}
+
+/**
+ * POST …/sources/:sourceId/duplicate (owner, 7 Dec: a source like another, only its query or lookups edited): a new
+ * source of this one's kind under `b`'s code and name; a copy of its connection and of each lookup connection the copied
+ * spec names (the passwords stay encrypted, never answered), the spec's lookups pointed at the copies; and draft 1 with
+ * that spec (the published version's, else the open draft's or the one in review; none before any was saved), the caller
+ * its maker. Shares, pulls, records and counts stay with the original. Each part writes its own activity entry, the
+ * source's naming what it was copied from; a taken code is 409 before anything is made.
+ */
+export function duplicateSource(ctx: Ctx, id: string, b: DuplicateSourceBody): Promise<SourceDto> {
+  return inSpace(ctx, async (tx, spaceId) => {
+    const from = await ownSource(tx, spaceId, id);
+    const versions = await tx.select().from(sourceVersions).where(and(ofSource(from), inArray(sourceVersions.status, ["draft", "in_review", "published"])));
+    const copied = versions.find((v) => v.status === "published") ?? versions.find((v) => v.spec !== null) ?? null;
+    let s: SourceRow;
+    try {
+      [s] = await tx.insert(sources).values({ id: Bun.randomUUIDv7(), spaceId, code: b.code, name: b.name, kind: from.kind }).returning() as [SourceRow];
+    } catch (e) {
+      throw isUniqueViolation(e) ? new ApiError("duplicate", "Another source in this space already has this code. Use a different one.") : e;
+    }
+    await recordActivity(tx, ctx, {
+      action: "source.create", target: target(s),
+      after: { code: s.code, name: s.name, kind: s.kind, copiedFrom: { id: from.id, code: from.code, version: copied?.version ?? null } },
+    });
+    const [conn] = await tx.select().from(sourceConnections).where(and(eq(sourceConnections.spaceId, spaceId), eq(sourceConnections.sourceId, from.id)));
+    if (conn) {
+      const secret = JSON.parse(decryptSecret(conn.secretEnc)) as Secret;
+      await writeConnection(tx, ctx, s, { engine: conn.engine as DbEngine, options: conn.options as SetConnectionBody["options"], ...secret });
+    }
+    let spec = (copied?.spec ?? null) as SourceSpec | null;
+    const named = [...new Set((spec?.lookups ?? []).map((l) => l.connection))];
+    if (spec && named.length) {
+      const olds = await tx.select().from(lookupConnections).where(and(eq(lookupConnections.spaceId, spaceId), eq(lookupConnections.sourceId, from.id), inArray(lookupConnections.id, named)));
+      const moved = new Map<string, string>();
+      for (const c of olds) {
+        const [row] = await tx.insert(lookupConnections).values({ id: Bun.randomUUIDv7(), spaceId, sourceId: s.id, engine: c.engine, options: c.options, secretEnc: c.secretEnc })
+          .returning() as [LookupConnRow];
+        moved.set(c.id, row.id);
+        const { host } = JSON.parse(decryptSecret(c.secretEnc)) as Secret;
+        const tlsOff = !(c.options as { tls?: boolean }).tls && !isLocalHost(host) ? { tlsOff: { host } } : {};
+        await recordActivity(tx, ctx, { action: "source.lookup_connection_create", target: target(s), after: { id: row.id, engine: c.engine, options: c.options, from: c.id, ...tlsOff } });
+      }
+      spec = { ...spec, lookups: spec.lookups!.map((l) => ({ ...l, connection: moved.get(l.connection) ?? l.connection })) };
+    }
+    if (spec) await checkSpec(tx, s, spec);
+    const [v] = await tx.insert(sourceVersions).values({
+      id: Bun.randomUUIDv7(), spaceId, sourceId: s.id, version: 1, status: "draft",
+      spec, specHash: spec ? specHash(spec) : null, makerId: ctx.user.id, contributorIds: [ctx.user.id],
+    }).returning() as [VersionRow];
+    await recordActivity(tx, ctx, { action: "source.version_create", target: target(s), after: { version: v.version, from: null } });
     return detailDto(tx, s, spaceId, isSourceAdmin(ctx));
   });
 }

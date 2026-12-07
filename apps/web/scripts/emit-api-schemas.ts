@@ -144,7 +144,7 @@ export const ACTION_SHAPES: Record<string, [target: string, before: string, afte
   "space.update": ["space", "changed fields only, of `name`, `status`", "the same fields, new values"],
   "space.member_set": ["space", "`{ user: { id, name }, roles }` (`[]` for a new member)", "`{ user: { id, name }, roles }`"],
   "space.member_remove": ["space", "`{ user: { id, name }, roles }`", "–"],
-  "source.create": ["source", "–", "`{ code, name, kind }`"],
+  "source.create": ["source", "–", "`{ code, name, kind, copiedFrom? }` (`copiedFrom` = `{ id, code, version }` of the source a duplicate was made from, `version` the one whose spec it copied or null)"],
   "source.connection_set": ["source", "`{ engine, options }` (null for the first)", "`{ engine, options }` (never the credential)"],
   "source.lookup_connection_create": ["source", "–", "`{ id, engine, options, from, tlsOff? }` (`from` = the connection whose password it reuses, or null; `tlsOff` = `{ host }` when TLS is off to another machine; never the credential)"],
   "source.version_create": ["source", "–", "`{ version, from }` (`from` = the published version copied, or null)"],

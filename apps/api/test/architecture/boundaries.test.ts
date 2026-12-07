@@ -51,6 +51,7 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/sources/tests/integration/count.test.ts": "builds the tables Count all rows reads and its lookups ask in <test database>_src (a source database, not the app's), and the lookup SELECTs a version names",
   "src/modules/ingest/tests/unit/server-text.test.ts": "the SELECTs (and their wrapped, bound form) a source or lookup database refused, whose position the server's text is told against (never sent anywhere)",
   "src/modules/ingest/tests/unit/lookup.test.ts": "the lookup SELECTs the SELECT-only check passes or refuses, and the expected :keys binding per dialect (text a source database runs)",
+  "src/modules/sources/tests/integration/duplicate.test.ts": "builds the tables a duplicated source's lookup asks in <test database>_src (a source database, not the app's), and the lookup SELECT its version names",
   "src/modules/sources/tests/integration/lookups.test.ts": "builds the tables a lookup asks in <test database>_src (a source database, not the app's), and the lookup SELECTs a version names",
   "src/modules/ingest/tests/integration/pipeline.test.ts": "builds the tables the pipeline pulls from in <test database>_src, a source database, not the app's",
   "src/modules/engine/sql/": "the engine's passes compiled to set-based SQL (spec §10, S1: CTEs with FOR UPDATE SKIP LOCKED, window functions, data-modifying CTEs, which the builder can't say): values bound, identifiers fixed or from the side's field whitelist (recordFields), attribute names bound",

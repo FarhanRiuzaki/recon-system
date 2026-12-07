@@ -8,7 +8,7 @@
 import { Elysia } from "elysia";
 import { TargetActivityQuery } from "@starterkit/shared/contracts/audit";
 import {
-  CreateSourceBody, DetectBody, LookupConnectionBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery, SourceCountBody,
+  CreateSourceBody, DetectBody, DuplicateSourceBody, LookupConnectionBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery, SourceCountBody,
   SourceListQuery, SourceVersionListQuery, TestConnectionBody, UpdateSourceVersionBody,
 } from "@starterkit/shared/contracts/sources";
 import { SPACE_ACTION, SPACE_ROLES } from "@starterkit/shared/spaces";
@@ -16,7 +16,7 @@ import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { countState, startCount } from "./count";
 import {
-  approveVersion, createDraft, createLookupConnection, createSource, detectInbox, detectPicked, discardSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
+  approveVersion, createDraft, createLookupConnection, createSource, detectInbox, detectPicked, discardSource, duplicateSource, previewVersion, queryColumns, refusedSpec, rejectVersion, setConnection, shareSource, sourceActivity, sourceColumns, sourceDetail,
   sourceCatalog, sourceFacets, sourcePage, sourceSummary, submitVersion, testConnection, testLookupConnection, testNewSource, unshareSource, updateVersion, versionDetail, versionPage,
 } from "./service";
 
@@ -52,6 +52,13 @@ export const sourcesController = () =>
     .delete("/v1/spaces/:spaceId/sources/:sourceId", async ({ ctx, params }) => {
       await discardSource(ctx, idParam(params.sourceId, "source"));
       return { ok: true };
+    }, { guard: { space: SPACE_ACTION.connectSource } })
+    /** A new source like this one (its connection, its lookups' connections, draft 1 with its spec), to edit and submit. */
+    .post("/v1/spaces/:spaceId/sources/:sourceId/duplicate", async (c) => {
+      const b = await body(c, DuplicateSourceBody);
+      const s = await duplicateSource(c.ctx, idParam(c.params.sourceId, "source"), b);
+      c.set.status = 201;
+      return s;
     }, { guard: { space: SPACE_ACTION.connectSource } })
     .put("/v1/spaces/:spaceId/sources/:sourceId/connection", async (c) => {
       const b = await body(c, SetConnectionBody);
