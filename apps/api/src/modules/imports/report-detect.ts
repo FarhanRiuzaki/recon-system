@@ -432,13 +432,20 @@ export function detectReport(sample: ReportSample, encoding: (typeof FILE_ENCODI
   }
   if (pageStart && pages[0] && pages[0].start > 0) notes.push(`The ${pages[0].start} lines before the first page header are skipped (a cover page).`);
 
-  // data lines per page key, totals and separators out; the column titles stay with their page
-  const byKey = new Map<string, { title: string; idx: number[]; titles: string[]; page: Page }>();
+  // data lines per table, totals and separators out; the column titles stay with their page. Pages with the same title
+  // that print the same column titles are one table whatever else their header prints (owner, 7 Dec: SCM5420H_01 prints
+  // PRODT CODE with or without its description, two page keys, and only the first kind's half of the rows was loaded);
+  // the kind lists each page key. Another title is another table (a terminal and a cardholder report under one header
+  // of titles); pages without column titles are told apart by their key alone
+  const byKey = new Map<string, { title: string; idx: number[]; titles: string[]; page: Page; keys: string[] }>();
   for (let p = 0; p < pages.length; p++) {
     const pg = pages[p]!;
     const stop = p + 1 < pages.length ? pages[p + 1]!.start : lines.length;
-    if (!byKey.has(pg.key)) byKey.set(pg.key, { title: pg.title, idx: [], titles: lines.slice(pg.start, pg.zoneEnd).filter(isColumnTitles), page: pg });
-    const g = byKey.get(pg.key)!;
+    const titles = lines.slice(pg.start, pg.zoneEnd).filter(isColumnTitles);
+    const table = titles.length ? `titles:${pg.title}\n${titles.map(fullKey).join("\n")}` : `page:${pg.key}`;
+    if (!byKey.has(table)) byKey.set(table, { title: pg.title, idx: [], titles, page: pg, keys: [] });
+    const g = byKey.get(table)!;
+    if (!g.keys.includes(pg.key)) g.keys.push(pg.key);
     let inTotal = 0;
     for (let i = pg.zoneEnd; i < stop; i++) {
       if (sample.tailFrom !== null && i === sample.tailFrom && pageStart) break; // the page in progress at the cut is unknown
@@ -461,8 +468,12 @@ export function detectReport(sample: ReportSample, encoding: (typeof FILE_ENCODI
   }
 
   const drafts: KindDraft[] = [];
-  for (const [key, g] of byKey) {
+  /** A draft's page keys by its own key (the first page's): every page of its table. */
+  const keysOf = new Map<string, string[]>();
+  for (const g of byKey.values()) {
     if (!g.idx.length) continue;
+    const key = g.page.key;
+    keysOf.set(key, g.keys);
     const dl = g.idx.map((i) => lines[i]!);
     const kvShare = dl.filter((l) => parseLabels(l).pairs.length >= 1 && /[A-Za-z)]\s*[:=]/.test(l)).length / dl.length;
     if (kvShare >= 0.5) { drafts.push(labelKind(key, g.title, g.idx, lines, ref)); continue; }
@@ -488,7 +499,7 @@ export function detectReport(sample: ReportSample, encoding: (typeof FILE_ENCODI
 
   const kindIds = drafts.map((_, i) => `k${i + 1}`);
   const kinds: ImportReportKind[] = drafts.map((d, i) => ({
-    id: kindIds[i]!, title: d.title || `Table ${i + 1}`, layout: d.layout, pages: [d.key], titles: d.titles.slice(0, 10),
+    id: kindIds[i]!, title: d.title || `Table ${i + 1}`, layout: d.layout, pages: (keysOf.get(d.key) ?? [d.key]).slice(0, 20), titles: d.titles.slice(0, 10),
     lines: d.layout === "columns" ? d.shapes.map((s) => ({ shapes: s.slice(0, 4) })) : [], ...(d.lead ? { lead: d.lead } : {}),
   }));
   // kinds that share a page key read their lines together (the reader finds a page's kind by its first key)

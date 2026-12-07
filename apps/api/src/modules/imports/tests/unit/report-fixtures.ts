@@ -234,7 +234,7 @@ export const JOURNAL_CR = ["8871"];
  * Values printed above their rows (a card journal): BANK CODE and PRODT CODE in the page header, the product changing
  * between sections; two lines per record; each product's TOT DB / TOT CR block counts only the DB and CR codes.
  */
-export function journalReport(o: { products?: number; perProduct?: number; perPage?: number; seed?: number } = {}): Fixture & { products: string[] } {
+export function journalReport(o: { products?: number; perProduct?: number; perPage?: number; seed?: number; bare?: number[] } = {}): Fixture & { products: string[] } {
   const products = o.products ?? 3, per = o.perProduct ?? 10, perPage = o.perPage ?? 6;
   const rnd = seeded(o.seed ?? 9);
   const codes = ["3900", "3102", "3300", "8871", "3900"];
@@ -252,7 +252,8 @@ export function journalReport(o: { products?: number; perProduct?: number; perPa
         out.push(`                                    TRANSACTION JOURNAL`);
         out.push(`REPORT ID     SCM5420B-02        SYS DATE      03/10/2026        REP DATE    04/10/2026     PAGE ${pad(page, 3, true)}`);
         out.push(`BANK CODE          0426             PT SAMPLE BANK TBK`);
-        out.push(`PRODT CODE         ${prodt}       KARTU KREDIT ${["SILVER", "GOLD", "PLATINUM", "TITANIUM"][p % 4]}`);
+        // `bare`: products printed without their description (SCM5420H_01, owner 7 Dec: another page header key, one table)
+        out.push(o.bare?.includes(p) ? `PRODT CODE         ${prodt}` : `PRODT CODE         ${prodt}       KARTU KREDIT ${["SILVER", "GOLD", "PLATINUM", "TITANIUM"][p % 4]}`);
         out.push(at([[8, "CARD"], [26, "TRAN CDE"], [40, "TRAN AMT"], [50, "TRAN DATE"], [62, "SOURCE"], [70, "DESC"]]));
         out.push(at([[1, "XP CDE"], [10, "STATUS"], [26, "ACCT"]]));
       }

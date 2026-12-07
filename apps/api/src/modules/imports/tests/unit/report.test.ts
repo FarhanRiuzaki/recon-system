@@ -189,6 +189,17 @@ describe("refunds printed with a trailing minus (a merchant payment list)", () =
   });
 });
 
+describe("pages whose headers differ but print the same column titles (owner, 7 Dec: SCM5420H_01 loaded half its rows)", () => {
+  it("are one table: a product printed without its description doesn't make a second kind, and every record is read", () => {
+    const fx = journalReport({ products: 4, bare: [1, 3] });
+    const p = detected(fx.lines);
+    expect(p.kinds.map((k) => [k.id, k.rows])).toEqual([["k1", fx.rows]]);
+    expect(p.format.kinds[0]!.pages).toHaveLength(2);
+    const r = readReportLines(fx.lines, loading(p, "k1"));
+    expect([r.outcome.rows, r.outcome.roles.unclassified]).toEqual([fx.rows, 0]);
+  });
+});
+
 describe("values printed above the rows, totals that count only some codes (a card journal)", () => {
   const fx = journalReport();
   const p = detected(fx.lines);
