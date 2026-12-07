@@ -35,8 +35,14 @@ export const inboxDeadlineMs = (method: string, path: string): number | null => 
   if (method === "POST" && (REPORT_DETECT_PATH.test(p) || FILE_READ_PATH.test(p))) return REPORT_DETECT_DEADLINE_MS;
   // a source version's preview runs the lookups on "Test on the sample": a lookup query may take up to a minute
   if (method === "POST" && SOURCE_PREVIEW_PATH.test(p)) return LOOKUP_TEST_DEADLINE_MS;
+  // Change dedupe key checks every row and builds the unique index over them: 48 s on 4.3M rows (owner, 7 Dec)
+  if (method === "PUT" && DEDUPE_KEY_PATH.test(p)) return DEDUPE_KEY_DEADLINE_MS;
   return (method === "POST" && (INBOX_UPLOAD_PATH.test(p) || SOURCE_DETECT_PATH.test(p) || REPORT_SAMPLE_PATH.test(p))) || (method === "GET" && INBOX_DOWNLOAD_PATH.test(p)) ? 300_000 : null;
 };
+
+/** PUT …/imports/feeds/{id}/table/dedupe: the web's wait; the API's two statements (clash check, index) stay under it. */
+const DEDUPE_KEY_PATH = /^\/v1\/imports\/feeds\/[0-9a-fA-F-]{36}\/table\/dedupe$/;
+export const DEDUPE_KEY_DEADLINE_MS = 240_000;
 
 /** POST …/sources/detect: a picked sample file (raw, ≤ 20 MB, checked by the API) or a small JSON body; streamed. */
 const SOURCE_DETECT_PATH = /^\/v1\/spaces\/[0-9a-fA-F-]{36}\/sources\/detect$/;

@@ -53,6 +53,8 @@ export const isUniqueViolation = (e: unknown) => ((e as { cause?: { errno?: stri
  * A foreign key refused a write: SQLSTATE 23503 (a reference to no row, or a delete under `on delete no action`) or
  * 23001 (a delete of a row still referenced under `on delete restrict`).
  */
+/** A lock waited past the transaction's lock_timeout (55P03: lock_not_available), e.g. a table another writer holds. */
+export const isLockTimeout = (e: unknown) => ((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno === "55P03";
 export const isForeignKeyViolation = (e: unknown) => ["23503", "23001"].includes(((e as { cause?: { errno?: string } }).cause ?? (e as { errno?: string })).errno ?? "");
 
 /** 429 with Retry-After (seconds). */

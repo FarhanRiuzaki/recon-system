@@ -305,6 +305,34 @@ describe("Change dedupe key", () => {
     expect(defs[0]).not.toContain("amount");
   });
 
+  it("a table another writer holds past the 10 s wait (a load, or a first Change dedupe key still building its index) is 409 saying so, and nothing changes", async () => {
+    await dwh.insert([kaiRow(J, { TLBF16: 1 })]);
+    await processDate(db, feed, D, manual);
+    const before = await indexDef();
+    let release!: () => void;
+    const held = new Promise<void>((ok) => { release = ok; });
+    let locked!: () => void;
+    const holding = new Promise<void>((ok) => { locked = ok; });
+    const writer = stagingSql().begin(async (tx) => {
+      await tx.unsafe("select pg_advisory_xact_lock(hashtextextended($1, 0))", [`recon-imports:${STAGING_SCHEMA}.stg_kai_host`]);
+      locked();
+      await held;
+    });
+    await holding;
+    try {
+      const r = await put(OWNER_KEY);
+      const e = ((await r.json()) as { error: { code: string; message: string } }).error;
+      expect([r.status, e.code]).toEqual([409, "invalid_state"]);
+      expect(e.message).toBe("stg_kai_host is busy: a run is loading it or another change to it is still running. Nothing changed. Try again once it has finished.");
+    } finally {
+      release();
+      await writer;
+    }
+    expect(await indexDef()).toEqual(before);
+    expect((await db.select().from(importFeeds).where(eq(importFeeds.id, feed.id)))[0]!.spec).toEqual(feed.spec);
+    expect(await acts()).toEqual([]);
+  }, 30_000);
+
   it("400 for a column the table doesn't have or one twice, 403 without import.manage, 404 for an unknown feed, 409 before the table exists", async () => {
     expect((await put([{ column: "nope", normalize: false }])).status).toBe(400);
     expect((await put([{ column: "date", normalize: false }, { column: "date", normalize: true }])).status).toBe(400);

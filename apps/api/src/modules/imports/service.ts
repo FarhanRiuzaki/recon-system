@@ -10,7 +10,7 @@ import { canonicalJson, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
 import { memberKeyAllowed } from "./spec-check";
 import { db, type Tx } from "../../kernel/db";
-import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
+import { ApiError, isLockTimeout, isUniqueViolation, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
@@ -254,6 +254,19 @@ async function sameFeed(tx: Tx, id: string, before: Row): Promise<Row> {
 }
 
 /**
+ * A table change that waited its 10 s for the table's writer (a run loading it, or another change of it still running:
+ * owner, 7 Dec, a second Change dedupe key while the first built its index) is 409 saying so, not the fixed 500.
+ */
+async function whenFree<T>(table: string, change: Promise<T>): Promise<T> {
+  try {
+    return await change;
+  } catch (e) {
+    if (isLockTimeout(e)) throw new ApiError("invalid_state", `${table} is busy: a run is loading it or another change to it is still running. Nothing changed. Try again once it has finished.`);
+    throw e;
+  }
+}
+
+/**
  * POST /v1/imports/feeds/:id/table/revisions: Prepare for revisions, for a created or adopted table made before them:
  * adds deleted_at (nullable, no default: no table rewrite) in its own staging transaction (staging/table.ts
  * prepareRevisions: the writer lock, at most 10 s behind a load), then the entry in a short one of ours. Idempotent:
@@ -263,7 +276,7 @@ export async function prepareFeedTable(ctx: Ctx, id: string): Promise<ImportTabl
   const { row, table } = await fixedTable(id, "preparing it for revisions");
   const st = staging();
   if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
-  if (await prepareRevisions(st, table.name)) {
+  if (await whenFree(table.name, prepareRevisions(st, table.name))) {
     await db.transaction(async (tx) => {
       await lockFeed(tx, id);
       await recordActivity(tx, ctx, { action: "import.table_revisions", target: target(id, row.name), after: { table: table.name, column: "deleted_at" } });
@@ -283,7 +296,7 @@ export async function prepareFeedMembers(ctx: Ctx, id: string): Promise<ImportTa
   if (!isPackage(row.spec as ImportFeedSpec)) throw new ApiError("invalid_state", "Only a feed whose file is a zip loads members: say so under File first.");
   const st = staging();
   if (!(await tableExists(st, table.name))) throw new ApiError("invalid_state", `The staging database has no table ${table.name}. Create or adopt it again.`);
-  if (await prepareMembers(st, table.name)) {
+  if (await whenFree(table.name, prepareMembers(st, table.name))) {
     await db.transaction(async (tx) => {
       await lockFeed(tx, id);
       await recordActivity(tx, ctx, { action: "import.table_members", target: target(id, row.name), after: { table: table.name, column: SOURCE_MEMBER } });
@@ -317,7 +330,7 @@ export async function changeFeedDedupe(ctx: Ctx, id: string, b: ImportDedupeBody
     throw new ApiError("invalid_state", `The table has no ${SOURCE_MEMBER} yet: prepare it for zip members first.`);
   }
   // source_member is a column of the table the key's index reads, not of the feed's definition
-  const clashes = await changeDedupe(st, memberKey ? { ...table, columns: [...table.columns, { name: SOURCE_MEMBER, type: "varchar", required: false }] } : table, b.dedupe);
+  const clashes = await whenFree(table.name, changeDedupe(st, memberKey ? { ...table, columns: [...table.columns, { name: SOURCE_MEMBER, type: "varchar", required: false }] } : table, b.dedupe));
   if (clashes.length) return { changed: false, clashes, feed: dto(before, reachable) };
   return db.transaction(async (tx) => {
     const row = await sameFeed(tx, id, before);

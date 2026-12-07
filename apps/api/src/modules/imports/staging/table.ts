@@ -5,6 +5,7 @@
 import { sql } from "drizzle-orm";
 import type { ImportColumn, ImportDedupeKey, ImportTable } from "@starterkit/shared/contracts/imports";
 import { COLUMN_NAME, KEY_CLASHES_MAX } from "@starterkit/shared/imports";
+import { DEDUPE_KEY_DEADLINE_MS } from "@starterkit/shared/body-limit";
 import { SOURCE_MEMBER, STG_FILE_TABLE_NAME } from "@starterkit/shared/import-files";
 import type { Tx } from "../../../kernel/db";
 import { stagingNames } from "./pool";
@@ -197,6 +198,9 @@ export async function prepareRevisions(on: Tx, table: string): Promise<boolean> 
 /** A key the new unique index would see twice: its parts as text, how many rows, their MIS dates. */
 export type KeyClash = { key: (string | null)[]; rows: number; dates: string[] };
 
+/** Each of Change dedupe key's two long statements; both, with the 10 s lock wait, stay under DEDUPE_KEY_DEADLINE_MS. */
+export const DEDUPE_STATEMENT_SECONDS = Math.floor((DEDUPE_KEY_DEADLINE_MS / 1000 - 20) / 2);
+
 /**
  * Changes the dedupe key of the existing table `t` to `next` (spec 2026-11-30 §8), in one staging transaction under the
  * writer lock: writes to the table wait (SHARE lock, at most 10 s behind a run that is loading). Indexes are found by
@@ -213,8 +217,9 @@ export async function changeDedupe(on: Tx, t: ImportTable, next: ImportDedupeKey
   let clashes: KeyClash[] = [];
   await on.transaction(async (tx) => {
     await tx.execute(sql.raw("SET LOCAL lock_timeout = '10s'"));
-    // the unique index is built over every row: more than the API's usual 5 s on a large table
-    await tx.execute(sql.raw("SET LOCAL statement_timeout = '300s'"));
+    // the clash check and the unique index each read every row: more than the API's usual 5 s on a large table (48 s for
+    // both on 4.3M rows, owner 7 Dec); together under the web's wait for this call, so its answer always arrives
+    await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${DEDUPE_STATEMENT_SECONDS}s'`));
     await writerLock(tx, t.name);
     await tx.execute(sql.raw(`LOCK TABLE ${table} IN SHARE MODE`));
     const done = await dedupeIndex(tx, { name: t.name, dedupe: next });

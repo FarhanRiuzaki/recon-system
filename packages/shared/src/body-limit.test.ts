@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inboxDeadlineMs, isReportSample, LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "./body-limit";
+import { DEDUPE_KEY_DEADLINE_MS, inboxDeadlineMs, isReportSample, LOOKUP_TEST_DEADLINE_MS, REPORT_DETECT_DEADLINE_MS } from "./body-limit";
 import { LOOKUP_TEST_SECONDS } from "./lookups";
 
 describe("an Import report sample upload", () => {
@@ -21,6 +21,17 @@ describe("an Import report sample upload", () => {
   it("a read that may download a date's zip (detect, members, preview) waits the same minute", () => {
     for (const p of ["/v1/imports/file-detect", "/v1/imports/file-members", "/v1/imports/feeds/preview", "/v1/imports/feeds/0193b6a2-0000-7000-8000-000000000000/detect",
       "/v1/imports/feeds/0193b6a2-0000-7000-8000-000000000000/members", "/v1/imports/feeds/0193b6a2-0000-7000-8000-000000000000/file-preview"]) expect(inboxDeadlineMs("POST", p), p).toBe(60_000);
+  });
+});
+
+describe("Change dedupe key (owner, 7 Dec: 48 s on 4.3M rows, past the default 10 s, answered 500 while it succeeded)", () => {
+  it("the PUT waits 4 minutes in the web; the table's other calls keep the default", () => {
+    const F = "0193b6a2-0000-7000-8000-000000000000";
+    expect(DEDUPE_KEY_DEADLINE_MS).toBe(240_000);
+    expect(inboxDeadlineMs("PUT", `/v1/imports/feeds/${F}/table/dedupe`)).toBe(DEDUPE_KEY_DEADLINE_MS);
+    expect(inboxDeadlineMs("POST", `/v1/imports/feeds/${F}/table/dedupe`)).toBeNull();
+    expect(inboxDeadlineMs("PUT", `/v1/imports/feeds/${F}/table/dedupe/x`)).toBeNull();
+    expect(inboxDeadlineMs("POST", `/v1/imports/feeds/${F}/table/revisions`)).toBeNull();
   });
 });
 
