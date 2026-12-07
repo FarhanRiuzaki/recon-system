@@ -306,15 +306,21 @@ export function withRenamedSource(d: TableDraft, before: readonly string[], afte
  * the one `types` gives it (a print report's value rules: readTypes), else text (varchar).
  */
 export function fromQuery(d: TableDraft, columns: readonly string[], cards: readonly string[] = [FIRST_CARD.id], types: Readonly<Record<string, ColumnType>> = {}): TableDraft {
-  return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: types[c] ?? "varchar", size: "", required: false, allowed: "", exprs: everyCard(cards, readColumn(c)) })), dedupe: [] };
+  return { ...d, rows: columns.map((c, i) => ({ id: `c${i + 1}`, name: c.toLowerCase(), type: types[c] ?? "varchar", size: types[c] === "numeric" ? READ_NUMBER_SIZE : "", required: false, allowed: "", exprs: everyCard(cards, readColumn(c)) })), dedupe: [] };
 }
+
+/**
+ * A number read from a report starts as numeric(18,2): an amount's size (a numeric without one is checked as a whole
+ * number, rules.ts validateRow), changed on the column when the file holds more decimals (Test the mapping says so).
+ */
+export const READ_NUMBER_SIZE = "18,2";
 
 const READ_TYPE = { text: "varchar", number: "numeric", date: "date", time: "time" } as const satisfies Record<ImportReportColumn["type"], ColumnType>;
 
 /**
  * The table type each column of a file's reading takes when the table starts from the file's columns (owner, 7 Dec: a
- * date read as a date is a date column, not varchar): a print report's value rules, number = numeric (no size, so no
- * decimal is refused), date, time, text = varchar; a split value's rest is text. A delimited or fixed-width reading
+ * date read as a date is a date column, not varchar): a print report's value rules, number = numeric (sized
+ * READ_NUMBER_SIZE by fromQuery), date, time, text = varchar; a split value's rest is text. A delimited or fixed-width reading
  * has no types: every column stays varchar.
  */
 export function readTypes(read: ImportFileRead | null | undefined): Record<string, ColumnType> {

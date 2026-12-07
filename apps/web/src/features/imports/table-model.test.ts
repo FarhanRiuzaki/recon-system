@@ -134,8 +134,10 @@ describe("starts", () => {
     expect(types).toEqual({ tanggal: "date", jam: "time", amount: "numeric", amount_2: "varchar", merchant: "varchar", issuer: "varchar" });
     const d = fromQuery(EMPTY_DRAFT, read!.columns, ["file"], types);
     expect(d.rows.map((r) => [r.name, r.type, r.size])).toEqual([
-      ["tanggal", "date", ""], ["jam", "time", ""], ["amount", "numeric", ""], ["amount_2", "varchar", ""], ["merchant", "varchar", ""], ["issuer", "varchar", ""],
+      ["tanggal", "date", ""], ["jam", "time", ""], ["amount", "numeric", "18,2"], ["amount_2", "varchar", ""], ["merchant", "varchar", ""], ["issuer", "varchar", ""],
     ]);
+    // the number's size is what the table is made with: numeric(18,2), so 0.47 fits (a numeric without one holds whole numbers only)
+    expect(valueOf({ ...d, name: "stg_d4_npg" }).table!.columns.find((c) => c.name === "amount")).toMatchObject({ type: "numeric", precision: 18, scale: 2 });
     expect(readTypes({ format: { kind: "delimited", delimiter: ";", quote: null, header: false, encoding: "utf-8" }, columns: ["a"] })).toEqual({});
     expect(readTypes(null)).toEqual({});
     expect(fromQuery(EMPTY_DRAFT, ["a"], ["file"]).rows[0]!.type).toBe("varchar");
