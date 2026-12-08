@@ -21,6 +21,7 @@ export const sourceApi = (spaceId: string, id: string, rest = "") => `/api/space
 
 /** Why a role other than source admin can't add a source (every disabled action says why). */
 export const NEW_SOURCE_REASON = "Only a source admin of this space adds sources.";
+export const RENAME_REASON = "Only a source admin of this space renames a source.";
 /** Why a role other than source admin or config maker can't edit a source's fields and mapping. */
 export const EDIT_REASON = "Only a source admin or a config maker of this space changes a source.";
 

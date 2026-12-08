@@ -31,9 +31,10 @@ import { SourceStatusChip } from "./source-status-chip";
 import { SOURCE_DETAIL_SHAPE } from "./shapes";
 import { SOURCE_TABS, type SourceTab } from "./source-text";
 import { at, CONNECT_TIMEOUT_LABEL, connectTimeoutText, day, errorSentence, KIND_LABEL, lagText, missingText, scheduleText } from "./source-text";
-import { EDIT_REASON, NEW_SOURCE_REASON, newVersionHref, RUN_REASON, sourceApi, sourceHref, sourcesHref, useRunSource, useSpaceRoles, useStartVersion, useWatchedSource, versionHref } from "./use-sources";
+import { EDIT_REASON, NEW_SOURCE_REASON, RENAME_REASON, newVersionHref, RUN_REASON, sourceApi, sourceHref, sourcesHref, useRunSource, useSpaceRoles, useStartVersion, useWatchedSource, versionHref } from "./use-sources";
 
 const DuplicateSourceDialog = dynamic(() => import("./duplicate-dialog").then((m) => m.DuplicateSourceDialog), { ssr: false });
+const RenameSourceDialog = dynamic(() => import("./rename-dialog").then((m) => m.RenameSourceDialog), { ssr: false });
 
 export const ENGINE: Record<DbEngine, string> = { postgres: "PostgreSQL", mysql: "MySQL", mssql: "SQL Server", oracle: "Oracle" };
 const TAB_LABEL: Record<SourceTab, string> = { overview: "Overview", records: "Records", configuration: "Configuration", history: "History" };
@@ -153,6 +154,7 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const reading = run.isPending || watching;
   const start = useStartVersion(spaceId, id);
   const [duplicating, setDuplicating] = useState(false);
+  const [renaming, setRenaming] = useState(false);
   const router = useRouter();
   const qc = useQueryClient();
   const skeleton = useDelayedFlag(!q.data && !q.error);
@@ -178,6 +180,8 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const edit = editAction(s, spaceId, roles, { busy: start.isPending, run: () => start.mutate() });
   // a copy to change only its query or lookups (owner, 7 Dec): a source admin's, as adding a source is
   const duplicate: PlainAction = mayDo(roles, "connectSource") ? { label: "Duplicate source", onSelect: () => setDuplicating(true) } : { label: "Duplicate source", reason: NEW_SOURCE_REASON };
+  // tidy its name and code before the recons are made (owner, 8 Dec): a source admin's, as its settings are
+  const rename: PlainAction = mayDo(roles, "connectSource") ? { label: "Rename source", onSelect: () => setRenaming(true) } : { label: "Rename source", reason: RENAME_REASON };
   /** DELETE …/sources/{id}: the source goes (a draft one, or one with everything it took in), and the list opens. */
   const remove = async (what: string) => {
     await api(sourceApi(spaceId, id), { method: "DELETE" });
@@ -190,9 +194,10 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   return (
     <div className="grid gap-section">
       <PageHeader title={s.name} status={<SourceStatusChip s={s} />} description={summary(s)} actions={pull || undefined}
-        more={own ? [edit, duplicate, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, () => remove("the draft source")) }]
+        more={own ? [edit, rename, duplicate, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, () => remove("the draft source")) }]
           : mayDo(roles, "connectSource") ? [{ label: "Delete source", destructive: true as const, reason: deleteBlocked(s), confirm: deleteConfirm(s.name, () => remove("the source")) }] : [])] : undefined} />
       {duplicating && <DuplicateSourceDialog spaceId={spaceId} source={s} onClose={() => setDuplicating(false)} />}
+      {renaming && <RenameSourceDialog spaceId={spaceId} source={s} onClose={() => setRenaming(false)} />}
       {s.owner && (
         <>
           <span><CategoryChip label={`Shared from ${s.owner.name}`} slot="neutral" /></span>

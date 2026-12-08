@@ -12,7 +12,7 @@ import type {
   ConnectionTestDto, CreateSourceBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, SetConnectionBody, SourceColumnsDto, SourceConnectionDto,
   SourceDto, SourceListQuery, SourceRowDto, SourceShareDto, SourceSummaryDto, SourcePreviewDto, SourceSpec, SourceVersionDetailDto, SourceVersionDto, SourceVersionListQuery,
   SourceCatalogBody, SourceCatalogDto, SourceVersionRowDto, TestConnectionBody, TypedConnection, UpdateSourceVersionBody,
-  DetectBody, DetectDto, DuplicateSourceBody, LookupConnectionBody, LookupConnectionDto,
+  DetectBody, DetectDto, DuplicateSourceBody, LookupConnectionBody, LookupConnectionDto, RenameSourceBody,
 } from "@starterkit/shared/contracts/sources";
 import type { LookupEngine } from "@starterkit/shared/lookups";
 import { SourceSpec as SourceSpecSchema } from "@starterkit/shared/contracts/sources";
@@ -1132,6 +1132,46 @@ export function rejectVersion(ctx: Ctx, id: string, versionId: string, b: Reject
       .where(eq(sourceVersions.id, v.id)).returning() as [VersionRow];
     await recordActivity(tx, ctx, { action: "source.version_reject", target: target(s), after: { version: v.version, comment: b.comment } });
     return versionDto(row);
+  });
+}
+
+/**
+ * PATCH …/sources/:sourceId (owner, 8 Dec: tidy names and codes before the recons are made): a new name and/or code.
+ * The name can always change. The code only while no recon reads the source (any version of a recon of the space, or
+ * a published one anywhere, read after the lock publishing takes, as Delete source reads them) and it isn't shared
+ * (another space's draft recons may name it); else 409 invalid_state, nothing changed. A code another source of the
+ * space has is 409 duplicate. Recons, pulls and records point at the source's id, so nothing else changes. One
+ * `source.rename` entry with what changed; nothing changed, no entry.
+ */
+export function renameSource(ctx: Ctx, id: string, b: RenameSourceBody): Promise<SourceDto> {
+  return inSpace(ctx, async (tx, spaceId) => {
+    const s = await ownSource(tx, spaceId, id);
+    const code = b.code !== undefined && b.code !== s.code ? b.code : undefined;
+    const name = b.name !== undefined && b.name !== s.name ? b.name : undefined;
+    if (code !== undefined) {
+      const [share] = await tx.select({ to: sourceShares.toSpaceId }).from(sourceShares).where(and(eq(sourceShares.spaceId, spaceId), eq(sourceShares.sourceId, id))).limit(1);
+      if (share) throw wrongState(`${s.name} is shared with another space, so its code stays. Remove its shares first, or change only the name; nothing was changed.`);
+      await sourceFieldsLock(tx, id);
+      const recons = [...new Set([...(await reconsUsingSource(tx, id)).map((r) => r.name), ...(await reconsReadingSource(tx, spaceId, id))])].sort((x, y) => x.localeCompare(y));
+      if (recons.length) {
+        const list = recons.length > 3 ? `${recons.slice(0, 3).join(", ")} and ${recons.length - 3} more` : recons.join(", ");
+        throw wrongState(`${plural(recons.length, "recon reads", "recons read")} ${s.name}: ${list}. The code of a source a recon reads stays; change only the name. Nothing was changed.`);
+      }
+    }
+    if (code === undefined && name === undefined) return detailDto(tx, s, spaceId, isSourceAdmin(ctx));
+    let row: SourceRow;
+    try {
+      [row] = await tx.update(sources).set({ ...(code !== undefined ? { code } : {}), ...(name !== undefined ? { name } : {}), updatedAt: NOW })
+        .where(and(eq(sources.spaceId, spaceId), eq(sources.id, id))).returning() as [SourceRow];
+    } catch (e) {
+      throw isUniqueViolation(e) ? new ApiError("duplicate", "Another source in this space already has this code. Use a different one.") : e;
+    }
+    await recordActivity(tx, ctx, {
+      action: "source.rename", target: target(row),
+      before: { ...(code !== undefined ? { code: s.code } : {}), ...(name !== undefined ? { name: s.name } : {}) },
+      after: { ...(code !== undefined ? { code } : {}), ...(name !== undefined ? { name } : {}) },
+    });
+    return detailDto(tx, row, spaceId, isSourceAdmin(ctx));
   });
 }
 

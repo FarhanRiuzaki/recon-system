@@ -411,6 +411,16 @@ export const DuplicateSourceBody = z.strictObject({
 });
 export type DuplicateSourceBody = z.infer<typeof DuplicateSourceBody>;
 
+/**
+ * PATCH /api/spaces/{spaceId}/sources/{sourceId} (owner, 8 Dec: tidy names before the recons are made): a new name, a
+ * new code, or both. The name can always change; the code only while no recon reads the source and it isn't shared.
+ */
+export const RenameSourceBody = z.strictObject({
+  code: z.string().trim().toLowerCase().regex(SOURCE_CODE).optional(),
+  name: z.string().trim().min(1).max(SOURCE_NAME_MAX).optional(),
+}).refine((b) => b.code !== undefined || b.name !== undefined, "Give a new name or a new code.");
+export type RenameSourceBody = z.infer<typeof RenameSourceBody>;
+
 /** PATCH /api/spaces/{spaceId}/sources/{sourceId}/versions/{versionId}: the draft's whole spec. */
 export const UpdateSourceVersionBody = z.strictObject({ spec: SourceSpec });
 export type UpdateSourceVersionBody = z.infer<typeof UpdateSourceVersionBody>;
