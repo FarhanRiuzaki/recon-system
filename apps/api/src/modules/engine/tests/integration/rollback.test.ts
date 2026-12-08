@@ -1,5 +1,6 @@
 // A rollback of a recon's runs (rollback.ts, jobs.ts requestRollback): a space admin only, check order and the refusals
-// of the request; the rerun's job undoing what the run and every live run after it matched and broke (groups reversed
+// of the request; the rerun's job undoing what the run and the live runs after it that read its dates (by carry over;
+// owner, 8 Dec: only on its own day = that date's runs alone) matched and broke (groups reversed
 // rolled_back, members and breaks back to open), then matching the dates again; and the refusals at the job (a
 // signed-off carry-over date, a change waiting for a decision), which fail the rerun and change nothing.
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
@@ -78,7 +79,8 @@ afterAll(async () => {
 describe("rolling back a run", () => {
   it("a space admin only; check order and the request's refusals change nothing", async () => {
     const [sa, sb] = await sides();
-    const r = await recon(A, spec(sa.sourceId, sb.sourceId, [exact]));
+    // carry over "always": every later run of a later date read this one's (owner, 8 Dec: else only those that read it)
+    const r = await recon(A, spec(sa.sourceId, sb.sourceId, [exact], null));
     const { runId } = await runRecon(probe, { ...live(r), from: D });
     expect((await rollback(undefined, r.configId, runId)).status).toBe(401);
     expect((await rollback(t.op, r.configId, runId)).status).toBe(403);
@@ -93,7 +95,7 @@ describe("rolling back a run", () => {
     // the runs from this one on cover more than a rerun may
     const far = await runRecon(probe, { ...live(r), from: "2026-12-14" });
     const long = await rollback(t.sa, r.configId, runId);
-    expect([long.status, await message(long)]).toEqual([400, "This run and the ones after it cover 43 business dates; a rerun covers at most 31. Roll back a later run."]);
+    expect([long.status, await message(long)]).toEqual([400, "This run and the ones after it that read its dates cover 43 business dates; a rerun covers at most 31. Roll back a later run."]);
     // a signed-off date in their range (DEC-064: no day close, a signed day is frozen)
     await db.insert(reconDays).values({ spaceId: A, configId: r.configId, businessDate: "2026-12-14", status: "signed", preparedAt: new Date(), signedAt: new Date() });
     const shut = await rollback(t.sa, r.configId, far.runId);
@@ -149,6 +151,34 @@ describe("rolling back a run", () => {
     // once rolled back, it stays so
     const twice = await rollback(t.sa, r.configId, x.runId);
     expect([twice.status, await message(twice)]).toEqual([409, "This run was rolled back already."]);
+  }, 60_000);
+
+  it("owner, 8 Dec: only on its own day, a rollback undoes that date's runs alone; a later date's run stands", async () => {
+    const [sa, sb] = await sides();
+    const r = await recon(A, spec(sa.sourceId, sb.sourceId, [exact], 0));
+    await put(sa, [{ ref: "R1", amount: 100n }]);
+    await put(sb, [{ ref: "R1", amount: 100n }]);
+    const x = await runRecon(probe, { ...live(r), from: D });
+    const again = await runRecon(probe, { ...live(r), from: D });
+    await put(sa, [{ ref: "R2", amount: 200n, date: D1 }]);
+    await put(sb, [{ ref: "R2", amount: 200n, date: D1 }]);
+    const y = await runRecon(probe, { ...live(r), from: D1 });
+    expect((await groupsOf(r.configId)).filter((g) => !g.reversedBy).map((g) => g.run)).toEqual([x.runId, y.runId]);
+
+    const res = await rollback(t.sa, r.configId, x.runId);
+    expect(res.status).toBe(202);
+    const body = (await res.json()) as RollbackRunDto;
+    // D's two runs, not D1's: its carry over reads D1 alone
+    expect(body).toMatchObject({ runs: 2, rerun: { mode: "rerun", from: D, to: D, rollbackOf: x.runId } });
+    expect((await getRun(r.configId, x.runId)).carryOverDays).toBe(0);
+    await drain();
+    expect((await getRun(r.configId, body.rerun.id)).status).toBe("succeeded");
+    expect([(await getRun(r.configId, x.runId)).rolledBackAt, (await getRun(r.configId, again.runId)).rolledBackAt].every(Boolean)).toBe(true);
+    expect((await getRun(r.configId, y.runId)).rolledBackAt).toBeNull();
+    // D1's group stands as y made it; D's is the rerun's now
+    const groups = await groupsOf(r.configId);
+    expect(groups.filter((g) => !g.reversedBy).map((g) => g.run).sort()).toEqual([body.rerun.id, y.runId].sort());
+    expect(groups.find((g) => g.run === x.runId)).toEqual({ run: x.runId, reversedBy: body.rerun.id, reason: "rolled_back" });
   }, 60_000);
 
   it("a signed-off carry-over date or a change waiting for a decision fails the rerun and changes nothing", async () => {

@@ -266,14 +266,20 @@ describe("a run history row's chips (review: Simulated + Simulation on one row)"
 });
 
 describe("what a rollback from a run covers (owner, 26 Nov: roll back from the run history)", () => {
-  const r = (id: string, mode: "manual" | "tick" | "rerun" | "simulation", from: string, to = from, x: { status?: "succeeded" | "failed" | "running"; rolledBackAt?: string } = {}) =>
-    ({ id, mode, from, to, status: x.status ?? ("succeeded" as const), rolledBackAt: x.rolledBackAt ?? null });
+  const r = (id: string, mode: "manual" | "tick" | "rerun" | "simulation", from: string, to = from, x: { status?: "succeeded" | "failed" | "running"; rolledBackAt?: string; carry?: number | null } = {}) =>
+    ({ id, mode, from, to, status: x.status ?? ("succeeded" as const), rolledBackAt: x.rolledBackAt ?? null, carryOverDays: x.carry === undefined ? null : x.carry });
   // newest first, as the history lists them
   const runs = [r("e", "tick", "2026-11-05"), r("d", "simulation", "2026-11-09"), r("c", "rerun", "2026-11-03", "2026-11-04"), r("b", "manual", "2026-11-01", "2026-11-02", { rolledBackAt: "2026-11-03T00:00:00Z" }), r("a", "manual", "2026-11-02")];
   it("the run and every live run after it, not a simulation nor one rolled back already, and their dates", () => {
     expect(rollbackCover(runs[4]!, runs)).toEqual({ runs: 3, from: "2026-11-02", to: "2026-11-05" });
     expect(rollbackCover(runs[0]!, runs)).toEqual({ runs: 1, from: "2026-11-05", to: "2026-11-05" });
     expect(rollbackCover(r("f", "manual", "2026-11-01", "2026-11-01", { status: "failed" }), [r("f", "manual", "2026-11-01")])).toEqual({ runs: 1, from: "2026-11-01", to: "2026-11-01" });
+  });
+  it("owner, 8 Dec: only on its own day, the date's own runs alone; up to day + 1, the next date's too", () => {
+    const own = [r("11", "tick", "2026-12-11", undefined, { carry: 0 }), r("10", "tick", "2026-12-10", undefined, { carry: 0 }), r("9b", "tick", "2026-12-09", undefined, { carry: 0 }), r("9a", "tick", "2026-12-09", undefined, { carry: 0 })];
+    expect(rollbackCover(own[3]!, own)).toEqual({ runs: 2, from: "2026-12-09", to: "2026-12-09" });
+    const day1 = own.map((x) => ({ ...x, carryOverDays: 1 }));
+    expect(rollbackCover(day1[3]!, day1)).toEqual({ runs: 4, from: "2026-12-09", to: "2026-12-11" });
   });
   it("none for a simulation, a run rolled back already, one not ended, or one not loaded", () => {
     expect(rollbackCover(runs[1]!, runs)).toBeNull();

@@ -161,7 +161,7 @@ function RunHistory({ spaceId, id }: { spaceId: string; id: string }) {
       {asking && cover && (
         <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setAsking(null); }} auditFields={false} reasons={[]} destructive
           title="Roll back runs"
-          description={`The run of ${at(asking.startedAt)} and every run after it lose what they matched and the unmatch items they made: those items wait again, and whoever had one of them no longer does. A rerun with the published version, queued now, matches ${rangeText(cover.from, cover.to)} again. Use it after a run matched with a version or data that was wrong.`}
+          description={`The run of ${at(asking.startedAt)} and the runs after it that read its dates lose what they matched and the unmatch items they made: those items wait again, and whoever had one of them no longer does. Runs of other dates their carry over doesn't reach stay as they are. A rerun with the published version, queued now, matches ${rangeText(cover.from, cover.to)} again. Use it after a run matched with a version or data that was wrong.`}
           impact={[
             `${formatNumber(cover.runs)} ${cover.runs === 1 ? "run" : "runs"} rolled back`,
             `${rangeText(cover.from, cover.to)} run again`,

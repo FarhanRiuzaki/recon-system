@@ -22,6 +22,18 @@
             "minimum": -9007199254740991,
             "maximum": 9007199254740991
           },
+          "carryOverDays": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -9007199254740991,
+                "maximum": 9007199254740991
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "specHash": {
             "type": [
               "string",
@@ -873,6 +885,7 @@
           "configId",
           "versionId",
           "version",
+          "carryOverDays",
           "specHash",
           "mode",
           "status",

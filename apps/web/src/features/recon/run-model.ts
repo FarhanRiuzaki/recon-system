@@ -1,6 +1,7 @@
 // What a run says on the recon screens (BUILDER-SPEC "Simulation bar", "Connectors", "Pass outcome"; Task 5 results per
 // pass): the state of a draft's simulation, its totals, a pass's outcome, the funnel between passes, an item's
 // difference. Pure: the builder, the simulation bar and the run page read the same numbers from here.
+import { rerunRange, rollbackRuns } from "@starterkit/shared/recon-rollback";
 import { APP_TIME_ZONE_LABEL, appDate, appDayStart, formatDate, formatDecimal, formatMinor, formatNumber, formatTime, shiftDate } from "@starterkit/ui/lib/format";
 import type { DateRange } from "@starterkit/ui/lib/date-range";
 import type { PassSpec, ReconRunDto, ReconRunItemDto, ReconSpec, RunDay, RunProjection } from "@starterkit/shared/contracts/recon";
@@ -285,16 +286,20 @@ export function runRowChips(r: Pick<ReconRunDto, "status" | "mode">): { chip: Ch
   return { chip, mode: chip.label === "Simulated" ? null : MODE[r.mode] };
 }
 /**
- * What rolling back `r` covers (rollback.ts in the API): it and every live run after it not rolled back yet, from
+ * What rolling back `r` covers (rollback.ts in the API, the same rollbackRuns): it and the live runs after it not
+ * rolled back yet that read its dates, by each one's carry over ("only on its own day": that date's runs alone), from
  * `runs` (the history, newest first, so the later ones are loaded), with the dates their rerun runs again; null when
  * `r` offers no rollback (a simulation, a run not ended, one rolled back already).
  */
-export function rollbackCover(r: Pick<ReconRunDto, "id" | "mode" | "status" | "rolledBackAt">, runs: readonly Pick<ReconRunDto, "id" | "mode" | "rolledBackAt" | "from" | "to">[]): { runs: number; from: string; to: string } | null {
+export function rollbackCover(r: Pick<ReconRunDto, "id" | "mode" | "status" | "rolledBackAt">, runs: readonly Pick<ReconRunDto, "id" | "mode" | "rolledBackAt" | "from" | "to" | "carryOverDays">[]): { runs: number; from: string; to: string } | null {
   if (r.mode === "simulation" || r.rolledBackAt || (r.status !== "succeeded" && r.status !== "failed")) return null;
   const at = runs.findIndex((x) => x.id === r.id);
-  const covered = runs.slice(0, at + 1).filter((x) => x.mode !== "simulation" && !x.rolledBackAt);
-  if (at < 0 || !covered.length) return null;
-  return { runs: covered.length, from: covered.reduce((d, x) => (x.from < d ? x.from : d), covered[0]!.from), to: covered.reduce((d, x) => (x.to > d ? x.to : d), covered[0]!.to) };
+  if (at < 0) return null;
+  // oldest first, `r` leading, as the API weighs them
+  const later = runs.slice(0, at + 1).filter((x) => x.mode !== "simulation" && !x.rolledBackAt).reverse().map((x) => ({ ...x, carry: x.carryOverDays }));
+  const covered = rollbackRuns(later);
+  if (!covered.length) return null;
+  return { runs: covered.length, ...rerunRange(covered) };
 }
 export function stoppedLine(r: { mode: string; error: string | null }): string {
   return `The ${r.mode === "simulation" ? "simulation" : "run"} stopped: ${lowerFirst(r.error ?? "it ended before it finished. Run it again.")}`;

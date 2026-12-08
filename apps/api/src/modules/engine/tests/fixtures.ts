@@ -94,4 +94,4 @@ export async function put(s: Src, rows: Rec[]): Promise<string[]> {
   return vals.map((v) => v.id);
 }
 export const D = "2026-11-02", D1 = "2026-11-03";
-export const spec = (a: string, b: string, passes: unknown[], carry = 1) => ({ ...gateSpec(a, b), passes, carry_over_days: carry });
+export const spec = (a: string, b: string, passes: unknown[], carry: number | null = 1) => ({ ...gateSpec(a, b), passes, carry_over_days: carry });

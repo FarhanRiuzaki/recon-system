@@ -22,7 +22,7 @@ import { discardDraft, draftToSimulate, markSimulated, reconConfigs, reconConfig
 import { withSpace } from "../spaces";
 import { currentDate } from "./rules";
 import { dispatch, runScheduled } from "./schedule";
-import { rollbackSet } from "./rollback";
+import { rollbackPlan } from "./rollback";
 import { reconDays, reconRuns } from "./schema";
 import { backfillRun, createRun, execRun, failRun, projectDayClose, RANGE_MAX_DAYS, queueOf, RUN_INTERNAL_ERROR, RunAborted, type RunMode, runRange, runRow } from "./service";
 
@@ -107,8 +107,9 @@ export async function requestRun(ctx: Ctx, configId: string, b: RunRangeBody): P
 }
 
 /**
- * POST …/runs/:runId/rollback (a space admin; rollback.ts): run `runId` and every live run after it rolled back, then
- * their dates run again: a rerun of the published version over them (from the first's start to the last's end),
+ * POST …/runs/:runId/rollback (a space admin; rollback.ts): run `runId` and the live runs after it that read its dates
+ * (by carry over: "only on its own day" = that date's runs alone) rolled back, then their dates run again: a rerun of
+ * the published version over them (from the first's start to the last's end),
  * queued with rollback_of = `runId`; its job does the rollback first. 404 recon or run; 400 a simulation, or dates past
  * RANGE_MAX_DAYS; 409 no published version, the run rolled back already or not ended, a signed-off date in the
  * range, a run under way. A signed-off carry-over date, or a change waiting for a decision, refuses it when the job runs
@@ -126,11 +127,11 @@ export async function requestRollback(ctx: Ctx, configId: string, runId: string)
     const [p] = await tx.select({ id: reconConfigVersions.id, version: reconConfigVersions.version }).from(reconConfigVersions)
       .where(and(eq(reconConfigVersions.spaceId, spaceId), eq(reconConfigVersions.configId, configId), eq(reconConfigVersions.status, "published")));
     if (!p) throw new ApiError("invalid_state", "This recon has no published version to run its dates again. Approve one first.");
-    const [set] = await tx.select({ n: sql<number>`count(*)::int`, from: sql<string>`min(${reconRuns.dateFrom})::text`, to: sql<string>`max(${reconRuns.dateTo})::text` })
-      .from(reconRuns).where(rollbackSet(x));
-    const range = { from: set!.from, to: set!.to };
+    const plan = await rollbackPlan(tx, x);
+    const set = { n: plan.runs.length };
+    const range = { from: plan.from!, to: plan.to! };
     const days = Math.round((Date.parse(`${range.to}T00:00:00Z`) - Date.parse(`${range.from}T00:00:00Z`)) / 86_400_000) + 1;
-    if (days > RANGE_MAX_DAYS) throw new ApiError("bad_request", `This run and the ones after it cover ${days} business dates; a rerun covers at most ${RANGE_MAX_DAYS}. Roll back a later run.`);
+    if (days > RANGE_MAX_DAYS) throw new ApiError("bad_request", `This run and the ones after it that read its dates cover ${days} business dates; a rerun covers at most ${RANGE_MAX_DAYS}. Roll back a later run.`);
     const shut = await signedIn(tx, spaceId, configId, range);
     if (shut) throw new ApiError("day_closed", `Business date ${shut} is signed off, so what these runs did there stays. Roll back a run after it.`);
     await claimConfig(tx, spaceId, configId);
@@ -138,10 +139,10 @@ export async function requestRollback(ctx: Ctx, configId: string, runId: string)
     await createRun(tx, { spaceId, configId, versionId: p.id, mode: "rerun", ...range, status: "queued", id, jobId: id, rollbackOf: x.id });
     await recordActivity(tx, ctx, {
       action: "recon.run_rollback", target: { type: "recon", id: c.id, label: c.name },
-      after: { runId: x.id, startedAt: x.startedAt.toISOString(), runs: set!.n, rerunId: id, version: p.version, ...range },
+      after: { runId: x.id, startedAt: x.startedAt.toISOString(), runs: set.n, rerunId: id, version: p.version, ...range },
     });
     await send(tx, spaceId, configId, id, "rerun");
-    return { runs: set!.n, rerun: await runRow(tx, spaceId, configId, id) };
+    return { runs: set.n, rerun: await runRow(tx, spaceId, configId, id) };
   });
 }
 

@@ -497,6 +497,11 @@ export const ReconRunDto = z.object({
   configId: z.string(),
   versionId: z.string(),
   version: z.number().int(),
+  /**
+   * Its version's carry over (null = always): which dates before its own the run read, so which runs a rollback of
+   * an earlier one undoes with it (@starterkit/shared/recon-rollback).
+   */
+  carryOverDays: z.number().int().nullable(),
   /** The spec hash of the version as the run read it (a draft's simulation: as it was asked for). */
   specHash: z.string().nullable(),
   mode: z.enum(RUN_MODES),
@@ -531,7 +536,8 @@ export const ReconRunDto = z.object({
 export type ReconRunDto = z.infer<typeof ReconRunDto>;
 
 /**
- * POST …/runs/{runId}/rollback (no body): `runs` = the live runs it rolls back (this one and every one after it), `rerun`
+ * POST …/runs/{runId}/rollback (no body): `runs` = the live runs it rolls back (this one and the ones after it that read
+ * its dates, by carry over: "only on its own day" = that date's runs alone), `rerun`
  * = the rerun of their dates, queued, whose job rolls them back first.
  */
 export const RollbackRunDto = z.object({ runs: z.number().int(), rerun: ReconRunDto });

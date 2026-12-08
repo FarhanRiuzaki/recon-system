@@ -603,8 +603,10 @@ async function runDtos(tx: InTx, spaceId: string, rows: RunRow[]): Promise<Recon
   const ids = rows.map((r) => r.id);
   const baselines = await tx.select({ of: reconRuns.baselineOf, id: reconRuns.id, versionId: reconRuns.configVersionId }).from(reconRuns)
     .where(and(eq(reconRuns.spaceId, spaceId), inArray(reconRuns.baselineOf, ids)));
-  const versions = new Map((await tx.select({ id: reconConfigVersions.id, version: reconConfigVersions.version }).from(reconConfigVersions)
-    .where(and(eq(reconConfigVersions.spaceId, spaceId), inArray(reconConfigVersions.id, [...rows.map((r) => r.configVersionId), ...baselines.map((b) => b.versionId)])))).map((v) => [v.id, v.version]));
+  const vs = await tx.select({ id: reconConfigVersions.id, version: reconConfigVersions.version, carry: sql<number | null>`(${reconConfigVersions.spec} ->> 'carry_over_days')::int` }).from(reconConfigVersions)
+    .where(and(eq(reconConfigVersions.spaceId, spaceId), inArray(reconConfigVersions.id, [...rows.map((r) => r.configVersionId), ...baselines.map((b) => b.versionId)])));
+  const versions = new Map(vs.map((v) => [v.id, v.version]));
+  const carries = new Map(vs.map((v) => [v.id, v.carry]));
   const changed = await tx.select({ runId: reconSimChanges.runId, change: reconSimChanges.change, n: count() }).from(reconSimChanges)
     .where(and(eq(reconSimChanges.spaceId, spaceId), inArray(reconSimChanges.runId, ids))).groupBy(reconSimChanges.runId, reconSimChanges.change);
   return rows.map((r): ReconRunDto => {
@@ -612,7 +614,7 @@ async function runDtos(tx: InTx, spaceId: string, rows: RunRow[]): Promise<Recon
     const isDraftSim = r.mode === "simulation" && !r.baselineOf;
     const n = (c: SimChange) => changed.find((x) => x.runId === r.id && x.change === c)?.n ?? 0;
     return {
-      id: r.id, configId: r.configId, versionId: r.configVersionId, version: versions.get(r.configVersionId) ?? 0, specHash: r.specHash, mode: r.mode as RunMode, status: r.status as RunStatus,
+      id: r.id, configId: r.configId, versionId: r.configVersionId, version: versions.get(r.configVersionId) ?? 0, carryOverDays: carries.get(r.configVersionId) ?? null, specHash: r.specHash, mode: r.mode as RunMode, status: r.status as RunStatus,
       from: r.dateFrom, to: r.dateTo, doneThrough: r.doneThrough, counters: withoutProjection(r.counters), error: r.error,
       startedAt: r.startedAt.toISOString(), finishedAt: iso(r.finishedAt), rollbackOf: r.rollbackOf, rolledBackAt: iso(r.rolledBackAt),
       baseline: b ? { runId: b.id, versionId: b.versionId, version: versions.get(b.versionId) ?? 0 } : null,
