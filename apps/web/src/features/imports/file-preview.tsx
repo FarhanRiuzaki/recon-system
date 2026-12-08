@@ -81,7 +81,7 @@ export function FilePreview({ id, spec, connection, feedId, mapped, blocked: giv
         )}
         {p?.ready && p.unmapped.map((u) => <Notice key={u.reason} tone="warn">{u.reason}</Notice>)}
         {p?.ready && mapped && p.leftOut?.map((l) => (
-          <Notice key={l.reason}>{formatNumber(l.rows)} {l.rows === 1 ? "row is" : "rows are"} left out: {l.reason} (Rows to leave out). The table doesn&apos;t get {l.rows === 1 ? "it" : "them"}, so {l.rows === 1 ? "it isn't" : "they aren't"} among the mapped rows.</Notice>
+          <Notice key={l.reason}>{formatNumber(l.rows)} {l.rows === 1 ? "row is" : "rows are"} left out: {l.reason} (Rows to load). The table doesn&apos;t get {l.rows === 1 ? "it" : "them"}, so {l.rows === 1 ? "it isn't" : "they aren't"} among the mapped rows.</Notice>
         ))}
         {p?.ready && p.report && p.report.problems.map((x) => <Notice key={x} tone="warn">{x}</Notice>)}
         {p?.ready && p.report && !p.report.problems.length && <Notice>{reportCheckText(p.report, p.capped)}</Notice>}

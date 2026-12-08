@@ -1,6 +1,7 @@
 // What a feed's spec must hold to be saved (spec §4–§6). Only the parts that are there are checked: a feed may be saved
 // incomplete while its scheduler is off. A problem is a 400 that names its part.
-import type { ImportDbFeedSpec, ImportFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
+import type { ImportDbFeedSpec, ImportFeedSpec, ImportFileFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
+import { ruleKinds, ruleProblem } from "@starterkit/shared/import-row-rules";
 import { codeRulesFromQuery, SYSTEM_COLUMNS } from "@starterkit/shared/imports";
 import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
 import { ApiError } from "../../kernel/errors";
@@ -81,11 +82,7 @@ export function checkSpec(spec: ImportFeedSpec): void {
     // a file feed (spec 2026-12-01): one mapping over the file's columns into its table
     tableChecks(spec.table, memberKeyAllowed(spec));
     if (spec.mapping) mapping("Mapping", spec.mapping, spec.table, "file");
-    if (spec.leaveOut?.length) {
-      if (!spec.table) throw bad("Rows to leave out: define the target table first.");
-      const stray = spec.leaveOut.find((r) => !spec.table!.columns.some((c) => c.name === r.column));
-      if (stray) throw bad(`Rows to leave out: ${stray.column} isn't a column of the table.`);
-    }
+    rowRules(spec);
     if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
     return;
   }
@@ -106,6 +103,19 @@ export function checkSpec(spec: ImportFeedSpec): void {
     if (blind) throw bad(`Code rules: ${qs.length === 1 ? "the query doesn't" : `${blind.name} doesn't`} select ${spec.codeRules.column}.`);
   }
   if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
+}
+
+/** A file feed's rows to load (import-row-rules.ts): each rule on a column of its table, its condition fit for the column's type. */
+function rowRules(spec: ImportFileFeedSpec): void {
+  const rules = [...(spec.keepOnly ?? []), ...(spec.leaveOut ?? [])];
+  if (!rules.length) return;
+  if (!spec.table) throw bad("Rows to load: define the target table first.");
+  const kinds = ruleKinds(spec.table.columns);
+  for (const r of rules) {
+    if (!(r.column in kinds)) throw bad(`Rows to load: ${r.column} isn't a column of the table.`);
+    const p = ruleProblem(r, kinds[r.column]!);
+    if (p) throw bad(`Rows to load: ${p}`);
+  }
 }
 
 /** Whether a feed's dedupe key may name source_member: a zip package feed taking every matching member (spec 2026-12-01 §6). */

@@ -3,7 +3,7 @@ import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
   columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, dueDayText, fileSpecWith, invalidNames, LOCATION_DEFAULT, locationDraftOf, locationExample, locationOf, locationProblems, lookAt,
-  keepsReading, leaveOutOf, leaveOutProblem, memberExample, namesAfter, nextLeaveOutColumn, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
+  keepsReading, memberExample, namesAfter, newRuleDraft, rowRulesOf, ruleDraftOf, ruleDraftProblem, ruleOfDraft, savedRowRules, splitValues, withRuleColumn, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -151,19 +151,30 @@ describe("the columns' names as the reading changes", () => {
   });
 });
 
-describe("rows to leave out (owner, 8 Dec)", () => {
-  const rule = (column: string) => ({ column, when: "empty" as const });
-  it("no rules save as no key; rules as they are", () => {
-    expect(leaveOutOf([])).toEqual({});
-    expect(leaveOutOf([rule("auth_code")])).toEqual({ leaveOut: [rule("auth_code")] });
+describe("rows to load (owner, 8 Dec)", () => {
+  const cols = [{ name: "tran_cde", kind: "text" as const }, { name: "amt", kind: "number" as const }, { name: "card", kind: "text" as const }];
+  it("a list's values are split on commas, semicolons and new lines, trimmed; between keeps its two", () => {
+    expect(splitValues(" 512345, 47843910\n411111 ; ")).toEqual(["512345", "47843910", "411111"]);
+    expect(ruleOfDraft({ column: "card", when: "starts_with", text: "512345,\n47843910", to: "" })).toEqual({ column: "card", when: "starts_with", values: ["512345", "47843910"] });
+    expect(ruleOfDraft({ column: "amt", when: "between", text: " 1000 ", to: "5000" })).toEqual({ column: "amt", when: "between", values: ["1000", "5000"] });
+    expect(ruleOfDraft({ column: "card", when: "empty", text: "x", to: "" })).toEqual({ column: "card", when: "empty" });
   });
-  it("a rule on a column taken out of the table is a problem that names it", () => {
-    expect(leaveOutProblem([rule("auth_code")], ["card_number", "auth_code"])).toBeNull();
-    expect(leaveOutProblem([rule("auth_code")], ["card_number"])).toBe("auth_code isn't a column of the table any more: choose another column or remove the rule.");
+  it("a saved rule reads back as it was typed and saves the same", () => {
+    const rules = { keepOnly: [{ column: "tran_cde", when: "in" as const, values: ["1005", "1006"] }], leaveOut: [{ column: "amt", when: "between" as const, values: ["1", "9"] }] };
+    expect(ruleDraftOf(rules.keepOnly[0]!).text).toBe("1005, 1006");
+    expect(savedRowRules(rules)).toEqual(rules);
+    expect(rowRulesOf([], [])).toEqual({});
   });
-  it("Add a rule takes the first column without one, none once every column has one or at the most", () => {
-    expect(nextLeaveOutColumn([rule("a")], ["a", "b", "c"])).toBe("b");
-    expect(nextLeaveOutColumn([rule("a"), rule("b")], ["a", "b"])).toBeNull();
-    expect(nextLeaveOutColumn(Array.from({ length: 20 }, (_, i) => rule(`c${i}`)), ["x"])).toBeNull();
+  it("problems: a column taken out of the table, a value that doesn't fit", () => {
+    expect(ruleDraftProblem({ column: "gone", when: "empty", text: "", to: "" }, cols)).toBe("gone isn't a column of the table any more: choose another column or remove the rule.");
+    expect(ruleDraftProblem({ column: "amt", when: "gte", text: "abc", to: "" }, cols)).toBe("amt: abc isn't a number.");
+    expect(ruleDraftProblem({ column: "tran_cde", when: "in", text: "", to: "" }, cols)).toBe("tran_cde: give at least one value.");
+    expect(ruleDraftProblem({ column: "tran_cde", when: "in", text: "1005", to: "" }, cols)).toBeNull();
+  });
+  it("a new rule and a rule moved to another column keep what fits", () => {
+    expect(newRuleDraft(cols[0]!)).toEqual({ column: "tran_cde", when: "in", text: "", to: "" });
+    expect(newRuleDraft(cols[1]!).when).toBe("gte");
+    expect(withRuleColumn({ column: "amt", when: "between", text: "1", to: "2" }, cols[2]!)).toEqual({ column: "card", when: "in", text: "1", to: "2" });
+    expect(withRuleColumn({ column: "tran_cde", when: "empty", text: "", to: "" }, cols[1]!).when).toBe("empty");
   });
 });

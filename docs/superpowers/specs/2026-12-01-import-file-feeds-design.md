@@ -566,23 +566,32 @@ A file feed's mapping reads the file itself besides its rows, as `file.<key>` (`
   Report date, each with its expression); the Expression help lists them, one line each; a column named like one
   (`file_date`, `report_date`, `zip_member`, …) without a source is offered it in one press. A host feed offers none.
 
-## 21. Rows to leave out (owner, 8 Dec)
+## 21. Rows to load (owner, 8 Dec)
 
-MERCHTXNR01's QR rows have no auth code, its key has no other column that tells them apart, and only its card rows are
-reconciled: the owner chose to keep them out of the table at the feed, not only in the sources.
+MERCHTXNR01's QR rows have no auth code and its key has no other column that tells them apart; SCM5420H_01 prints many
+transaction codes and the recons read one; BIN lists come next. The owner asked for rules that keep or leave out rows,
+with several conditions, decided at the feed and not only in the sources.
 
-- **The setting.** `spec.leaveOut` (file feeds only): at most 20 rules, each a column of the table, once, `when: "empty"`
-  (NULL or only spaces after the mapping). Saved with the table and mapping (panel "Rows to leave out" under Table and
-  mapping); the save refuses a column the table doesn't have, and a rule without a table.
-- **In a run.** A mapped row a rule holds for is not loaded: it is left out before validation and before the dedupe key
-  is read, so two left-out rows of one key neither clash nor fail a required column. The check's sentence counts them
-  by reason ("2 left out (auth_code is empty)"); the date's row count stays the rows read.
+- **The setting.** Two lists on a file feed's spec (`import-row-rules.ts`), at most 20 rules each: `keepOnly` (a mapped
+  row is loaded only when every rule holds) and `leaveOut` (a row is left out when any rule holds). A rule is a column
+  of the table, a condition and its values: is empty / is not empty; is one of / is not one of; starts with / doesn't
+  start with (BINs of any length); ends with / doesn't end with; contains / doesn't contain (each a list of up to 500
+  values, any one counts); and, for a number or a date column only, is greater than / at least / less than / at most /
+  between. Text compares trimmed, in any case; numbers as numbers; dates as YYYY-MM-DD; an empty value or one that
+  isn't a number or date never holds for an order condition. Saved with the table and mapping (panel "Rows to load"
+  under Table and mapping); the save refuses a column the table doesn't have, an order condition on text, a value
+  that doesn't fit and a rule without a table.
+- **In a run.** A row the rules keep out is not loaded: it is left out before validation and before the dedupe key is
+  read, so rows the feed doesn't keep neither clash on the key nor fail a required column. The check's sentence counts
+  them by reason, in the rule's words ("2 left out (auth_code is empty)", "120 left out (tran_cde is not one of
+  1005)"); the date's row count stays the rows read.
 - **A date read again** compares only the rows kept: a row loaded before and now left out is marked deleted, as any
   row the file no longer gives. A file identical to the imported one is still skipped as before, so a rule added later
   reaches the dates already loaded only when they are revised (MERCHTXNR01's 414 QR rows of 1–8 Dec were removed by
   hand on 8 Dec; no source record held one).
-- **Preview a date** counts the rows the rules leave out over the whole file and lists only the kept ones as the table
+- **Preview a date** counts the rows the rules keep out over the whole file and lists only the kept ones as the table
   gets them.
-- Code: `leftOutBy` (`packages/shared/src/import-files.ts`), the run's load (`engine.ts`), `mapFileRows`
-  (`preview.ts`), `LeaveOutEditor` (`apps/web/src/features/imports/leave-out.tsx`); tests
-  `modules/imports/tests/integration/leave-out.test.ts`, `import-files.test.ts`, `file-model.test.ts`.
+- Code: `excludedBy`, `ruleProblem` (`packages/shared/src/import-row-rules.ts`), the run's load (`engine.ts`),
+  `mapFileRows` (`preview.ts`), the save check (`spec-check.ts`), `RowsToLoadEditor`
+  (`apps/web/src/features/imports/rows-to-load.tsx`); tests `modules/imports/tests/integration/rows-to-load.test.ts`,
+  `import-row-rules.test.ts`, `file-model.test.ts`.

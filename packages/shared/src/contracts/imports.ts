@@ -5,13 +5,14 @@ import {
 } from "../imports";
 import { parseCron } from "../cron";
 import {
-  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_DUE_DAYS_MIN, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, LEAVE_OUT_MAX, locationProblem, STG_FILE_TABLE_NAME,
+  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_DUE_DAYS_MIN, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
 } from "../import-files";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
 import { filterSelection } from "./filter-selection";
 import { categorySelection, ReconCategoryRef } from "./recon-categories";
 import { reportRowNames } from "../import-report";
+import { ROW_RULE_OPS, ROW_RULE_VALUE_MAX, ROW_RULE_VALUES_MAX, ROW_RULES_MAX, ruleShapeProblem } from "../import-row-rules";
 import { ImportReportCheckDto, ImportReportFormat, ImportReportTotalsResult } from "./import-report";
 import { ImportFilePackage, ImportZipDto, ImportZipMemberName, ImportZipPassword, ImportZipReadMemberDto } from "./import-zip";
 import { DetectDto, FileFormat } from "./sources";
@@ -82,10 +83,21 @@ export const ImportCodeRules = z.strictObject({
 });
 export type ImportCodeRules = z.infer<typeof ImportCodeRules>;
 
-/** A file feed's rows to leave out (leftOutBy): each a column of its table, once, left out when empty. */
-export const ImportLeaveOut = z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), when: z.literal("empty") })).max(LEAVE_OUT_MAX)
-  .refine((r) => new Set(r.map((x) => x.column)).size === r.length, "Each column once in the rows to leave out.");
-export type ImportLeaveOut = z.infer<typeof ImportLeaveOut>;
+/**
+ * One rule of a file feed's rows to load (import-row-rules.ts): a column of its table, a condition and its values (a
+ * list for "is one of", "starts with" …; one for "is at least" …; two for "is between"; none for "is empty").
+ */
+export const ImportRowRule = z.strictObject({
+  column: z.string().regex(COLUMN_NAME),
+  when: z.enum(ROW_RULE_OPS),
+  values: z.array(z.string().max(ROW_RULE_VALUE_MAX)).max(ROW_RULE_VALUES_MAX).optional(),
+}).superRefine((r, ctx) => {
+  // the shape of its values; the column's kind (numbers, dates) is checked on save, against the table
+  const p = ruleShapeProblem(r);
+  if (p) ctx.addIssue({ code: "custom", message: p });
+});
+export type ImportRowRule = z.infer<typeof ImportRowRule>;
+export const ImportRowRules = z.array(ImportRowRule).max(ROW_RULES_MAX);
 
 /** A target column's source in one query card: a CEL expression over `row`, `code` and `out`; "" = NULL. */
 export const ImportMapping = z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), expr: z.string().max(1000) })).max(200);
@@ -178,8 +190,10 @@ export const ImportFileFeedSpec = z.strictObject({
   read: ImportFileRead.optional(),
   table: ImportFileTable.optional(),
   mapping: ImportMapping.optional(),
-  /** Mapped rows not loaded: one whose column is empty (leftOutBy, under Table and mapping). */
-  leaveOut: ImportLeaveOut.optional(),
+  /** Rows to load (excludedBy, under Table and mapping): a mapped row is loaded only when every rule here holds … */
+  keepOnly: ImportRowRules.optional(),
+  /** … and no rule here does. */
+  leaveOut: ImportRowRules.optional(),
   schedule: z.strictObject({ crons: z.array(cronText).min(1).max(5), maxMinutes: z.number().int().min(5).max(240) }).optional(),
 });
 export type ImportFileFeedSpec = z.infer<typeof ImportFileFeedSpec>;
@@ -637,7 +651,7 @@ export const ImportPreviewDto = z.object({
   mapped: z.array(z.object({ values: z.record(z.string(), z.string().nullable()).nullable(), errors: z.array(z.string()) })),
   /** Rows the code rules keep out, grouped by reason, over every row read (a file feed: lines the format can't read). */
   unmapped: z.array(z.object({ reason: z.string(), rows: z.number().int() })),
-  /** A file feed: the rows its rows to leave out keep out, grouped by reason, over every row read (not among `mapped`). */
+  /** A file feed: the rows its rows to load keep out, grouped by reason, over every row read (not among `mapped`). */
   leftOut: z.array(z.object({ reason: z.string(), rows: z.number().int() })).optional(),
   /** A file feed: the file read (its path on the server, bytes, whether it was the copy kept from a run), else null. */
   file: z.object({ path: z.string(), size: z.number().int(), kept: z.boolean() }).nullable().optional(),

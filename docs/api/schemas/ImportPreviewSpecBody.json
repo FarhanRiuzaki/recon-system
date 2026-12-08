@@ -1507,6 +1507,52 @@
                 "additionalProperties": false
               }
             },
+            "keepOnly": {
+              "maxItems": 20,
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "column": {
+                    "type": "string",
+                    "pattern": "^[a-z][a-z0-9_]{0,62}$"
+                  },
+                  "when": {
+                    "type": "string",
+                    "enum": [
+                      "empty",
+                      "not_empty",
+                      "in",
+                      "not_in",
+                      "starts_with",
+                      "not_starts_with",
+                      "ends_with",
+                      "not_ends_with",
+                      "contains",
+                      "not_contains",
+                      "gt",
+                      "gte",
+                      "lt",
+                      "lte",
+                      "between"
+                    ]
+                  },
+                  "values": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 100
+                    }
+                  }
+                },
+                "required": [
+                  "column",
+                  "when"
+                ],
+                "additionalProperties": false
+              }
+            },
             "leaveOut": {
               "maxItems": 20,
               "type": "array",
@@ -1519,7 +1565,31 @@
                   },
                   "when": {
                     "type": "string",
-                    "const": "empty"
+                    "enum": [
+                      "empty",
+                      "not_empty",
+                      "in",
+                      "not_in",
+                      "starts_with",
+                      "not_starts_with",
+                      "ends_with",
+                      "not_ends_with",
+                      "contains",
+                      "not_contains",
+                      "gt",
+                      "gte",
+                      "lt",
+                      "lte",
+                      "between"
+                    ]
+                  },
+                  "values": {
+                    "maxItems": 500,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 100
+                    }
                   }
                 },
                 "required": [

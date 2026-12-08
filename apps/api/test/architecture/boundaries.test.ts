@@ -32,7 +32,7 @@ const RAW_SQL_OK: Record<string, string> = {
   "src/modules/imports/tests/integration/report-feeds.test.ts": "reads of the staging table and history a report feed wrote (staging is not the app's database)",
   "src/modules/imports/tests/integration/packages.test.ts": "reads of the staging tables and history zip package feeds wrote (staging is not the app's database)",
   "src/modules/imports/tests/integration/file-values.test.ts": "reads of the staging tables file feeds wrote with their file values (staging is not the app's database)",
-  "src/modules/imports/tests/integration/leave-out.test.ts": "reads of the staging table a file feed with rows to leave out wrote (staging is not the app's database)",
+  "src/modules/imports/tests/integration/rows-to-load.test.ts": "reads of the staging table a file feed with rows to load wrote (staging is not the app's database)",
   "src/modules/imports/tests/integration/preview.test.ts": "a host feed's queries sent to the HISTORY_TLHIST stand-in (a source database, not ours) and the refused ones the SELECT check must stop",
   "src/modules/imports/tests/unit/monitor.test.ts": "source specs' SELECTs (text a source database runs, stored in a spec, never sent to ours) that Import Monitoring's readsTable matches against a feed's table",
   "src/modules/imports/tests/integration/monitoring.test.ts": "a snapshot source's SELECT in its spec (text a source database runs, never sent to ours), matched by Import Monitoring",

@@ -1,7 +1,8 @@
-// A file feed's rows to leave out (owner, 8 Dec: MERCHTXNR's QR rows have no auth code): a mapped row whose rule
-// column is empty isn't loaded, in a run and in Preview a date, before validation and the dedupe key (two left-out rows
-// of one key don't clash), counted in the check's sentence; a date read again marks such a row loaded before as
-// deleted; a rule on a column the table doesn't have, or a column twice, is refused on save.
+// A file feed's rows to load (owner, 8 Dec: MERCHTXNR's QR rows have no auth code; SCM5420H_01 prints many codes; BIN
+// lists): a mapped row a leave-out rule holds for, or a keep rule doesn't, isn't loaded, in a run and in Preview a date,
+// before validation and the dedupe key (two left-out rows of one key don't clash), counted by reason in the check's
+// sentence; a date read again marks such a row loaded before as deleted; keep rules, a BIN list and a number range;
+// a rule on a column the table doesn't have, a number condition on text or a value that doesn't fit is refused on save.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -52,9 +53,9 @@ beforeEach(async () => {
 const ftpConn = () => ({ engine: "ftp", host: "127.0.0.1", port: ftp.port, user: "feed", tls: false, auth: "password", connectTimeoutSeconds: 5, password: "secret", hostKey: null });
 const err = async (r: Response) => ((await r.json()) as { error: { code: string; message: string } }).error;
 const checks = (feedId: string) => db.select().from(importChecks).where(eq(importChecks.feedId, feedId)).orderBy(asc(importChecks.at), asc(importChecks.id));
-const spec = (leaveOut?: ImportFileFeedSpec["leaveOut"]): ImportFileFeedSpec => ({
+const spec = (leaveOut?: ImportFileFeedSpec["leaveOut"], keepOnly?: ImportFileFeedSpec["keepOnly"]): ImportFileFeedSpec => ({
   kind: "file", historySource: KAI.historySource, startDate: "2026-11-01", due: KAI.due, location: { ...KAI.location, readySeconds: 0 }, read: KAI.read,
-  table: KAI.table, mapping: KAI.mapping, schedule: KAI.schedule, ...(leaveOut ? { leaveOut } : {}),
+  table: KAI.table, mapping: KAI.mapping, schedule: KAI.schedule, ...(leaveOut ? { leaveOut } : {}), ...(keepOnly ? { keepOnly } : {}),
 });
 const ISSUER = [{ column: "issuer", when: "empty" as const }];
 async function feedOf(s: ImportFileFeedSpec): Promise<FeedRow> {
@@ -75,7 +76,7 @@ const lines = (third = "") => [
   `20261102 09:15:00;KAI RTS 4.0;${third || "MEGA"};1213675062780;125000`,
 ].join("\r\n");
 
-describe("rows to leave out", () => {
+describe("rows to load", () => {
   it("a run leaves out the rows whose column is empty, before validation and the dedupe key, and says how many", async () => {
     await ftp.put(`20261102/${NAME}`, lines());
     const f = await feedOf(spec(ISSUER));
@@ -118,13 +119,39 @@ describe("rows to leave out", () => {
     expect(c.message).toContain("1 left out (issuer is empty)");
   });
 
-  it("a rule on a column the table doesn't have, or a column twice, is refused on save", async () => {
-    const stray = await call("POST", "/v1/imports/feeds", { token: sa, body: { name: "KAI biller", spec: spec([{ column: "auth_code", when: "empty" }]) } });
-    expect([stray.status, (await err(stray)).message]).toEqual([400, "Rows to leave out: auth_code isn't a column of the table."]);
-    const twice = await call("POST", "/v1/imports/feeds", { token: sa, body: { name: "KAI biller", spec: spec([...ISSUER, ...ISSUER]) } });
-    expect(twice.status).toBe(400);
+  it("keep rules: only rows where every one holds; a BIN list and a number range; the reason says which didn't", async () => {
+    await ftp.put(`20261102/${NAME}`, [
+      "20261102 09:15:00;KAI RTS 4.0;MEGA;5123450000000001;125000",
+      "20261102 09:16:00;KAI RTS 4.0;MEGA;4784391000000002;2000000",
+      "20261102 09:17:00;KAI RTS 4.0;MEGA;4111110000000003;125000",
+      "20261102 09:18:00;KAI RTS 4.0;MEGA;5123450000000004;50",
+    ].join("\r\n"));
+    const f = await feedOf(spec(undefined, [{ column: "ref_id", when: "starts_with", values: ["512345", "47843910"] }, { column: "amount", when: "between", values: ["1000", "5000000"] }]));
+    expect(await processDate(db, f, D, manual)).toBe("SUCCESS");
+    expect(await live()).toEqual(["4784391000000002", "5123450000000001"]);
+    expect((await checks(f.id))[0]!.message).toContain("1 left out (ref_id doesn't start with 512345 or 47843910), 1 left out (amount is not between 1000 and 5000000)");
+  });
+
+  it("leave-out rules beside keep ones: a code list", async () => {
+    await ftp.put(`20261102/${NAME}`, lines());
+    const f = await feedOf(spec([{ column: "remark", when: "in", values: ["kai qr"] }], [{ column: "issuer", when: "not_empty" }]));
+    expect(await processDate(db, f, D, manual)).toBe("SUCCESS");
+    expect(await live()).toEqual(["1213675062780"]);
+    expect((await checks(f.id))[0]!.message).toContain("2 left out (issuer is empty)");
+  });
+
+  it("a rule on a column the table doesn't have, a number condition on text, a value that doesn't fit, or no table is refused on save", async () => {
+    const post = (s: ImportFileFeedSpec) => call("POST", "/v1/imports/feeds", { token: sa, body: { name: "KAI biller", spec: s } });
+    const stray = await post(spec([{ column: "auth_code", when: "empty" }]));
+    expect([stray.status, (await err(stray)).message]).toEqual([400, "Rows to load: auth_code isn't a column of the table."]);
+    const onText = await post(spec(undefined, [{ column: "issuer", when: "gt", values: ["1"] }]));
+    expect([onText.status, (await err(onText)).message]).toEqual([400, "Rows to load: issuer: is greater than compares numbers or dates, and issuer is text."]);
+    const notNumber = await post(spec(undefined, [{ column: "amount", when: "gte", values: ["1,000"] }]));
+    expect([notNumber.status, (await err(notNumber)).message]).toEqual([400, "Rows to load: amount: 1,000 isn't a number."]);
+    const noValue = await post(spec([{ column: "remark", when: "in", values: [] }]));
+    expect(noValue.status).toBe(400);
     const { table: _t, mapping: _m, ...bare } = spec(ISSUER);
-    const noTable = await call("POST", "/v1/imports/feeds", { token: sa, body: { name: "KAI biller", spec: bare } });
-    expect([noTable.status, (await err(noTable)).message]).toEqual([400, "Rows to leave out: define the target table first."]);
+    const noTable = await post(bare);
+    expect([noTable.status, (await err(noTable)).message]).toEqual([400, "Rows to load: define the target table first."]);
   });
 });

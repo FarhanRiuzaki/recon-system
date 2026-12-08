@@ -6,7 +6,7 @@
 // edited, and the staging table itself (Create, Adopt, revisions, Add a column), shared with host feeds.
 import { useQueryClient } from "@tanstack/react-query";
 import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
-import type { LeaveOutRule } from "@starterkit/shared/import-files";
+import { ruleKindOf } from "@starterkit/shared/import-row-rules";
 import { type FormEvent, useState } from "react";
 import { BlockedButton, ErrorSummary, FormFooter, Notice, Panel } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
@@ -17,11 +17,11 @@ import { canonicalJson } from "@starterkit/shared/imports";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl } from "./feed-api";
-import { leaveOutOf, leaveOutProblem } from "./file-model";
+import { type RuleColumn, type RuleDraft, ruleDraftOf, ruleDraftProblem, rowRulesOf, savedRowRules } from "./file-model";
 import { FilePreview } from "./file-preview";
 import type { FileFeed } from "./import-model";
 import { LeaveGuard } from "./leave-guard";
-import { LeaveOutEditor } from "./leave-out";
+import { RowsToLoadEditor } from "./rows-to-load";
 import { TableMappingEditor } from "./table-columns-editor";
 import { StagingTable } from "./table-mapping-tab";
 import { errorLabels, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, readTypes, type TableDraft, validateDraft } from "./table-model";
@@ -38,20 +38,22 @@ export function FileTableTab({ feed }: { feed: FileFeed }) {
   const [reveal, setReveal] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [initialRules] = useState<LeaveOutRule[]>(() => feed.spec.leaveOut ?? []);
-  const [rules, setRules] = useState<LeaveOutRule[]>(initialRules);
+  // rows to load: keep only / leave out, as typed
+  const [initialRules] = useState(() => ({ keep: (feed.spec.keepOnly ?? []).map(ruleDraftOf), out: (feed.spec.leaveOut ?? []).map(ruleDraftOf) }));
+  const [keep, setKeep] = useState<RuleDraft[]>(initialRules.keep);
+  const [out, setOut] = useState<RuleDraft[]>(initialRules.out);
   const columns = feed.spec.read?.columns ?? [];
-  const tableColumns = draft.rows.map((r) => r.name.trim()).filter(Boolean);
-  const rulesChanged = canonicalJson(rules) !== canonicalJson(feed.spec.leaveOut ?? []);
-  const dirty = canonicalJson(fileDrafted(draft)) !== canonicalJson(fileSaved(feed.spec)) || rulesChanged;
-  const edited = canonicalJson(fileDrafted(draft)) !== canonicalJson(fileDrafted(initial)) || canonicalJson(rules) !== canonicalJson(initialRules);
+  const ruleColumns: RuleColumn[] = draft.rows.filter((r) => r.name.trim()).map((r) => ({ name: r.name.trim(), kind: ruleKindOf(r.type) }));
+  const rules = canonicalJson(rowRulesOf(keep, out));
+  const dirty = canonicalJson(fileDrafted(draft)) !== canonicalJson(fileSaved(feed.spec)) || rules !== canonicalJson(savedRowRules(feed.spec));
+  const edited = canonicalJson(fileDrafted(draft)) !== canonicalJson(fileDrafted(initial)) || rules !== canonicalJson(rowRulesOf(initialRules.keep, initialRules.out));
   const problems = validateDraft(draft, [FILE_CARD], "file");
-  const rulesProblem = leaveOutProblem(rules, tableColumns);
+  const rulesProblem = [...keep, ...out].some((r) => ruleDraftProblem(r, ruleColumns) !== null);
   const shown = checked ? problems : {};
-  /** The spec as edited: the table and mapping of the draft, and the rows to leave out. */
+  /** The spec as edited: the table and mapping of the draft, and the rows to load. */
   const edit = (): ImportFileFeedSpec => {
-    const { leaveOut: _l, ...spec } = fileSpecWithDraft(feed.spec, draft);
-    return { ...spec, ...leaveOutOf(rules) };
+    const { keepOnly: _k, leaveOut: _l, ...spec } = fileSpecWithDraft(feed.spec, draft);
+    return { ...spec, ...rowRulesOf(keep, out) };
   };
 
   async function save(e: FormEvent) {
@@ -83,15 +85,15 @@ export function FileTableTab({ feed }: { feed: FileFeed }) {
               fixed={fixed} readOnly={!manage} idPrefix="ftm" kind="file" />
           </div>
         </Panel>
-        <Panel title="Rows to leave out" description="A mapped row whose column is empty isn't loaded. It is left out before the dedupe key is read; a date read again marks such a row loaded before as deleted.">
-          <LeaveOutEditor rules={rules} columns={tableColumns} onChange={setRules} readOnly={!manage} error={checked ? rulesProblem : null} idPrefix="ftm-leave" />
+        <Panel title="Rows to load" description="Which mapped rows the table gets, by rules on its columns: a code list, BINs, an amount range. A row left out isn't loaded and isn't read for the dedupe key; a date read again marks such a row loaded before as deleted.">
+          <RowsToLoadEditor keep={keep} out={out} columns={ruleColumns} onChange={(k, o) => { setKeep(k); setOut(o); }} readOnly={!manage} checked={checked} idPrefix="ftm-rows" />
         </Panel>
         {manage && (
           <div className="grid gap-3">
             {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
             <FormFooter sticky={false}
               primary={<BlockedButton type="submit" reason={dirty ? null : "Nothing changed yet."} disabled={busy} aria-busy={busy || undefined}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Save table and mapping</BlockedButton>}
-              cancel={edited ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setDraft(initial); setRules(initialRules); setChecked(false); setError(null); }}>Discard changes</Button> : undefined} />
+              cancel={edited ? <Button type="button" variant="ghost" disabled={busy} onClick={() => { setDraft(initial); setKeep(initialRules.keep); setOut(initialRules.out); setChecked(false); setError(null); }}>Discard changes</Button> : undefined} />
           </div>
         )}
       </form>

@@ -6,7 +6,8 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { ImportFilePackage } from "@starterkit/shared/contracts/import-zip";
 import type { ImportFeedSpec, ImportFileConnectionTyped, ImportFileFeedSpec, ImportFileLocation, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
-import { leftOutBy, SOURCE_MEMBER } from "@starterkit/shared/import-files";
+import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
+import { excludedBy, hasRowRules, ruleKinds } from "@starterkit/shared/import-row-rules";
 import { PREVIEW_COUNT_CAP, PREVIEW_ROWS } from "@starterkit/shared/imports";
 import { ApiError, tooManyAttempts } from "../../kernel/errors";
 import { log } from "../../kernel/log";
@@ -201,18 +202,19 @@ async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, 
 
 /**
  * A file's rows mapped as a run maps them: the first PREVIEW_ROWS the table would get (a row left out isn't one) with
- * each one's problems, and, over every row read, those the feed's rows to leave out keep out, by reason. `tag`: a
+ * each one's problems, and, over every row read, those the feed's rows to load keep out, by reason. `tag`: a
  * package taking every member, whose rows say their member (source_member).
  */
 function mapFileRows(spec: ImportFileFeedSpec, compiled: CompiledMapping, rows: readonly { raw: Raw; file: FileValues; member?: string }[], tag: boolean) {
-  const rules = spec.leaveOut?.length ? spec.leaveOut : undefined;
+  const rules = hasRowRules(spec) ? { keepOnly: spec.keepOnly, leaveOut: spec.leaveOut } : undefined;
+  const kinds = ruleKinds(spec.table?.columns ?? []);
   const mapped: ImportPreviewDto["mapped"] = [];
   const left = new Map<string, number>();
   // without rules only the rows shown are mapped; with them every row, to count what they keep out
   for (const { raw, file, member } of rules ? rows : rows.slice(0, PREVIEW_ROWS)) {
     const m = mapRow(raw, null, compiled, file);
     if ("values" in m) {
-      const out = leftOutBy(m.values, rules);
+      const out = excludedBy(m.values, rules, kinds);
       if (out) { left.set(out, (left.get(out) ?? 0) + 1); continue; }
       if (mapped.length < PREVIEW_ROWS) mapped.push({ values: tag && member !== undefined ? { ...m.values, [SOURCE_MEMBER]: member } : m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] });
     } else if (mapped.length < PREVIEW_ROWS) mapped.push({ values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });
