@@ -3,7 +3,7 @@ import type { ImportFileFeedSpec } from "@starterkit/shared/contracts/imports";
 import { billerFileParts } from "@starterkit/shared/import-files";
 import {
   columnsFromDetect, connectionBody, connectionDirty, connectionDraftOf, connectionProblems, dueDayText, fileSpecWith, invalidNames, LOCATION_DEFAULT, locationDraftOf, locationExample, locationOf, locationProblems, lookAt,
-  keepsReading, memberExample, namesAfter, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
+  keepsReading, leaveOutOf, leaveOutProblem, memberExample, namesAfter, nextLeaveOutColumn, readProblems, testBody, typedConnection, withEngine, zipPasswordProblem,
 } from "./file-model";
 import { billerLayout, EMPTY_DRAFT, FILE_CARD, fileDraftOf, fileDrafted, fileSaved, fileSpecWithDraft, validateDraft } from "./table-model";
 
@@ -148,5 +148,22 @@ describe("the columns' names as the reading changes", () => {
     // a fixed-length reading keeps its hand-set column starts on a sample detection cuts otherwise
     expect(keepsReading({ format: fixed([1, 5, 9]), columns: ["a", "b", "c"] }, fixed([1, 9]), 2)).toBe(true);
     expect(keepsReading({ format: fixed([1, 5, 9]), columns: ["a", "b", "c"] }, { ...fixed([1, 9]), header: true }, 2)).toBe(false);
+  });
+});
+
+describe("rows to leave out (owner, 8 Dec)", () => {
+  const rule = (column: string) => ({ column, when: "empty" as const });
+  it("no rules save as no key; rules as they are", () => {
+    expect(leaveOutOf([])).toEqual({});
+    expect(leaveOutOf([rule("auth_code")])).toEqual({ leaveOut: [rule("auth_code")] });
+  });
+  it("a rule on a column taken out of the table is a problem that names it", () => {
+    expect(leaveOutProblem([rule("auth_code")], ["card_number", "auth_code"])).toBeNull();
+    expect(leaveOutProblem([rule("auth_code")], ["card_number"])).toBe("auth_code isn't a column of the table any more: choose another column or remove the rule.");
+  });
+  it("Add a rule takes the first column without one, none once every column has one or at the most", () => {
+    expect(nextLeaveOutColumn([rule("a")], ["a", "b", "c"])).toBe("b");
+    expect(nextLeaveOutColumn([rule("a"), rule("b")], ["a", "b"])).toBeNull();
+    expect(nextLeaveOutColumn(Array.from({ length: 20 }, (_, i) => rule(`c${i}`)), ["x"])).toBeNull();
   });
 });

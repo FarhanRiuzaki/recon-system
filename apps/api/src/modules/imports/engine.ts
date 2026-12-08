@@ -13,7 +13,7 @@ import { and, eq, inArray, sql, TransactionRollbackError } from "drizzle-orm";
 import type { ImportReportTotalsResult } from "@starterkit/shared/contracts/import-report";
 import type { ImportCodeRules, ImportDbFeedSpec, ImportFeedSpec, ImportFileFeedSpec, ImportMapping } from "@starterkit/shared/contracts/imports";
 import type { ImportZipReadMemberDto } from "@starterkit/shared/contracts/import-zip";
-import { FILE_ENGINE_LABEL, packageFileName, SOURCE_MEMBER, ZIP_MEMBERS_KEPT } from "@starterkit/shared/import-files";
+import { FILE_ENGINE_LABEL, leftOutBy, packageFileName, SOURCE_MEMBER, ZIP_MEMBERS_KEPT } from "@starterkit/shared/import-files";
 import { CONNECTION_FAILED, FILE_CHANGED, HEARTBEAT_STALE_SECONDS, KEY_CLASHES_MAX, MONITOR_DAYS } from "@starterkit/shared/imports";
 import { lastRun, parseCron } from "@starterkit/shared/cron";
 import { appDate, shiftDate } from "@starterkit/ui/lib/format";
@@ -115,9 +115,11 @@ async function check(on: Tx, feed: FeedRow, date: string, o: RunOpts, result: "n
 /** What a load or a revision did, as the check row and its sentence say it. */
 /** `restored`: a first load's keys found deleted under another date and brought back into this one (a revision counts them in its own). */
 /** `dates`: the date columns' earliest and latest values among the mapped rows (dateSpans: information only). */
-type Loaded = Counts & { revision: Revision | null; restored: number; dates?: DateSpan[] };
+/** `leftOut`: a file feed's rows its rows to leave out kept out, by reason (none: an empty list). */
+type Loaded = Counts & { revision: Revision | null; restored: number; dates?: DateSpan[]; leftOut?: { reason: string; rows: number }[] };
 function loadedText(c: Loaded, rerun: boolean): string {
-  const tail = `${c.duplicateInFile} duplicate in the batch, ${c.alreadyInDb} already in the table${rerun ? "; rerun as asked" : ""}.`;
+  const left = c.leftOut?.length ? `; ${c.leftOut.map((l) => `${l.rows} left out (${l.reason})`).join(", ")}` : "";
+  const tail = `${c.duplicateInFile} duplicate in the batch, ${c.alreadyInDb} already in the table${left}${rerun ? "; rerun as asked" : ""}.`;
   const r = c.revision;
   if (!r) return c.restored ? `${c.restored} brought back (marked deleted under another date); ${tail}` : tail;
   const updated = `${r.updated} updated${r.restored ? ` (${r.restored} brought back)` : ""}`;
@@ -410,6 +412,9 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
     await st.transaction(async (tx) => {
       if (o.dryRun) await tx.execute(sql`SET TRANSACTION READ ONLY`);
       const problems = new Map<string, number>();
+      // a file feed's rows to leave out: not loaded, counted by reason, before validation and the dedupe key
+      const leaveOut = spec.kind === "file" ? spec.leaveOut : undefined;
+      const leftOut = new Map<string, number>();
       const invalid: string[] = [];
       const mapped: Record<string, string | null>[] = [];
       /** Each mapped row's member (a package's card), by index. */
@@ -425,6 +430,8 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
           const m = mapRow(raw, got.codeRules, compiled, file);
           if ("unmapped" in m) { problems.set(m.unmapped, (problems.get(m.unmapped) ?? 0) + 1); continue; }
           if ("error" in m) { invalid.push(where + m.error); continue; }
+          const out = leftOutBy(m.values, leaveOut);
+          if (out) { leftOut.set(out, (leftOut.get(out) ?? 0) + 1); continue; }
           const errors = validateRow(m.values, table);
           if (errors.length) { invalid.push(where + errors.join("; ")); continue; }
           mapped.push(withMember ? { ...m.values, [SOURCE_MEMBER]: card.name } : m.values);
@@ -480,11 +487,12 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
       const prepared = await revisionsReady(tx, table.name);
       if (revision && !prepared) throw new ImportFailure(PREPARE_FIRST);
       const duplicateInFile = mapped.length - unique.length;
+      const left = [...leftOut].map(([reason, rows]) => ({ reason, rows }));
       // every stamp this load writes: the writer's clock now, under the writer lock (not the transaction's start)
       const stamp = o.dryRun ? null : await writeStamp(tx);
       if (revision) {
         const r = await revise(tx, target, unique, earlier, o.dryRun ? null : historyId, stamp, QUIET);
-        const counts: Loaded = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: r.updated + r.deleted, revision: r, restored: 0, dates };
+        const counts: Loaded = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: r.updated + r.deleted, revision: r, restored: 0, dates, leftOut: left };
         if (!o.dryRun && !o.mustRecord && r.inserted + r.updated + r.deleted === 0) {
           noChange = new NotWritten("No change: the source gives the same rows as the imported version. Nothing was written.", "no_change", counts);
           tx.rollback();
@@ -494,11 +502,11 @@ async function load(st: Tx, spec: ImportFeedSpec, got: Got, date: string, histor
         // a first load as revise does it (the date holds no row): a key marked deleted under another date is brought
         // back into this one, as a revision would, instead of skipped and left deleted
         const r = await revise(tx, target, unique, earlier, o.dryRun ? null : historyId, stamp, QUIET);
-        result = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: 0, revision: null, restored: r.restored };
+        result = { totalRows: total, insertedRows: r.inserted, duplicateInFile, alreadyInDb: r.alreadyInDb, replacedRows: 0, revision: null, restored: r.restored, leftOut: left };
       } else {
         const existing = await existingKeys(tx, target, unique.map((v) => keyOf(keyed, v)), earlier);
         const fresh = unique.filter((_, i) => !existing.has(i));
-        result = { totalRows: total, insertedRows: o.dryRun ? fresh.length : await insertRows(tx, target, fresh, historyId!, stamp), duplicateInFile, alreadyInDb: existing.size, replacedRows: 0, revision: null, restored: 0 };
+        result = { totalRows: total, insertedRows: o.dryRun ? fresh.length : await insertRows(tx, target, fresh, historyId!, stamp), duplicateInFile, alreadyInDb: existing.size, replacedRows: 0, revision: null, restored: 0, leftOut: left };
       }
       if (o.dryRun) { tx.rollback(); return; }
       await markImported(tx, historyId!, spec.historySource, got.key, result);

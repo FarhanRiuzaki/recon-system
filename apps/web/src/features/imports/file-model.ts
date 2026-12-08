@@ -8,7 +8,7 @@ import type {
 } from "@starterkit/shared/contracts/imports";
 import type { FileFormat } from "@starterkit/shared/contracts/sources";
 import {
-  FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, locationProblem, memberPatternProblem, resolveLocation, resolveMember,
+  FILE_COLUMN_NAME, FILE_DEFAULT_PORT, FILE_READY_SECONDS, FILE_READY_SECONDS_MAX, type FileEngine, HOST_KEY_FINGERPRINT, LEAVE_OUT_MAX, type LeaveOutRule, locationProblem, memberPatternProblem, resolveLocation, resolveMember,
   ZIP_PASSWORD_MAX, type ZipTake,
 } from "@starterkit/shared/import-files";
 import { canonicalJson } from "@starterkit/shared/imports";
@@ -271,3 +271,16 @@ export function fileSpecWith(spec: ImportFileFeedSpec, parts: { location?: Impor
   const read = parts.read === undefined ? r : parts.read ?? undefined;
   return { ...rest, ...(location ? { location } : {}), ...(read ? { read } : {}) };
 }
+
+// ---- Rows to leave out (owner, 8 Dec)
+
+/** The rules as the spec saves them: none = no key (a feed without rules saves as one that never had them). */
+export const leaveOutOf = (rules: readonly LeaveOutRule[]): Pick<ImportFileFeedSpec, "leaveOut"> => (rules.length ? { leaveOut: [...rules] } : {});
+/** Why the rules can't be saved against the table's columns as edited (a rule on a column taken out of the table), or null. */
+export function leaveOutProblem(rules: readonly LeaveOutRule[], columns: readonly string[]): string | null {
+  const gone = rules.find((r) => !columns.includes(r.column));
+  return gone ? `${gone.column} isn't a column of the table any more: choose another column or remove the rule.` : null;
+}
+/** The first table column no rule names yet, for Add a rule (null: every column has one, or the rules are at their most). */
+export const nextLeaveOutColumn = (rules: readonly LeaveOutRule[], columns: readonly string[]): string | null =>
+  rules.length >= LEAVE_OUT_MAX ? null : columns.find((c) => !rules.some((r) => r.column === c)) ?? null;

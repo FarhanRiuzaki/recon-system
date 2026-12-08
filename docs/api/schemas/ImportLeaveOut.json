@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ImportLeaveOut",
+  "maxItems": 20,
+  "type": "array",
+  "items": {
+    "type": "object",
+    "properties": {
+      "column": {
+        "type": "string",
+        "pattern": "^[a-z][a-z0-9_]{0,62}$"
+      },
+      "when": {
+        "type": "string",
+        "const": "empty"
+      }
+    },
+    "required": [
+      "column",
+      "when"
+    ],
+    "additionalProperties": false
+  }
+}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { batchDateTerm, billerFileParts, defaultFileHistorySource, dueOnItsDate, latestBatchDate, isZipName, locationProblem, memberPatternProblem, nameMatches, packageFileName, resolveLocation, resolveMember, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
+import { batchDateTerm, billerFileParts, defaultFileHistorySource, dueOnItsDate, latestBatchDate, isZipName, leftOutBy, locationProblem, memberPatternProblem, nameMatches, packageFileName, resolveLocation, resolveMember, rowRef, STG_FILE_TABLE_NAME } from "./import-files";
 
 describe("a file feed's location (spec 2026-12-01 §5)", () => {
   it("date tokens take the File date (the date in the file's name, no offset), in any order of yyyy, yy, MM, dd and separators", () => {
@@ -89,5 +89,21 @@ describe("a feed's latest date (owner, 2 Dec: a file feed may be due on its own 
     expect(latestBatchDate({ kind: "db_host", due: due(0) }, "2026-12-02")).toBe("2026-12-01");
     expect([dueOnItsDate({ kind: "file", due: due(0) }), dueOnItsDate({ kind: "file", due: due(1) }), dueOnItsDate({ kind: "db_host", due: due(0) })]).toEqual([true, false, false]);
     expect(billerFileParts("kai").due.days).toBe(1);
+  });
+});
+
+describe("rows to leave out (owner, 8 Dec)", () => {
+  const rules = [{ column: "auth_code", when: "empty" as const }];
+  it("a row whose rule column is NULL, missing or only spaces is left out, with the column named", () => {
+    for (const v of [null, undefined, "", "   "]) expect(leftOutBy({ auth_code: v, card: "1" }, rules)).toBe("auth_code is empty");
+    expect(leftOutBy({ card: "1" }, rules)).toBe("auth_code is empty");
+  });
+  it("a row with a value, or a feed without rules, is loaded", () => {
+    expect(leftOutBy({ auth_code: " 012345 " }, rules)).toBeNull();
+    expect(leftOutBy({ auth_code: null }, undefined)).toBeNull();
+    expect(leftOutBy({ auth_code: null }, [])).toBeNull();
+  });
+  it("the first rule that holds names the reason", () => {
+    expect(leftOutBy({ a: "x", b: null, c: null }, [{ column: "a", when: "empty" }, { column: "b", when: "empty" }, { column: "c", when: "empty" }])).toBe("b is empty");
   });
 });

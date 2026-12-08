@@ -5,7 +5,7 @@ import {
 } from "../imports";
 import { parseCron } from "../cron";
 import {
-  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_DUE_DAYS_MIN, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, locationProblem, STG_FILE_TABLE_NAME,
+  FEED_KINDS, FILE_COLUMN_NAME, FILE_COLUMNS_MAX, FILE_DUE_DAYS_MAX, FILE_DUE_DAYS_MIN, FILE_ENGINES, FILE_PATH_MAX, FILE_READY_SECONDS_MAX, HOST_KEY_FINGERPRINT, LEAVE_OUT_MAX, locationProblem, STG_FILE_TABLE_NAME,
 } from "../import-files";
 import { IMPORT_CHECK_SORTS, IMPORT_FEED_SORTS, IMPORT_HISTORY_SORTS, IMPORT_MONITOR_FEED_SORTS, IMPORT_MONITOR_RECON_SORTS, IMPORT_RUN_SORTS } from "../paging";
 import { ListQuery, sortParam } from "./common";
@@ -81,6 +81,11 @@ export const ImportCodeRules = z.strictObject({
   })).max(200),
 });
 export type ImportCodeRules = z.infer<typeof ImportCodeRules>;
+
+/** A file feed's rows to leave out (leftOutBy): each a column of its table, once, left out when empty. */
+export const ImportLeaveOut = z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), when: z.literal("empty") })).max(LEAVE_OUT_MAX)
+  .refine((r) => new Set(r.map((x) => x.column)).size === r.length, "Each column once in the rows to leave out.");
+export type ImportLeaveOut = z.infer<typeof ImportLeaveOut>;
 
 /** A target column's source in one query card: a CEL expression over `row`, `code` and `out`; "" = NULL. */
 export const ImportMapping = z.array(z.strictObject({ column: z.string().regex(COLUMN_NAME), expr: z.string().max(1000) })).max(200);
@@ -173,6 +178,8 @@ export const ImportFileFeedSpec = z.strictObject({
   read: ImportFileRead.optional(),
   table: ImportFileTable.optional(),
   mapping: ImportMapping.optional(),
+  /** Mapped rows not loaded: one whose column is empty (leftOutBy, under Table and mapping). */
+  leaveOut: ImportLeaveOut.optional(),
   schedule: z.strictObject({ crons: z.array(cronText).min(1).max(5), maxMinutes: z.number().int().min(5).max(240) }).optional(),
 });
 export type ImportFileFeedSpec = z.infer<typeof ImportFileFeedSpec>;
@@ -630,6 +637,8 @@ export const ImportPreviewDto = z.object({
   mapped: z.array(z.object({ values: z.record(z.string(), z.string().nullable()).nullable(), errors: z.array(z.string()) })),
   /** Rows the code rules keep out, grouped by reason, over every row read (a file feed: lines the format can't read). */
   unmapped: z.array(z.object({ reason: z.string(), rows: z.number().int() })),
+  /** A file feed: the rows its rows to leave out keep out, grouped by reason, over every row read (not among `mapped`). */
+  leftOut: z.array(z.object({ reason: z.string(), rows: z.number().int() })).optional(),
   /** A file feed: the file read (its path on the server, bytes, whether it was the copy kept from a run), else null. */
   file: z.object({ path: z.string(), size: z.number().int(), kept: z.boolean() }).nullable().optional(),
   /** A file feed that couldn't read the date (no file yet, several files): why; null otherwise. */

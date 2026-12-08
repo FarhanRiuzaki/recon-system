@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { and, eq } from "drizzle-orm";
 import type { ImportFilePackage } from "@starterkit/shared/contracts/import-zip";
 import type { ImportFeedSpec, ImportFileConnectionTyped, ImportFileFeedSpec, ImportFileLocation, ImportPreviewDto } from "@starterkit/shared/contracts/imports";
-import { SOURCE_MEMBER } from "@starterkit/shared/import-files";
+import { leftOutBy, SOURCE_MEMBER } from "@starterkit/shared/import-files";
 import { PREVIEW_COUNT_CAP, PREVIEW_ROWS } from "@starterkit/shared/imports";
 import { ApiError, tooManyAttempts } from "../../kernel/errors";
 import { log } from "../../kernel/log";
@@ -14,7 +14,7 @@ import { type Ctx, RateLimiter, retryText } from "../auth";
 import { ConnectorError, within } from "../ingest";
 import { connectorOf, hostCredential } from "./connections";
 import { contentHash } from "./hash";
-import { compileAll, fileValues, mapRow } from "./mapping";
+import { compileAll, type CompiledMapping, type FileValues, fileValues, mapRow, type Raw } from "./mapping";
 import { validateRow } from "./rules";
 import { readDate } from "./source";
 import { deadline, feedCredential, keptName, sameFile, typedServer } from "./file-connections";
@@ -132,19 +132,13 @@ async function previewFile(ctx: Ctx, spec: ImportFileFeedSpec, date: string, o: 
     const rows = await readFileRows(bytesOf(got.bytes), read, got.complete ? Infinity : PREVIEW_COUNT_CAP, !got.complete);
     const compiled = spec.mapping?.length ? compileAll(spec.mapping, "file") : null;
     if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
-    const mapped: ImportPreviewDto["mapped"] = [];
-    if (compiled) {
-      // the file's values as a run reads them (file.*)
-      const file = fileValues({ date, name: got.name, reportDate: rows.report?.reportDate });
-      for (const raw of rows.rows.slice(0, PREVIEW_ROWS)) {
-        const m = mapRow(raw, null, compiled, file);
-        mapped.push("values" in m ? { values: m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] } : { values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });
-      }
-    }
+    // the file's values as a run reads them (file.*)
+    const file = fileValues({ date, name: got.name, reportDate: rows.report?.reportDate });
+    const { mapped, leftOut } = compiled ? mapFileRows(spec, compiled, rows.rows.map((raw) => ({ raw, file })), false) : { mapped: [], leftOut: [] };
     const capped = !got.complete || rows.capped;
     return {
       ready: true, columns: read.columns, rows: rows.rows.slice(0, PREVIEW_ROWS), total: rows.rows.length, capped,
-      hash: capped ? null : createHash("sha256").update(got.bytes).digest("hex"), mapped,
+      hash: capped ? null : createHash("sha256").update(got.bytes).digest("hex"), mapped, leftOut,
       unmapped: rows.bad ? [{ reason: unreadableMessage(rows.bad), rows: rows.bad.count }] : [],
       file: { path: got.path, size: got.size, kept: got.kept }, note: null, report: rows.report ? checkOf(rows.report) : null,
     };
@@ -205,6 +199,27 @@ async function previewPackage(ctx: Ctx, spec: ImportFileFeedSpec, date: string, 
   }
 }
 
+/**
+ * A file's rows mapped as a run maps them: the first PREVIEW_ROWS the table would get (a row left out isn't one) with
+ * each one's problems, and, over every row read, those the feed's rows to leave out keep out, by reason. `tag`: a
+ * package taking every member, whose rows say their member (source_member).
+ */
+function mapFileRows(spec: ImportFileFeedSpec, compiled: CompiledMapping, rows: readonly { raw: Raw; file: FileValues; member?: string }[], tag: boolean) {
+  const rules = spec.leaveOut?.length ? spec.leaveOut : undefined;
+  const mapped: ImportPreviewDto["mapped"] = [];
+  const left = new Map<string, number>();
+  // without rules only the rows shown are mapped; with them every row, to count what they keep out
+  for (const { raw, file, member } of rules ? rows : rows.slice(0, PREVIEW_ROWS)) {
+    const m = mapRow(raw, null, compiled, file);
+    if ("values" in m) {
+      const out = leftOutBy(m.values, rules);
+      if (out) { left.set(out, (left.get(out) ?? 0) + 1); continue; }
+      if (mapped.length < PREVIEW_ROWS) mapped.push({ values: tag && member !== undefined ? { ...m.values, [SOURCE_MEMBER]: member } : m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] });
+    } else if (mapped.length < PREVIEW_ROWS) mapped.push({ values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });
+  }
+  return { mapped, leftOut: [...left].map(([reason, rows]) => ({ reason, rows })) };
+}
+
 function packageDto(spec: ImportFileFeedSpec, pkg: ImportFilePackage, date: string, g: { p: Awaited<ReturnType<typeof readPackage>>; path: string; name: string; size: number; hash: string; kept: boolean }): ImportPreviewDto {
   const tag = pkg.take === "all";
   // the mapping reads a row as a run does (no source_member: the run writes it beside the mapped columns), with its
@@ -213,18 +228,10 @@ function packageDto(spec: ImportFileFeedSpec, pkg: ImportFilePackage, date: stri
   const rows = read.map((x) => (tag ? { [SOURCE_MEMBER]: x.member, ...x.raw } : x.raw));
   const compiled = spec.mapping?.length ? compileAll(spec.mapping, "file") : null;
   if (compiled && "error" in compiled) throw new ApiError("bad_request", `Mapping: ${compiled.column}: ${compiled.error}.`);
-  const mapped: ImportPreviewDto["mapped"] = [];
-  if (compiled) {
-    for (const { member, raw, file } of read.slice(0, PREVIEW_ROWS)) {
-      const m = mapRow(raw, null, compiled, file);
-      mapped.push("values" in m
-        ? { values: tag ? { ...m.values, [SOURCE_MEMBER]: member } : m.values, errors: spec.table ? validateRow(m.values, spec.table) : [] }
-        : { values: null, errors: ["unmapped" in m ? m.unmapped : m.error] });
-    }
-  }
+  const { mapped, leftOut } = compiled ? mapFileRows(spec, compiled, read, tag) : { mapped: [], leftOut: [] };
   return {
     ready: true, columns: tag ? [SOURCE_MEMBER, ...spec.read!.columns] : spec.read!.columns, rows: rows.slice(0, PREVIEW_ROWS), total: rows.length, capped: g.p.capped,
-    hash: g.hash, mapped, unmapped: g.p.unreadable ? [{ reason: g.p.unreadable, rows: g.p.bad }] : [],
+    hash: g.hash, mapped, leftOut, unmapped: g.p.unreadable ? [{ reason: g.p.unreadable, rows: g.p.bad }] : [],
     file: { path: g.path, size: g.size, kept: g.kept }, note: null, report: null, members: g.p.members, membersTotal: g.p.members.length + g.p.more,
   };
 }

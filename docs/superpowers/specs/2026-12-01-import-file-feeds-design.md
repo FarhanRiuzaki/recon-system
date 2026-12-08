@@ -565,3 +565,24 @@ A file feed's mapping reads the file itself besides its rows, as `file.<key>` (`
 - **Screens.** In Table and mapping a file feed's Source offers "The file itself" (File date, File name, Zip member,
   Report date, each with its expression); the Expression help lists them, one line each; a column named like one
   (`file_date`, `report_date`, `zip_member`, …) without a source is offered it in one press. A host feed offers none.
+
+## 21. Rows to leave out (owner, 8 Dec)
+
+MERCHTXNR01's QR rows have no auth code, its key has no other column that tells them apart, and only its card rows are
+reconciled: the owner chose to keep them out of the table at the feed, not only in the sources.
+
+- **The setting.** `spec.leaveOut` (file feeds only): at most 20 rules, each a column of the table, once, `when: "empty"`
+  (NULL or only spaces after the mapping). Saved with the table and mapping (panel "Rows to leave out" under Table and
+  mapping); the save refuses a column the table doesn't have, and a rule without a table.
+- **In a run.** A mapped row a rule holds for is not loaded: it is left out before validation and before the dedupe key
+  is read, so two left-out rows of one key neither clash nor fail a required column. The check's sentence counts them
+  by reason ("2 left out (auth_code is empty)"); the date's row count stays the rows read.
+- **A date read again** compares only the rows kept: a row loaded before and now left out is marked deleted, as any
+  row the file no longer gives. A file identical to the imported one is still skipped as before, so a rule added later
+  reaches the dates already loaded only when they are revised (MERCHTXNR01's 414 QR rows of 1–8 Dec were removed by
+  hand on 8 Dec; no source record held one).
+- **Preview a date** counts the rows the rules leave out over the whole file and lists only the kept ones as the table
+  gets them.
+- Code: `leftOutBy` (`packages/shared/src/import-files.ts`), the run's load (`engine.ts`), `mapFileRows`
+  (`preview.ts`), `LeaveOutEditor` (`apps/web/src/features/imports/leave-out.tsx`); tests
+  `modules/imports/tests/integration/leave-out.test.ts`, `import-files.test.ts`, `file-model.test.ts`.

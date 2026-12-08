@@ -81,6 +81,11 @@ export function checkSpec(spec: ImportFeedSpec): void {
     // a file feed (spec 2026-12-01): one mapping over the file's columns into its table
     tableChecks(spec.table, memberKeyAllowed(spec));
     if (spec.mapping) mapping("Mapping", spec.mapping, spec.table, "file");
+    if (spec.leaveOut?.length) {
+      if (!spec.table) throw bad("Rows to leave out: define the target table first.");
+      const stray = spec.leaveOut.find((r) => !spec.table!.columns.some((c) => c.name === r.column));
+      if (stray) throw bad(`Rows to leave out: ${stray.column} isn't a column of the table.`);
+    }
     if (spec.schedule && new Set(spec.schedule.crons.map((c) => c.trim())).size !== spec.schedule.crons.length) throw bad("Schedule: a cron is listed twice.");
     return;
   }

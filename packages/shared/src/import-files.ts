@@ -290,3 +290,17 @@ export function billerFileParts(key: BillerKey, folder = "") {
     schedule: { crons: ["0 11-15 * * *"], maxMinutes: 30 },
   };
 }
+
+/**
+ * Rows to leave out (owner, 8 Dec: MERCHTXNR's QR rows have no auth code, and only its card rows are reconciled): a file
+ * feed's mapped row whose rule column is empty (NULL, or nothing but spaces) isn't loaded. It is left out before the
+ * dedupe key is read, so rows the feed doesn't keep can't clash on it; a date read again marks such a row loaded
+ * before as deleted, as any row the file no longer gives.
+ */
+export const LEAVE_OUT_MAX = 20;
+export type LeaveOutRule = { column: string; when: "empty" };
+/** Why a mapped row is left out ("auth_code is empty"), or null when it is loaded. */
+export function leftOutBy(values: Readonly<Record<string, string | null | undefined>>, rules: readonly LeaveOutRule[] | undefined): string | null {
+  for (const r of rules ?? []) if (r.when === "empty" && (values[r.column] ?? "").trim() === "") return `${r.column} is empty`;
+  return null;
+}

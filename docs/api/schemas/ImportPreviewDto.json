@@ -100,6 +100,27 @@
         "additionalProperties": false
       }
     },
+    "leftOut": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer",
+            "minimum": -9007199254740991,
+            "maximum": 9007199254740991
+          }
+        },
+        "required": [
+          "reason",
+          "rows"
+        ],
+        "additionalProperties": false
+      }
+    },
     "file": {
       "anyOf": [
         {
