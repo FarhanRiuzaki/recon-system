@@ -1,7 +1,7 @@
 // Words the source screens show for what the API answers (Figma page 02, Build notes 02 "Final copy"). Display only:
 // health, lag and completeness come judged from the API (sourceHealth); nothing here decides a state.
 import { DATE_LOOKBACK_MIN_SECONDS, type DbEngine, LOOKBACK_IDS_DEFAULT, type ReadWhen, readWhenText, type SourceKind } from "@starterkit/shared/sources";
-import { APP_TIME_ZONE_LABEL, appDayStart, formatDate, formatDateTime, formatDuration, formatNumber } from "@starterkit/ui/lib/format";
+import { APP_TIME_ZONE_LABEL, appDate, appDayStart, formatDate, formatDateTime, formatDuration, formatNumber, formatTime } from "@starterkit/ui/lib/format";
 import type { FieldSpec, SourceDto, SourceFileDto, SourceRowDto, SourceSnapshotDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 
 export const KIND_LABEL: Record<SourceKind, string> = {
@@ -32,6 +32,22 @@ export function scheduleText(cron: string): string {
   const m = /^(\d{1,2}) (\d{1,2}) \* \* (\*|1-5)$/.exec(cron.trim());
   if (!m || Number(m[1]) > 59 || Number(m[2]) > 23) return `Cron ${cron} (${APP_TIME_ZONE_LABEL})`;
   return `${m[3] === "*" ? "Daily" : "Weekdays"} at ${pad(m[2]!)}:${pad(m[1]!)} ${APP_TIME_ZONE_LABEL}`;
+}
+
+/**
+ * The list's Schedule (owner, 8 Dec): "Every 30 minutes, 02:00–09:00 WIB", "Every minute", or a snapshot's cron as
+ * "Daily at 06:00 WIB".
+ */
+export function scheduleCellText(s: NonNullable<SourceRowDto["schedule"]>): string {
+  if ("cron" in s) return scheduleText(s.cron);
+  const t = readWhenText({ every_minutes: s.every, ...(s.hours ? { hours: s.hours } : {}) });
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}${s.hours ? ` ${APP_TIME_ZONE_LABEL}` : ""}`;
+}
+
+/** When it runs next: the time when that is today ("Next run 16:00"), else with its date ("Next run 9 Dec, 02:00"). */
+export function nextRunText(iso: string, now = Date.now()): string {
+  const ms = Date.parse(iso);
+  return `Next run ${appDate(ms) === appDate(now) ? formatTime(ms) : formatDateTime(ms)}`;
 }
 
 /**

@@ -715,6 +715,14 @@ export const SourceRowDto = z.object({
   }).nullable(),
   /** When it reads next (null while paused or before its first publish). */
   nextRunAt: z.string().nullable(),
+  /**
+   * How often it reads, the published version's (owner, 8 Dec: the list says the schedule): a snapshot's cron, else a
+   * pull or folder check every `every` minutes within `hours` (null = all day), Asia/Jakarta; null before its first publish.
+   */
+  schedule: z.union([
+    z.strictObject({ cron: z.string() }),
+    z.strictObject({ every: z.number().int(), hours: z.strictObject({ from: z.number().int(), to: z.number().int() }).nullable() }),
+  ]).nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
 });

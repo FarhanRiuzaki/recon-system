@@ -16,7 +16,7 @@ describe("reconCaption: the list's second line says the recon's state as its chi
 import type { LiveReconDto, ReconRowDto } from "@starterkit/shared/contracts/recon";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { byCategoryColumns, keepCategoryChoice, reconColumns } from "./recon-columns";
+import { reconColumns } from "./recon-columns";
 
 describe("the recons list's live columns (owner, 22 Nov: as the sources list)", () => {
   const row: ReconRowDto = { id: "r1", spaceId: "s", code: "bifast", name: "BI-FAST", status: "active", publishedVersion: 1, draftStatus: null, category: null, createdAt: "2026-11-01T00:00:00.000Z" };
@@ -46,23 +46,10 @@ describe("the recons list's live columns (owner, 22 Nov: as the sources list)", 
 });
 
 describe("the recons list's column set (audit §5.4)", () => {
-  it("seven shown at 1440 in order, as before recon categories (owner, 30 Nov); category, waiting, runs and created start hidden; no header info buttons", () => {
+  it("the recon, its category, then six shown at 1440 in order (owner, 8 Dec: the category shows, no By category); waiting, runs and created start hidden; no header info buttons", () => {
     const cols = reconColumns("s", null);
-    expect(cols.filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["name", "state", "sides", "today", "rate", "breaks", "lastRun"]);
-    expect(cols.filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["category", "schedule", "waiting", "createdAt"]);
+    expect(cols.filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["name", "category", "state", "sides", "today", "rate", "breaks", "lastRun"]);
+    expect(cols.filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["schedule", "waiting", "createdAt"]);
     expect(cols.some((c) => c.help)).toBe(false);
-  });
-  it("By category shows the Category column whatever the viewer chose; off, the columns are the defaults", () => {
-    const cols = reconColumns("s", null);
-    expect(byCategoryColumns(cols, false)).toBe(cols);
-    const on = byCategoryColumns(cols, true);
-    expect(on.filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["name", "category", "state", "sides", "today", "rate", "breaks", "lastRun"]);
-    expect(on.find((c) => c.key === "category")?.hideable).toBe(false);
-  });
-  it("a column choice made while By category is on keeps Category as the viewer had it", () => {
-    expect(keepCategoryChoice({ shown: ["createdAt"], hidden: ["rate"] }, undefined)).toEqual({ shown: ["createdAt"], hidden: ["rate"] });
-    expect(keepCategoryChoice(null, undefined)).toBeNull();
-    expect(keepCategoryChoice({ shown: ["category"], hidden: [] }, undefined)).toBeNull();
-    expect(keepCategoryChoice(null, { shown: ["category"], hidden: [] })).toEqual({ shown: ["category"], hidden: [] });
   });
 });

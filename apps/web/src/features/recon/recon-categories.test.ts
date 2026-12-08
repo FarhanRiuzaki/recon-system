@@ -8,8 +8,6 @@ import { categoryInput } from "./category-dialog";
 import { CATEGORY_NOTE, categoryPanelState } from "./category-panel";
 import { categoryNote, NEW_RECON_SCHEMA } from "./new-recon";
 import { reconColumns } from "./recon-columns";
-import { BY_CATEGORY, setCategoryScope } from "./recons-page";
-import { setCategoryResult } from "./set-category-dialog";
 import { MAKER_REASON } from "./use-recons";
 
 describe("the new recon wizard's Category (DEC-067: required for a new recon)", () => {
@@ -53,23 +51,10 @@ describe("the recons list's Category (DEC-067)", () => {
     expect(cell(row)).toContain("Biller");
     expect(cell({ ...row, category: null })).toContain("Uncategorized");
   });
-  it("a config maker's checkbox column leads for Set category", () => {
-    const cols = reconColumns("s", null, { has: () => false, toggle: () => {}, all: { checked: false, count: 1, toggle: () => {} } });
-    expect([cols[0]?.key, cols[0]?.mobile]).toEqual(["select", "lead"]);
-  });
-  it("Set category takes the ticked rows, or every match with the list's search and filters", () => {
-    expect(setCategoryScope({ q: "", category: "" }, ["a", "b"], false, 40)).toEqual({ ids: ["a", "b"], count: 2 });
-    expect(setCategoryScope({ q: "kai", category: "none" }, ["a"], true, 40)).toEqual({ ids: [], count: 40, filter: { q: "kai", category: ["none"] } });
-    expect(setCategoryScope({ q: "", category: "" }, ["a"], true, 40)).toEqual({ ids: [], count: 40, filter: {} });
-  });
-  it("By category is the API's category sort, so the URL and a saved view keep it", () => {
-    expect(BY_CATEGORY).toBe("category");
-  });
-  it("its result toast says how many were set and why any were skipped", () => {
-    expect(setCategoryResult({ done: ["a", "b", "c"], skipped: [] }, "Payments")).toEqual({ text: "Set Payments on 3 recons.", failed: false });
-    expect(setCategoryResult({ done: ["a"], skipped: [{ id: "x", code: "not_found" }] }, "Biller"))
-      .toEqual({ text: "Set Biller on 1 recon, 1 skipped", description: "Skipped: no longer in this space.", failed: false });
-    expect(setCategoryResult({ done: [], skipped: [{ id: "x", code: "not_found" }] }, "Biller").failed).toBe(true);
+  it("shows by default, second after the recon (owner, 8 Dec: every recon has one; the list filters by it, no grouping)", () => {
+    const cols = reconColumns("s", null);
+    expect([cols[1]?.key, cols[1]?.defaultHidden]).toEqual(["category", undefined]);
+    expect(cols.some((c) => c.key === "select")).toBe(false);
   });
 });
 

@@ -28,7 +28,7 @@ const SP = "sp";
 const row = (id: string, name: string): SourceRowDto => ({
   id, spaceId: SP, code: id, name, kind: "file_inbox", status: "active", shared: false, publishedVersion: 1, owner: null,
   health: { state: "healthy", businessDate: "2026-11-04", lagSeconds: null, completeThrough: null, reason: null, missingDate: null, lastError: null, lastReadAt: null },
-  rowsToday: 9, quarantinedToday: 0, engine: null, server: null, reads: "/inbox", usedByCount: 2, pending: null, recent: [], lastPull: null, nextRunAt: null,
+  rowsToday: 9, quarantinedToday: 0, engine: null, server: null, reads: "/inbox", usedByCount: 2, pending: null, recent: [], lastPull: null, nextRunAt: null, schedule: null,
   createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
 });
 const published = {

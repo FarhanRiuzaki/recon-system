@@ -1,9 +1,9 @@
 import Link from "next/link";
-import { CategoryChip, type Column, RelativeTime, Truncate } from "@starterkit/ui/ds";
+import { CategoryChip, type Column, Truncate } from "@starterkit/ui/ds";
 import { Sparkline } from "@starterkit/ui/charts";
-import { formatNumber, formatTime } from "@starterkit/ui/lib/format";
+import { formatNumber } from "@starterkit/ui/lib/format";
 import type { SourceRowDto } from "@starterkit/shared/contracts/sources";
-import { completeText, KIND_LABEL, lagText, withDays } from "./source-text";
+import { at, completeText, KIND_LABEL, lagText, nextRunText, scheduleCellText, withDays } from "./source-text";
 import { SourceStatusChip } from "./source-status-chip";
 import { sourceHref } from "./use-sources";
 
@@ -37,9 +37,9 @@ export const sourceCaption = (s: SourceRowDto) =>
 const ENGINE: Record<NonNullable<SourceRowDto["engine"]>, string> = { postgres: "PostgreSQL", mysql: "MySQL", mssql: "SQL Server", oracle: "Oracle" };
 
 /**
- * Columns of a space's sources (audit §5.5): source, kind and engine chips, state, complete through, last read (what
- * the last pull brought in fg-2), records today with its week, used by; what it reads and where hidden until chosen.
- * Phone card: the source is the title, the rest lines under it. Tablet (768–1279) shows Kind and State only. Name and
+ * Columns of a space's sources (audit §5.5): source, kind and engine chips, state, complete through, schedule (with the
+ * next run), last run (what it brought in fg-2), records today with its week, used by; what it reads and where hidden until chosen.
+ * Phone card: the source is the title, the rest lines under it. Tablet (768–1279) shows Kind, State, Schedule and Last run. Name and
  * created sort (the API's SOURCE_SORTS).
  */
 export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
@@ -80,17 +80,28 @@ export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
       const lag = lagText(s);
       return <span className="grid whitespace-nowrap"><span>{completeText(s)}</span>{lag && <span className="text-caption text-fg-3">{lag}</span>}</span>;
     } },
-    { key: "lastRead", header: "Last read", mobile: "meta", className: "md:max-xl:hidden",
-      help: "The last read that succeeded, what the last pull brought (rows added, rows the source's conditions left out) and when it reads next.", cell: (s) => (
-      !s.health ? none : (
-        <span className="grid max-w-64 whitespace-nowrap">
-          {s.health.lastReadAt ? <RelativeTime at={Date.parse(s.health.lastReadAt)} touchDate={false} /> : <span className="text-fg-3">Not yet</span>}
-          {s.health.lastError ? <span className="line-clamp-2 text-caption text-down-ink" title={s.health.lastError}>{s.health.lastError}</span>
-            : s.lastPull && <span className="text-caption text-fg-2"><PullText p={s.lastPull} /></span>}
-          {s.nextRunAt && <span className="text-caption text-fg-3">Next read {formatTime(Date.parse(s.nextRunAt))}</span>}
+    // how often it reads and when next, then its last run with what it brought (owner, 8 Dec: schedule, last run and
+    // next run at a glance, on a tablet too)
+    { key: "schedule", header: "Schedule", mobile: "meta", help: "How often the source reads (the approved version's) and when it runs next.", cell: (s) => (
+      !s.schedule ? none : (
+        <span className="grid whitespace-nowrap">
+          <span>{scheduleCellText(s.schedule)}</span>
+          <span className="text-caption text-fg-3">{s.status === "paused" ? "Not running while paused" : s.nextRunAt ? nextRunText(s.nextRunAt) : ""}</span>
         </span>
       )
     ) },
+    { key: "lastRun", header: "Last run", mobile: "meta",
+      help: "When the source last read, and what that brought: rows added, rows its conditions left out, or why it failed.", cell: (s) => {
+      const when = s.lastPull?.at ?? s.health?.lastReadAt ?? null;
+      if (!s.health && !s.lastPull) return none;
+      return (
+        <span className="grid max-w-64 whitespace-nowrap">
+          {when ? <span>{at(when)}</span> : <span className="text-fg-3">Not yet</span>}
+          {s.health?.lastError ? <span className="line-clamp-2 whitespace-normal text-caption text-down-ink" title={s.health.lastError}>{s.health.lastError}</span>
+            : s.lastPull && <span className="text-caption text-fg-2"><PullText p={s.lastPull} /></span>}
+        </span>
+      );
+    } },
     // the day's count with its week (owner, 22 Nov: a drop shows before the state does) and its quarantined lines
     { key: "rowsToday", header: "Records today", mobile: "meta", align: "right", className: "md:max-xl:hidden",
       help: "Records for the business date its health counts, the 7 dates up to it, the day before and lines quarantined that date.", cell: (s) => (

@@ -53,8 +53,15 @@ export const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<
   withSpace({ spaceIds: [ctx.space!.id], userId: ctx.user.id }, (tx) => fn(tx, ctx.space!.id));
 
 type Owners = Map<string, string>;
-type Extras = Pick<SourceRowDto, "engine" | "server" | "reads" | "usedByCount" | "pending" | "recent" | "lastPull" | "nextRunAt">;
-const NO_EXTRAS: Extras = { engine: null, server: null, reads: null, usedByCount: 0, pending: null, recent: [], lastPull: null, nextRunAt: null };
+type Extras = Pick<SourceRowDto, "engine" | "server" | "reads" | "usedByCount" | "pending" | "recent" | "lastPull" | "nextRunAt" | "schedule">;
+const NO_EXTRAS: Extras = { engine: null, server: null, reads: null, usedByCount: 0, pending: null, recent: [], lastPull: null, nextRunAt: null, schedule: null };
+/** How often a published spec reads: a snapshot's cron, else every N minutes (1 when not set) within its hours. */
+const scheduleOf = (spec: unknown): SourceRowDto["schedule"] => {
+  const i = (spec as SourceSpec | null)?.input;
+  if (!i) return null;
+  if (i.kind === "db_snapshot") return { cron: i.schedule };
+  return { every: i.when?.every_minutes ?? 1, hours: i.when?.hours ? { from: i.when.hours.from, to: i.when.hours.to } : null };
+};
 /** What a source reads, in a few words: its table, its own SELECT, or its folder and file name pattern. */
 const readsOf = (spec: unknown): string | null => {
   const i = (spec as SourceSpec | null)?.input;
@@ -66,7 +73,7 @@ const readsOf = (spec: unknown): string | null => {
  * source admin of the owner space), what it reads, the recons that read it, a version waiting. Four queries a page.
  */
 async function rowExtras(tx: InTx, list: { s: SourceRow; spec: unknown }[], spaceId: string, admin: boolean, states: Map<string, SourceState>): Promise<Map<string, Extras>> {
-  const out = new Map<string, Extras>(list.map(({ s, spec }) => [s.id, { ...NO_EXTRAS, reads: readsOf(spec), nextRunAt: states.get(s.id)?.nextRunAt ?? null }]));
+  const out = new Map<string, Extras>(list.map(({ s, spec }) => [s.id, { ...NO_EXTRAS, reads: readsOf(spec), schedule: scheduleOf(spec), nextRunAt: states.get(s.id)?.nextRunAt ?? null }]));
   const own = list.filter(({ s }) => s.spaceId === spaceId).map(({ s }) => s.id);
   if (!list.length) return out;
   const ids = list.map(({ s }) => s.id);
