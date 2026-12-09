@@ -555,6 +555,8 @@ async function checkColumns(s: Scope, on: Tx, l: Loaded, c: Connector, from: Fro
  * One watermark pull of a db_watermark source (spec §8, S7): from the stored (watermark, id) less the lookback, keyset
  * pages of `chunk` rows; each page's rows and the watermark after it commit together. A rollback asked for runs first
  * (rollBackPulls), so the pull reads again from where it put the cursor; one refused ends the pull as failed with why.
+ * Order (owner, 9 Dec): the source's columns, then whether any row is past the cursor (none: nothing_new, nothing read,
+ * no lookup asked), then each lookup's Ready when (waiting), then the read with its look back and lookups.
  * Answers "skipped" for a source that isn't active, has no published version or connection, or isn't of this space.
  */
 export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" | "failed" | "skipped" | "waiting"> {
@@ -565,6 +567,7 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
   const id = Bun.randomUUIDv7();
   const started = new Date();
   const counts = newCounts();
+  const rolledBack = !!l.cursor?.rollbackFrom;
   if (l.cursor?.rollbackFrom) {
     const refused = await rollBackPulls(s, on, l.spec.mutable);
     if (refused) {
@@ -589,6 +592,23 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
   let lookups: LookupRunner | null = null;
   try {
     return await tally.run(async () => {
+      c = ingestHooks.connect(conn);
+      const { drift, cols } = await checkColumns(s, on, l, c, from, [wm.column, ...wm.id_columns]);
+      if (drift) {
+        await inScope(s, on, (tx) => pause(tx, s, drift.message, drift.columns));
+        outcome = { status: "paused", error: drift.message };
+        return "paused" as const;
+      }
+      const after = l.cursor?.watermark != null && l.cursor.watermarkId != null ? { wm: l.cursor.watermark, ids: cursorIds(l.cursor.watermarkId, wm.id_columns) } : null;
+      // owner, 9 Dec: a schedule runs several times to wait for its data; once it is pulled, a run that finds no row past
+      // the cursor reads nothing and asks no lookup (one query), as a feed leaves a date it imported. A row the feed
+      // changed (a revision stamps updated_at) or added is past it, and the pull reads as before, look back included.
+      // Not after a rollback this run did (the cursor moved back: everything after it is to be read again).
+      if (after?.ids && !rolledBack && !(await c.hasNew({ from, watermark: wm, after: { wm: after.wm, ids: after.ids } }))) {
+        await inScope(s, on, (tx) => setCursor(tx, s, { lastSuccessAt: new Date(), lastError: null }));
+        outcome = { status: "nothing_new", error: null };
+        return "pulled" as const;
+      }
       // a lookup whose data for the date the source waits for (yesterday, Asia/Jakarta) isn't there yet holds the pull
       // before anything is read (owner, 9 Dec: rows skipped for want of it would be lost past the look back)
       if (l.spec.lookups?.some((x) => x.ready !== undefined)) {
@@ -600,19 +620,11 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
           return "waiting" as const;
         }
       }
-      c = ingestHooks.connect(conn);
-      const { drift, cols } = await checkColumns(s, on, l, c, from, [wm.column, ...wm.id_columns]);
-      if (drift) {
-        await inScope(s, on, (tx) => pause(tx, s, drift.message, drift.columns));
-        outcome = { status: "paused", error: drift.message };
-        return "paused" as const;
-      }
       const wmField = l.spec.fields.find((f) => f.name === wm.column);
       // the look back the pull uses (a date-only watermark: a day when none is set), so completeness never runs ahead of it;
       // one that doesn't fit is the connector's spec error below
       const lb = lookbackOf(conn.engine as DbEngine, cols.find((x) => x.name === wm.column)!, { seconds: input.lookback_seconds, ids: input.lookback_ids });
       const lookbackSeconds = "by" in lb && lb.by === "seconds" ? lb.n : 0;
-      const after = l.cursor?.watermark != null && l.cursor.watermarkId != null ? { wm: l.cursor.watermark, ids: cursorIds(l.cursor.watermarkId, wm.id_columns) } : null;
       const origin: Origin = { origin: "pull", originId: id, snapshotId: null, text: (cells) => JSON.stringify(cells) };
       // a source's first pull (no complete_through before this run) is its baseline: no page of it completes a date
       const baseline = !l.cursor?.completeThrough;

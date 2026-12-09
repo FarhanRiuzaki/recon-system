@@ -423,6 +423,7 @@ describe("Review Focus 3: tied timestamps and late commits (BI-FAST synthetic, s
     ingestHooks.connect = () => ({
       introspect: async () => [["ext_ref", "text"], ["account_ref", "text"], ["amount", "numeric(18,2)"], ["event_time", "timestamp with time zone"],
         ["updated_at", "timestamp with time zone"], ["id", "bigint"]].map(([name, type]) => ({ name: name!, type: type!, nullable: false })),
+      hasNew: async () => true,
       pullWatermark: async function* () { yield page; yield page; throw stuck; },
       close: async () => {},
     }) as unknown as Connector;
@@ -436,6 +437,7 @@ describe("Review Focus 3: tied timestamps and late commits (BI-FAST synthetic, s
     const seen: unknown[] = [];
     ingestHooks.connect = () => ({
       introspect: async () => cols.map(([name, type]) => ({ name: name!, type: type!, nullable: false })),
+      hasNew: async () => true,
       pullWatermark: async function* (o: { after: unknown; lookback: unknown }) {
         seen.push([o.after, o.lookback]);
         yield [1, 2].map((i) => ({ ext_ref: `R${i}`, account_ref: "ACC1", amount: "1.00", event_time: "2026-11-19T01:00:00Z", updated_at: "2026-11-19T01:00:00Z", id: "7" }));
@@ -469,6 +471,7 @@ describe("Review Focus 3: tied timestamps and late commits (BI-FAST synthetic, s
     const cols = [["ext_ref", "text"], ["account_ref", "text"], ["amount", "numeric(18,2)"], ["event_time", "timestamp with time zone"], ["booked", "date"], ["id", "bigint"]];
     ingestHooks.connect = () => ({
       introspect: async () => cols.map(([name, type]) => ({ name: name!, type: type!, nullable: false })),
+      hasNew: async () => true,
       pullWatermark: async function* () { yield [{ ext_ref: "R1", account_ref: "ACC1", amount: "1.00", event_time: "2026-11-20T01:00:00Z", booked: "2026-11-20", id: "7" }]; },
       close: async () => {},
     }) as unknown as Connector;
@@ -955,10 +958,14 @@ describe("a business date signed off in a recon reading the source is never pull
     const s = await source(A, wmSpec());
     expect(await pullSource(scope(s), probe)).toBe("pulled");
     await signOff(s, D19);
-    // the look back (60 s) reads R1 and R2 again, unchanged: dedup drops them, nothing held
+    // nothing past the cursor: the pull reads nothing (owner, 9 Dec)
+    expect(await pullSource(scope(s), probe)).toBe("pulled");
+    expect(await lastPullOf(s)).toMatchObject({ rows: 0, added: 0, quarantined: 0, leftOut: 0 });
+    // R3 arrives on the 20th: the look back (60 s) reads R1 and R2 again, unchanged: dedup drops them, nothing held
+    await src`insert into mutday values (3, '2026-11-19T01:00:10Z', 'R3', 'pending', null, '2026-11-20')`;
     expect(await pullSource(scope(s), probe)).toBe("pulled");
     expect(await held(s)).toEqual([]);
-    expect(await lastPullOf(s)).toMatchObject({ rows: 2, added: 0, quarantined: 0, leftOut: 0 });
+    expect(await lastPullOf(s)).toMatchObject({ rows: 3, added: 1, quarantined: 0, leftOut: 0 });
     // R2 changed: held once, on its date; the look back reads it again: stored once, counted once
     await src`update mutday set status = 'success', updated_at = '2026-11-19T01:00:20Z' where id = 2`;
     expect(await pullSource(scope(s), probe)).toBe("pulled");
@@ -967,7 +974,7 @@ describe("a business date signed off in a recon reading the source is never pull
     expect(await lastPullOf(s)).toMatchObject({ added: 0, quarantined: 0, leftOut: 0 });
     const q = await db.select({ d: quarantineRows.businessDate }).from(quarantineRows).where(eq(quarantineRows.sourceId, s.sourceId));
     expect(q.map((x) => x.d)).toEqual([D19]);
-    expect(await expectCounters(s)).toEqual([`quarantined ${D19} 1`, `records ${D19} 2`]);
+    expect(await expectCounters(s)).toEqual([`quarantined ${D19} 1`, `records ${D19} 2`, `records ${D20} 1`]);
   });
 
   it("per key the batch's last line decides: held, nothing of the key applies; applied, an earlier held line is moot", async () => {
@@ -1246,6 +1253,7 @@ describe("deliveries: when each business date became complete (source_deliveries
     const cols = [["ext_ref", "text"], ["account_ref", "text"], ["amount", "numeric(18,2)"], ["event_time", "timestamp with time zone"], ["updated_at", "timestamp with time zone"], ["id", "bigint"]];
     ingestHooks.connect = () => ({
       introspect: async () => cols.map(([name, type]) => ({ name: name!, type: type!, nullable: false })),
+      hasNew: async () => true,
       pullWatermark: async function* () { yield [{ ext_ref: `R${id}`, account_ref: "ACC1", amount: "1.00", event_time: "2026-11-19T01:00:00Z", updated_at: wm, id: String(id++) }]; },
       close: async () => {},
     }) as unknown as Connector;
@@ -1265,6 +1273,7 @@ describe("deliveries: when each business date became complete (source_deliveries
     const cols = [["ext_ref", "text"], ["account_ref", "text"], ["amount", "numeric(18,2)"], ["event_time", "timestamp with time zone"], ["updated_at", "timestamp with time zone"], ["id", "bigint"]];
     ingestHooks.connect = () => ({
       introspect: async () => cols.map(([name, type]) => ({ name: name!, type: type!, nullable: false })),
+      hasNew: async () => true,
       pullWatermark: async function* () {
         for (const [i, wm] of pages.entries()) yield [{ ext_ref: `R${i}`, account_ref: "ACC1", amount: "1.00", event_time: "2026-11-19T01:00:00Z", updated_at: wm, id: String(i + 1) }];
       },

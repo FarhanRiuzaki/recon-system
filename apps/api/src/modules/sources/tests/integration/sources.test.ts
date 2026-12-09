@@ -424,9 +424,10 @@ describe("versions: draft, submit, approve, reject", () => {
     expect([mutable.status, await code(mutable)]).toEqual([400, "bad_request"]);
   });
 
-  it("approving a version schedules the source's runs and starts a paused source again", async () => {
+  it("approving a version starts a paused source again; a folder source gets no cron of its own", async () => {
     const { s } = await published();
-    expect((await (await boss()).getSchedule(QUEUES.ingestPull, s.id))?.cron).toBe("* * * * *");
+    // a folder source has no cron of its own: the sources' schedule minute reads its When to read (owner, 9 Dec)
+    expect((await (await boss()).getSchedule(QUEUES.ingestPull, s.id))?.cron ?? null).toBeNull();
     await db.update(sources).set({ status: "paused" }).where(eq(sources.id, s.id));
     const v = await json<SourceVersionDto>(draft(t.mk, s.id));
     expect((await patch(t.adm, s.id, v.id, { ...ksei(), input: { ...ksei().input, pattern: "act2*.txt" } })).status).toBe(200);

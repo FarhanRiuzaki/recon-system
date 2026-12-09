@@ -227,6 +227,33 @@ describe("a lookup's Ready when (owner, 9 Dec: don't pull before the lookup's da
     expect((await recs(s)).map((r) => r.ref)).toEqual(["R1", "R3"]);
     expect((await pulls(s)).map((x) => x.status)).toEqual(["waiting", "new"]);
   });
+  it("stg first (owner, 9 Dec): a run with no row past the cursor reads nothing and asks no lookup, Ready when included; a new row is read", async () => {
+    await txn([["R1", "A1", "4111", "100.50"], ["R3", "A3", "4333", "12"]]);
+    const yesterday = shiftDate(todayIn(new Date()), -1);
+    await src.unsafe("insert into lk_day values ($1::date)", [yesterday]);
+    let asked = 0;
+    ingestHooks.lookupConnect = (c, ms) => {
+      const x: Connector = defaultHooks.lookupConnect(c, ms);
+      return { ...x, count: (f) => { asked++; return x.count(f); }, lookupRows: (q, k, r, cols) => { asked++; return x.lookupRows(q, k, r, cols); } };
+    };
+    // a look back of 5 minutes: every row of the load is in it, so each run read them all and asked the lookup again
+    const base = spec({}, [otorisasi({ ready: READY })]);
+    const s = await source({ ...base, input: { ...base.input, lookback_seconds: 300 } as SourceSpec["input"] });
+    expect(await pullSource(s, probe)).toBe("pulled");
+    expect((await recs(s)).map((r) => r.ref)).toEqual(["R1", "R3"]);
+    const at = (await cursor(s))!.watermark;
+    asked = 0;
+    await src.unsafe("truncate lk_day"); // Ready when would hold the pull now: stg is asked first
+    expect(await pullSource(s, probe)).toBe("pulled");
+    expect([asked, (await pulls(s)).at(-1)!.status, (await pulls(s)).at(-1)!.rows, (await cursor(s))!.watermark]).toEqual([0, "nothing_new", 0, at]);
+    // the feed adds a row: past the cursor, so Ready when is asked (and holds it), then the pull reads with its look back
+    await txn([["R4", "A1", "4111", "100.50"]], 10);
+    expect(await pullSource(s, probe)).toBe("waiting");
+    await src.unsafe("insert into lk_day values ($1::date)", [yesterday]);
+    expect(await pullSource(s, probe)).toBe("pulled");
+    expect((await recs(s)).map((r) => r.ref)).toEqual(["R1", "R3", "R4"]);
+    expect((await pulls(s)).map((x) => [x.status, x.rows, x.added])).toEqual([["new", 2, 2], ["nothing_new", 0, 0], ["waiting", 0, 0], ["new", 3, 1]]);
+  });
   it("a check that isn't a plain SELECT fails the pull before running; nothing is written there", async () => {
     await txn([["R1", "A1", "4111", "100.50"]]);
     const s = await source(spec({}, [otorisasi({ ready: "SELECT lk_write() WHERE :business_date IS NOT NULL" })]));

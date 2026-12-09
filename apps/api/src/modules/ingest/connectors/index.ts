@@ -69,6 +69,11 @@ export type Connector = {
   introspect(from: From): Promise<Column[]>;
   pullWatermark(o: WatermarkPull): AsyncGenerator<Row[]>;
   /**
+   * Whether `from` holds a row past `after` (its watermark and ids, no look back): one row at most is asked for. A pull
+   * that finds none reads nothing (owner, 9 Dec: a schedule that runs again over data already pulled costs one query).
+   */
+  hasNew(o: { from: From; watermark: { column: string; id_columns: string[] }; after: { wm: string; ids: string[] } }): Promise<boolean>;
+  /**
    * IT's snapshot SELECT for one business date (`:business_date` bound; `:julian_mis_date` too when `julianDate` is
    * given, an import feed's MIS date), streamed `chunk` rows at a time.
    */
@@ -292,6 +297,12 @@ export function connectorOver(d: DbEngine, drv: Driver, t: Timeouts): Connector 
     }
   }
 
+  async function hasNew(o: { from: From; watermark: { column: string; id_columns: string[] }; after: { wm: string; ids: string[] } }): Promise<boolean> {
+    const [wm, ...ids] = pick(await introspect(o.from), [o.watermark.column, ...o.watermark.id_columns], o.from) as [Column, ...Column[]];
+    const b = rowsSql(d, { from: o.from, columns: [wm], keyset: { wm, ids, cursor: { after: o.after } }, limit: 1 });
+    return (await wrap(drv.rows(b.sql, b.params), queryOf(o.from))).length > 0;
+  }
+
   async function* pullSnapshot(query: string, businessDate: string, o: { columns: string[]; chunk: number; julianDate?: number }): AsyncGenerator<Row[]> {
     const from: From = { query, businessDate, ...(o.julianDate === undefined ? {} : { julianDate: o.julianDate }) };
     const cols = pick(await introspect(from), o.columns, from);
@@ -322,6 +333,7 @@ export function connectorOver(d: DbEngine, drv: Driver, t: Timeouts): Connector 
     },
     introspect,
     pullWatermark,
+    hasNew,
     pullSnapshot,
     async count(from) {
       const b = countSql(d, from);
