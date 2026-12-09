@@ -1266,6 +1266,18 @@ export async function listTrends(tx: InTx, list: (Scope & { to: string })[], day
   for (const x of list) out.set(x.sourceId, Array.from({ length: days }, (_, i) => rows.find((r) => r.id === x.sourceId && r.date === dateOf(x.to, i))?.n ?? 0));
   return out;
 }
+/**
+ * Each source's last arrival (owner, 9 Dec: the sources list says it, as Monitoring does a feed's): its newest
+ * business date that became complete and when (source_deliveries), by source id; a source without one is absent.
+ */
+export async function lastArrivals(tx: InTx, ids: string[]): Promise<Map<string, { date: string; at: Date }>> {
+  if (!ids.length) return new Map();
+  const d = sourceDeliveries;
+  const rows = await tx.selectDistinctOn([d.sourceId], { id: d.sourceId, date: d.businessDate, at: d.completedAt }).from(d)
+    .where(inArray(d.sourceId, ids)).orderBy(d.sourceId, desc(d.businessDate));
+  return new Map(rows.map((r) => [r.id, { date: r.date, at: r.at }]));
+}
+
 export async function lastPulls(tx: InTx, ids: string[]): Promise<Map<string, typeof sourcePulls.$inferSelect>> {
   if (!ids.length) return new Map();
   const rows = await tx.selectDistinctOn([sourcePulls.sourceId]).from(sourcePulls).where(inArray(sourcePulls.sourceId, ids))

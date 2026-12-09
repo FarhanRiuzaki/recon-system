@@ -713,6 +713,11 @@ export const SourceRowDto = z.object({
     at: z.string(), status: z.enum(["new", "nothing_new", "failed", "paused"]), added: z.number().int(), leftOut: z.number().int(),
     quarantined: z.number().int(), error: z.string().nullable(),
   }).nullable(),
+  /**
+   * Its last arrival (owner, 9 Dec, as Monitoring's for a feed): its newest business date that became complete and
+   * when; null before any.
+   */
+  lastArrival: z.object({ date: z.string(), at: z.string() }).nullable(),
   /** When it reads next (null while paused or before its first publish). */
   nextRunAt: z.string().nullable(),
   /**

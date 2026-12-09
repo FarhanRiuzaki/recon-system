@@ -3,7 +3,7 @@ import { CategoryChip, type Column, Truncate } from "@starterkit/ui/ds";
 import { Sparkline } from "@starterkit/ui/charts";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import type { SourceRowDto } from "@starterkit/shared/contracts/sources";
-import { at, completeText, KIND_LABEL, lagText, nextRunText, scheduleCellText, withDays } from "./source-text";
+import { at, completeText, day, KIND_LABEL, lagText, nextRunText, scheduleCellText, withDays } from "./source-text";
 import { SourceStatusChip } from "./source-status-chip";
 import { sourceHref } from "./use-sources";
 
@@ -37,7 +37,7 @@ export const sourceCaption = (s: SourceRowDto) =>
 const ENGINE: Record<NonNullable<SourceRowDto["engine"]>, string> = { postgres: "PostgreSQL", mysql: "MySQL", mssql: "SQL Server", oracle: "Oracle" };
 
 /**
- * Columns of a space's sources (audit §5.5): source, kind and engine chips, state, complete through, schedule (with the
+ * Columns of a space's sources (audit §5.5): source, kind and engine chips, state, complete through, last arrival, schedule (with the
  * next run), last run (what it brought in fg-2), records today with its week, used by; what it reads and where hidden until chosen.
  * Phone card: the source is the title, the rest lines under it. Tablet (768–1279) shows Kind, State, Schedule and Last run. Name and
  * created sort (the API's SOURCE_SORTS).
@@ -80,8 +80,17 @@ export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
       const lag = lagText(s);
       return <span className="grid whitespace-nowrap"><span>{completeText(s)}</span>{lag && <span className="text-caption text-fg-3">{lag}</span>}</span>;
     } },
-    // how often it reads and when next, then its last run with what it brought (owner, 8 Dec: schedule, last run and
-    // next run at a glance, on a tablet too)
+    // when its newest date came complete (owner, 9 Dec: as Monitoring's last arrival of a feed), then how often it reads
+    // and when next, then its last run with what it brought (owner, 8 Dec: schedule, last run and next run at a glance)
+    { key: "lastArrival", header: "Last arrival", mobile: "meta", className: "md:max-xl:hidden",
+      help: "When the newest business date became complete, and which date.", cell: (s) => (
+      !s.lastArrival ? (s.health ? <span className="text-fg-3">None yet</span> : none) : (
+        <span className="grid whitespace-nowrap">
+          <time dateTime={s.lastArrival.at}>{at(s.lastArrival.at)}</time>
+          <span className="text-caption text-fg-3">Date {day(s.lastArrival.date)}</span>
+        </span>
+      )
+    ) },
     { key: "schedule", header: "Schedule", mobile: "meta", help: "How often the source reads (the approved version's) and when it runs next.", cell: (s) => (
       !s.schedule ? none : (
         <span className="grid whitespace-nowrap">

@@ -29,7 +29,7 @@ import { log } from "../../kernel/log";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
-import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile, records, unscheduleSource } from "../ingest";
+import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastArrivals, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile, records, unscheduleSource } from "../ingest";
 import { reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
@@ -53,8 +53,8 @@ export const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<
   withSpace({ spaceIds: [ctx.space!.id], userId: ctx.user.id }, (tx) => fn(tx, ctx.space!.id));
 
 type Owners = Map<string, string>;
-type Extras = Pick<SourceRowDto, "engine" | "server" | "reads" | "usedByCount" | "pending" | "recent" | "lastPull" | "nextRunAt" | "schedule">;
-const NO_EXTRAS: Extras = { engine: null, server: null, reads: null, usedByCount: 0, pending: null, recent: [], lastPull: null, nextRunAt: null, schedule: null };
+type Extras = Pick<SourceRowDto, "engine" | "server" | "reads" | "usedByCount" | "pending" | "recent" | "lastPull" | "lastArrival" | "nextRunAt" | "schedule">;
+const NO_EXTRAS: Extras = { engine: null, server: null, reads: null, usedByCount: 0, pending: null, recent: [], lastPull: null, lastArrival: null, nextRunAt: null, schedule: null };
 /** How often a published spec reads: a snapshot's cron, else every N minutes (1 when not set) within its hours. */
 const scheduleOf = (spec: unknown): SourceRowDto["schedule"] => {
   const i = (spec as SourceSpec | null)?.input;
@@ -97,6 +97,7 @@ async function rowExtras(tx: InTx, list: { s: SourceRow; spec: unknown }[], spac
   for (const [id, p] of await lastPulls(tx, own)) {
     out.get(id)!.lastPull = { at: p.finishedAt.toISOString(), status: p.status as NonNullable<Extras["lastPull"]>["status"], added: p.added, leftOut: p.leftOut, quarantined: p.quarantined, error: p.error };
   }
+  for (const [id, a] of await lastArrivals(tx, ids)) out.get(id)!.lastArrival = { date: a.date, at: a.at.toISOString() };
   return out;
 }
 const rowDto = (s: SourceRow, publishedVersion: number | null, spaceId: string, owners: Owners, state: SourceState | undefined, extras: Extras = NO_EXTRAS): SourceRowDto => ({

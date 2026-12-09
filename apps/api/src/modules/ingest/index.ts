@@ -23,4 +23,4 @@ export { type LookupConnection, lookupFailed, lookupRunner, type LookupRunner } 
 export { type PullRefusals, pullRefusals, type PullWindow } from "./refusals";
 export { quarantineRows, rawRows, records, sourceCursors, sourceDeliveries, sourceFiles, sourcePulls, sourceSnapshots } from "./schema";
 export { deadlineOn, type DeliveryTally, endOfDay, previousBusinessDay, todayIn } from "./rules";
-export { currentRecord, deliveryCounts, type DeliverySource, type HealthInputs, ingestHandlers, ingestHooks, lastPulls, listTrends, recountDays, scheduleSource, type SourceState, sourceDays, sourceStates, unscheduleSource } from "./service";
+export { currentRecord, deliveryCounts, type DeliverySource, type HealthInputs, ingestHandlers, ingestHooks, lastArrivals, lastPulls, listTrends, recountDays, scheduleSource, type SourceState, sourceDays, sourceStates, unscheduleSource } from "./service";

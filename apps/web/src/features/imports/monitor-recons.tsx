@@ -18,7 +18,7 @@ import { IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, type ImportMonitorFilters,
 import { categoryFilterOptions, categoryValueLabel, UNCATEGORIZED_LABEL } from "@/lib/shared/recon-categories";
 import { withCounts } from "@/lib/shared/table-state";
 import { FeedStrip, Punctuality, StripHelp, StripKey } from "./feed-strip";
-import { DATE_LEGEND, dateChip, SCHEDULER_DESCRIPTION, schedulerChip } from "./import-model";
+import { DATE_LEGEND, dateChip, runChip, SCHEDULER_DESCRIPTION, schedulerChip } from "./import-model";
 import { arrivalText, monitorFeedHref } from "./monitoring-model";
 import { MONITOR_POLL_MS, useMonitorSections } from "./use-imports";
 
@@ -67,6 +67,17 @@ const FeedState = ({ f }: { f: ImportMonitorFeedDto }) => (f.current.state ? <St
 const Arrived = ({ f }: { f: ImportMonitorFeedDto }) => (f.lastArrivalAt
   ? <time dateTime={f.lastArrivalAt} className="tabular">{arrivalText(f.lastArrivalAt)}</time>
   : <span className="text-fg-3">None yet</span>);
+
+/** A feed's last run (owner, 9 Dec): when it started and how it ended. */
+const LastRun = ({ f }: { f: ImportMonitorFeedDto }) => {
+  const r = f.scheduler.lastRun;
+  if (!r) return <span className="text-fg-3">None yet</span>;
+  return (
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      <time dateTime={r.startedAt} className="tabular">{formatDateTime(Date.parse(r.startedAt))}</time><StatusChip {...runChip(r.status)} />
+    </span>
+  );
+};
 
 /** One cell per feed column: a line per feed, in the recon's feed order. */
 const lines = (render: (f: ImportMonitorFeedDto) => ReactNode) => function FeedLines(r: ImportMonitorReconDto) {
@@ -233,9 +244,11 @@ function feedColumns(date: string | null): Column<ImportMonitorFeedRowDto>[] {
     { key: "recons", header: "Recons", mobile: "meta", className: "min-w-48 max-w-80", cell: (f) => <ReconsOf f={f} /> },
     { key: "worst", header: "State", sortable: true, mobile: "meta", help: `The feed's ${misName(date)}.`, cell: (f) => <FeedState f={f} /> },
     { key: "strip", header: "Last 14 dates", mobile: "hidden", help: <StripKey />, cell: (f) => <FeedStrip strip={f.strip} kind={f.kind} /> },
+    // owner, 9 Dec: last arrival, scheduler, last run, next run, in that order
     { key: "arrival", header: "Last arrival", mobile: "hidden", className: "whitespace-nowrap", cell: (f) => <Arrived f={f} /> },
     { key: "scheduler", header: "Scheduler", mobile: "meta", cell: (f) => <Scheduler f={f} /> },
-    { key: "nextRun", header: "Next run", mobile: "hidden", defaultHidden: true, className: "whitespace-nowrap", cell: (f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE) },
+    { key: "lastRun", header: "Last run", mobile: "hidden", help: "When the feed's last run started and how it ended.", cell: (f) => <LastRun f={f} /> },
+    { key: "nextRun", header: "Next run", mobile: "hidden", className: "whitespace-nowrap", cell: (f) => (f.scheduler.nextRun ? formatDateTime(Date.parse(f.scheduler.nextRun)) : NONE) },
     { key: "punctuality", header: "On time", mobile: "meta", className: "whitespace-nowrap",
       help: `The share of the last 30 dates that arrived by their due time, and their median arrival (${APP_TIME_ZONE_LABEL}, the day after the date).`,
       cell: (f) => <Punctuality p={f.punctuality} kind={f.kind} inline /> },

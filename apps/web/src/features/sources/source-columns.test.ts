@@ -9,16 +9,16 @@ const COLS = sourceColumns("sp-1");
 const S: SourceRowDto = {
   id: "s1", spaceId: "sp-1", code: "bi-settlement", name: "BI settlement file", kind: "file_inbox", status: "active", shared: false, publishedVersion: 1, owner: null,
   health: { state: "healthy", businessDate: "2026-11-04", lagSeconds: null, completeThrough: "2026-11-04T17:00:00.000Z", reason: null, missingDate: null, lastError: null, lastReadAt: "2026-11-05T01:00:00.000Z" },
-  rowsToday: 9, quarantinedToday: 1, engine: null, server: null, reads: "/inbox/bi · bisettle{yyyyMMdd}.txt", usedByCount: 2, pending: null, recent: [], lastPull: null, nextRunAt: null, schedule: { every: 5, hours: null }, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+  rowsToday: 9, quarantinedToday: 1, engine: null, server: null, reads: "/inbox/bi · bisettle{yyyyMMdd}.txt", usedByCount: 2, pending: null, recent: [], lastPull: null, lastArrival: null, nextRunAt: null, schedule: { every: 5, hours: null }, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
 };
 const cell = (key: string, s: SourceRowDto = S) => renderToStaticMarkup(h(TooltipProvider, null, h(Fragment, null, COLS.find((c) => c.key === key)!.cell(s))));
 
 describe("sources columns (audit §5.5 + owner 21 Nov: what it reads, last read, used by)", () => {
   it("in that order; the source is the phone card's title; a tablet keeps Kind and State; Reads hidden until chosen", () => {
-    expect(COLS.map((c) => c.header)).toEqual(["Source", "Kind", "Reads", "State", "Complete through", "Schedule", "Last run", "Records today", "Used by"]);
-    expect(COLS.map((c) => c.mobile)).toEqual(["title", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta"]);
+    expect(COLS.map((c) => c.header)).toEqual(["Source", "Kind", "Reads", "State", "Complete through", "Last arrival", "Schedule", "Last run", "Records today", "Used by"]);
+    expect(COLS.map((c) => c.mobile)).toEqual(["title", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta"]);
     expect(COLS.filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reads"]);
-    for (const k of ["complete", "rowsToday", "usedBy"]) expect(COLS.find((c) => c.key === k)!.className).toMatch(/\bmd:max-xl:hidden\b/);
+    for (const k of ["complete", "lastArrival", "rowsToday", "usedBy"]) expect(COLS.find((c) => c.key === k)!.className).toMatch(/\bmd:max-xl:hidden\b/);
     // owner, 8 Dec: the schedule and the last run show on a tablet too
     for (const k of ["schedule", "lastRun"]) expect(COLS.find((c) => c.key === k)!.className ?? "").not.toMatch(/md:max-xl:hidden/);
   });
@@ -44,6 +44,9 @@ describe("sources columns (audit §5.5 + owner 21 Nov: what it reads, last read,
     expect(cell("lastRun", pulled)).toContain("5 Nov, 08:00 WIB");
     expect(cell("schedule", pulled)).toContain("Every 5 minutes");
     expect(cell("schedule", pulled)).toMatch(/Next run (5 Nov, )?08:01/);
+    // owner, 9 Dec: when its newest business date came complete, and which date
+    expect(cell("lastArrival", { ...S, lastArrival: { date: "2026-11-04", at: "2026-11-04T19:30:00.000Z" } })).toMatch(/5 Nov, 02:30 WIB.*Date 4 Nov/);
+    expect(cell("lastArrival")).toContain("None yet");
     const week = { ...S, recent: [3, 4, 5, 6, 7, 12, 9] };
     expect(cell("rowsToday", week)).toContain("12 the day before");
     expect(cell("rowsToday", week)).toContain("1 quarantined");

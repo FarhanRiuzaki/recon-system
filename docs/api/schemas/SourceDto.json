@@ -312,6 +312,29 @@
         }
       ]
     },
+    "lastArrival": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "date": {
+              "type": "string"
+            },
+            "at": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "date",
+            "at"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "nextRunAt": {
       "type": [
         "string",
@@ -3620,6 +3643,7 @@
     "pending",
     "recent",
     "lastPull",
+    "lastArrival",
     "nextRunAt",
     "schedule",
     "createdAt",
