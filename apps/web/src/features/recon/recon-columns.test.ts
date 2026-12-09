@@ -41,14 +41,14 @@ describe("the recons list's live columns (owner, 22 Nov: as the sources list)", 
     expect(cell("breaks")).toContain("7");
   });
   it("a dash while Today loads or for a recon without an approved version", () => {
-    for (const k of ["sides", "schedule", "today", "lastRun", "rate", "waiting", "breaks"]) expect(cell(k, null)).toContain("—");
+    for (const k of ["sides", "schedule", "today", "lastRun", "nextRun", "rate", "waiting", "breaks"]) expect(cell(k, null)).toContain("—");
   });
 });
 
 describe("the recons list's column set (audit §5.4)", () => {
-  it("the recon, its category, then six shown at 1440 in order (owner, 8 Dec: the category shows, no By category); waiting, runs and created start hidden; no header info buttons", () => {
+  it("the recon, its category, then seven shown at 1440 in order (owner, 8 Dec: the category shows, no By category); waiting, runs and created start hidden; no header info buttons", () => {
     const cols = reconColumns("s", null);
-    expect(cols.filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["name", "category", "state", "sides", "today", "rate", "breaks", "lastRun"]);
+    expect(cols.filter((c) => !c.defaultHidden).map((c) => c.key)).toEqual(["name", "category", "state", "sides", "today", "rate", "breaks", "lastRun", "nextRun"]);
     expect(cols.filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["schedule", "waiting", "createdAt"]);
     expect(cols.some((c) => c.help)).toBe(false);
   });

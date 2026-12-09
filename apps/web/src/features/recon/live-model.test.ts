@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LiveReconDto, LiveSourceDto, TodayDto } from "@starterkit/shared/contracts/recon";
-import { countText, dayCounters, kpiCaption, dayTotals, nextRunText, reasonParts, reconChip, scheduleLine, sourceLag, spaceMap, todayKpis } from "./live-model";
+import { countText, dayCounters, kpiCaption, dayTotals, nextRunText, nextSlotAt, reasonParts, reconChip, scheduleLine, sourceLag, spaceMap, todayKpis } from "./live-model";
 
 const health = (state: "healthy" | "degraded" | "down", o: Partial<NonNullable<LiveSourceDto["health"]>> = {}) =>
   ({ state, businessDate: "2026-11-21", lagSeconds: null, completeThrough: null, reason: null, missingDate: null, lastError: null, lastReadAt: null, ...o });
@@ -116,5 +116,18 @@ describe("unmatch by reason (audit R2): the queue's reason counts as breakdown p
     expect(parts.some((p) => "slot" in p)).toBe(false);
     expect(reasonParts({ state: { new: 3 }, reason: { Duplicate: 3 } })).toEqual([{ label: "Duplicate", value: 3, color: "var(--cat-pink)" }]);
     expect(reasonParts(undefined)).toEqual([]);
+  });
+});
+
+describe("the recons list's next run (owner, 9 Dec)", () => {
+  const every30 = { business_date_offset: 1, from: "09:00", to: "12:00", every_minutes: 30 };
+  const wib = (hhmm: string, day = "2026-12-09") => Date.parse(`${day}T${hhmm}:00+07:00`);
+  it("today's start before the window, the next slot within it, tomorrow's start after it", () => {
+    expect(nextSlotAt(every30, wib("06:12"))).toBe(wib("09:00"));
+    expect(nextSlotAt(every30, wib("09:00"))).toBe(wib("09:00"));
+    expect(nextSlotAt(every30, wib("09:01"))).toBe(wib("09:30"));
+    expect(nextSlotAt(every30, wib("11:45"))).toBe(wib("12:00"));
+    expect(nextSlotAt(every30, wib("12:01"))).toBe(wib("09:00", "2026-12-10"));
+    expect(nextSlotAt({ ...every30, from: "02:00", to: "02:00" }, wib("23:50"))).toBe(wib("02:00", "2026-12-10"));
   });
 });

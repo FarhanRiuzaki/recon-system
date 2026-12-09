@@ -1,15 +1,16 @@
 "use client";
 
 import Link from "next/link";
+import { useEffect, useState } from "react";
 import { type Column, MeterFill, meterTrack, RelativeTime, StatusChip, Truncate } from "@starterkit/ui/ds";
-import { formatDate, formatNumber } from "@starterkit/ui/lib/format";
+import { APP_TIME_ZONE_LABEL, formatDate, formatDateTime, formatNumber } from "@starterkit/ui/lib/format";
 import type { LiveReconDto, LiveSourceDto, ReconRowDto } from "@starterkit/shared/contracts/recon";
 import { StateChip } from "@/components/state-chip";
 import { reconStatus } from "@/lib/shared/recon-status";
 import { UNCATEGORIZED_LABEL } from "@/lib/shared/recon-categories";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { SOURCE_KIND_WORD, sourceKindIcon, useElapsed } from "./live-hooks";
-import { dayTotals, reconChip, sourceChip } from "./live-model";
+import { dayTotals, nextSlotAt, reconChip, sourceChip } from "./live-model";
 import { rateText } from "./run-model";
 import { reconHref } from "./use-recons";
 
@@ -35,11 +36,24 @@ function LastRun({ r }: { r: LiveReconDto }) {
   return r.lastSuccessAt ? <RelativeTime at={Date.parse(r.lastSuccessAt)} touchDate={false} /> : <span className="text-fg-3">No run yet</span>;
 }
 
+/** When the schedule runs it next (owner, 9 Dec), told after hydration and again each minute: the server's clock isn't the browser's. */
+function NextRun({ r }: { r: LiveReconDto }) {
+  const [now, setNow] = useState<number | null>(null);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    tick();
+    const t = setInterval(tick, 60_000);
+    return () => clearInterval(t);
+  }, []);
+  if (now === null) return <span className="text-fg-3">—</span>;
+  const at = nextSlotAt(r.schedule, now);
+  return <time dateTime={new Date(at).toISOString()}>{formatDateTime(at)} {APP_TIME_ZONE_LABEL}</time>;
+}
 
 /**
  * Columns of a space's recons (audit §5.4): the recon and its version, its Recon category (DEC-067; owner 8 Dec: every
  * recon has one, so the list shows it and filters by it, no grouping), its state, the two sources it reads with their
- * health, its current business date and day chip, match rate, open unmatch, its last run; hidden until chosen:
+ * health, its current business date and day chip, match rate, open unmatch, its last run and next run; hidden until chosen:
  * waiting, how often it runs, created. The live columns come from Today (`live`; null while it loads, a recon without
  * an approved version has none). Name, category (the catalog's order) and created sort (RECON_SORTS).
  */
@@ -114,6 +128,7 @@ export function reconColumns(spaceId: string, live: LiveIndex | null): Column<Re
       return x ? <span className="tabular">{formatNumber(x.openBreaks)}</span> : none;
     } },
     { key: "lastRun", header: "Last run", mobile: "meta", className: "whitespace-nowrap", cell: (r) => { const x = of(r); return x ? <LastRun r={x} /> : none; } },
+    { key: "nextRun", header: "Next run", mobile: "meta", className: "whitespace-nowrap", cell: (r) => { const x = of(r); return x ? <NextRun r={x} /> : none; } },
     { key: "createdAt", header: "Created", sortable: true, mobile: "meta", defaultHidden: true, className: "whitespace-nowrap", cell: (r) => formatDate(Date.parse(r.createdAt)) },
   ];
   return cols;

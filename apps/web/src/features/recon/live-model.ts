@@ -68,6 +68,19 @@ export function nextRunText(s: LiveReconDto["schedule"], lastScheduledAt: string
 }
 
 /**
+ * The next slot of the schedule at or after `now` (the recons list's Next run, owner 9 Dec): within today's window
+ * (Asia/Jakarta) the next of from, from + every, … to; before it today's start, after it tomorrow's. A slot that has
+ * come and not run yet isn't told apart (nextRunText does that on the recon's page).
+ */
+export function nextSlotAt(s: LiveReconDto["schedule"], now = Date.now()): number {
+  const from = minutesOf(s.from), to = minutesOf(s.to), clock = jakartaMinutes(now);
+  const at = (minutes: number, days = 0) => now - (now % MINUTE) + (minutes - clock + days * 1440) * MINUTE;
+  if (clock <= from) return at(from);
+  const next = from + Math.ceil((clock - from) / Math.max(1, s.every_minutes)) * Math.max(1, s.every_minutes);
+  return next <= to ? at(next) : at(from, 1);
+}
+
+/**
  * A recon's open unmatch per reason (the queue's facets) as BreakdownCard parts that add up to its unmatch: largest
  * first, so each takes its own series slot in order of size (two reasons may share a reason chip's colour, never a
  * part's), then the items without a reason, which the reason facet leaves out (the state facet counts every item).
