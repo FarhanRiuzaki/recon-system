@@ -20,6 +20,9 @@ import { spaces } from "../../../spaces";
 import type { Connector, Secret } from "../../connectors";
 import { rawRows, records, sourceCursors, sourceFiles, sourcePulls } from "../../schema";
 import { ingestFile, ingestHooks, pullSource, scanSource } from "../../service";
+import { todayIn } from "../../rules";
+import { lookupWaitingText } from "@starterkit/shared/lookups";
+import { shiftDate } from "@starterkit/ui/lib/format";
 
 type Probe = Awaited<ReturnType<typeof appRoleDb>>;
 type Src = { spaceId: string; sourceId: string };
@@ -83,7 +86,8 @@ beforeAll(async () => {
   probe = await appRoleDb();
   ({ sql: src, secret } = await sourceDb());
   await src.unsafe(`
-    drop table if exists lk_txn, lk_auth, lk_log;
+    drop table if exists lk_txn, lk_auth, lk_log, lk_day;
+    create table lk_day (d date not null);
     create table lk_txn (id bigint generated always as identity primary key, updated_at timestamptz not null, ref text not null, auth_code text, card_number text, amount numeric(18,2) not null, event_time timestamptz not null, status text not null default 'OK');
     create table lk_auth (auth_code varchar(10) not null, card_number varchar(19) not null, amount numeric(15,2) not null, auth_by char(1), branch text);
     create table lk_log (n int);
@@ -100,7 +104,7 @@ beforeEach(async () => {
   await truncateAll();
   await db.insert(spaces).values({ id: A, code: "a", name: "A" });
   await db.insert(calendars).values({ id: Bun.randomUUIDv7(), code: "id-default", name: "Default", weekend: [6, 7], holidays: [] });
-  await src.unsafe("truncate lk_txn restart identity; truncate lk_auth, lk_log");
+  await src.unsafe("truncate lk_txn restart identity; truncate lk_auth, lk_log, lk_day");
   await src.unsafe(`insert into lk_auth values ('A1', '4111', 100.50, 'S', 'JKT'), ('A2', '4222', 7, 'X', 'BDG'), ('A3', '4333', 12, 'S', null)`);
 });
 
@@ -204,6 +208,31 @@ describe("a required lookup that matches nothing (its table empty or reloading)"
     expect(await pullSource(s, probe)).toBe("failed");
     expect((await pulls(s))[0]?.error).toBe("Lookup otorisasi matched none of the 25 rows sent: its table may be empty or reloading. Nothing was stored; the next pull tries again.");
     expect([(await recs(s)).length, (await cursor(s))?.watermark ?? null]).toEqual([0, null]);
+  });
+});
+
+describe("a lookup's Ready when (owner, 9 Dec: don't pull before the lookup's data is there)", () => {
+  const READY = "SELECT 1 FROM lk_day WHERE d = :business_date";
+  it("no row for yesterday: the pull waits, reads nothing, keeps the cursor and no error; once there, it reads", async () => {
+    await txn([["R1", "A1", "4111", "100.50"], ["R3", "A3", "4333", "12"]]);
+    const s = await source(spec({}, [otorisasi({ ready: READY })]));
+    const yesterday = shiftDate(todayIn(new Date()), -1);
+    await src.unsafe("insert into lk_day values ($1::date)", [shiftDate(yesterday, -1)]); // the day before is no use
+    expect(await pullSource(s, probe)).toBe("waiting");
+    const [p] = await pulls(s);
+    expect([p!.status, p!.error, p!.rows]).toEqual(["waiting", lookupWaitingText("otorisasi", yesterday), 0]);
+    expect([(await recs(s)).length, (await cursor(s))?.watermark ?? null, (await cursor(s))?.lastError ?? null]).toEqual([0, null, null]);
+    await src.unsafe("insert into lk_day values ($1::date)", [yesterday]);
+    expect(await pullSource(s, probe)).toBe("pulled");
+    expect((await recs(s)).map((r) => r.ref)).toEqual(["R1", "R3"]);
+    expect((await pulls(s)).map((x) => x.status)).toEqual(["waiting", "new"]);
+  });
+  it("a check that isn't a plain SELECT fails the pull before running; nothing is written there", async () => {
+    await txn([["R1", "A1", "4111", "100.50"]]);
+    const s = await source(spec({}, [otorisasi({ ready: "SELECT lk_write() WHERE :business_date IS NOT NULL" })]));
+    expect(await pullSource(s, probe)).toBe("failed");
+    expect((await pulls(s))[0]?.error).toStartWith("Lookup otorisasi:");
+    expect([(await recs(s)).length, await src.unsafe("select count(*)::int n from lk_log")]).toEqual([0, [{ n: 0 }]]);
   });
 });
 

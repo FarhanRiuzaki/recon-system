@@ -4,7 +4,7 @@ import {
   AMOUNT_UNITS, ATTR_NAME, CONNECT_TIMEOUT_DEFAULT, CONNECT_TIMEOUT_MAX, LOOKBACK_IDS_MAX, READ_EVERY, CONNECTION_FIELDS, currencyCode, dateFormatProblem, DB_ENGINES, DB_TABLE_NAME, FIELD_TYPES, FILE_ENCODINGS, HEALTH_DEADLINE, REVIEW_COMMENT_MAX, SNAPSHOT_STATUSES, SOURCE_CODE, SOURCE_FILE_STATUSES, SOURCE_HEALTH,
   SOURCE_KINDS, SOURCE_NAME_MAX, SOURCE_STATE_FILTERS, SOURCE_STATUSES, VERSION_STATUSES, WATERMARK_ID_COLUMNS_MAX,
 } from "../sources";
-import { LOOKUP_COLUMNS_MAX, LOOKUP_ENGINES, LOOKUP_IDENT, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUP_TIMEOUT_MAX_SECONDS, LOOKUP_TIMEOUT_MIN_SECONDS, LOOKUPS_MAX, formColumns, keysPlaceholders, lookupFieldOf } from "../lookups";
+import { LOOKUP_COLUMNS_MAX, LOOKUP_ENGINES, LOOKUP_IDENT, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUP_TIMEOUT_MAX_SECONDS, LOOKUP_TIMEOUT_MIN_SECONDS, LOOKUPS_MAX, businessDatePlaceholders, formColumns, keysPlaceholders, lookupFieldOf } from "../lookups";
 import { ListQuery, sortParam } from "./common";
 import { categorySelection } from "./recon-categories";
 
@@ -226,7 +226,9 @@ const lookupIdent = z.string().regex(LOOKUP_IDENT, "Use a-z, 0-9 and _ in lower 
  * queries. `timeoutSeconds`: how long one batch of its query may take (5–300 s; left out = 60 s, LOOKUP_TIMEOUT_DEFAULT_SECONDS,
  * and nothing is written in, so a spec saved before it hashes as it did); Test on the sample waits at most
  * LOOKUP_TEST_SECONDS. `form`: what the form mode wrote the query from (kept to go back to the form while the query is
- * still its).
+ * still its). `ready` (owner, 9 Dec: don't pull before the lookup's data is there): one SELECT on the same connection
+ * naming `:business_date` (the date the source waits for, yesterday WIB); before each pull of a watermark source it is
+ * run, and no row means the pull waits (nothing read, the cursor stays, the next pull checks again). Left out = no check.
  */
 export const SourceLookup = z.strictObject({
   name: z.string().regex(LOOKUP_NAME, "Use a-z, 0-9 and _ in lower case, starting with a letter, up to 32 characters"),
@@ -238,6 +240,7 @@ export const SourceLookup = z.strictObject({
   timeoutSeconds: z.number().int(`Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`)
     .min(LOOKUP_TIMEOUT_MIN_SECONDS, `Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`)
     .max(LOOKUP_TIMEOUT_MAX_SECONDS, `Enter ${LOOKUP_TIMEOUT_MIN_SECONDS} to ${LOOKUP_TIMEOUT_MAX_SECONDS} seconds.`).optional(),
+  ready: query.optional(),
   form: z.strictObject({
     table: z.string().regex(DB_TABLE_NAME, "Use table or schema.table: letters, digits and _"),
     match: z.array(z.string().regex(LOOKUP_TABLE_COLUMN, "Use a column name: letters, digits and _")).min(1).max(LOOKUP_KEYS_MAX),
@@ -252,6 +255,7 @@ export const SourceLookup = z.strictObject({
     if (l.columns.indexOf(c) !== i) issue(`Column "${c}" is listed twice`, ["columns", i]);
     else if (l.keys.some((k) => k.as === c)) issue(`"${c}" is a key: the answer carries it already, so bring other columns`, ["columns", i]);
   });
+  if (l.ready !== undefined && businessDatePlaceholders(l.ready) < 1) issue("Name :business_date in the check, such as WHERE tran_date = :business_date", ["ready"]);
   const n = keysPlaceholders(l.query);
   if (n !== 1) issue(n ? "Name :keys once in the query" : "The query reads the keys from :keys, such as FROM :keys k JOIN …", ["query"]);
   if (l.form) {
@@ -710,7 +714,7 @@ export const SourceRowDto = z.object({
   recent: z.array(z.number().int()),
   /** Its last watermark pull (its own space only; null for another kind, through a share or before any). */
   lastPull: z.object({
-    at: z.string(), status: z.enum(["new", "nothing_new", "failed", "paused"]), added: z.number().int(), leftOut: z.number().int(),
+    at: z.string(), status: z.enum(["new", "nothing_new", "failed", "paused", "waiting"]), added: z.number().int(), leftOut: z.number().int(),
     quarantined: z.number().int(), error: z.string().nullable(),
   }).nullable(),
   /**
@@ -878,7 +882,7 @@ export const SourcePullDto = z.object({
   id: z.string(),
   startedAt: z.string(),
   finishedAt: z.string(),
-  status: z.enum(["new", "nothing_new", "failed", "paused"]),
+  status: z.enum(["new", "nothing_new", "failed", "paused", "waiting"]),
   rows: z.number().int(),
   added: z.number().int(),
   quarantined: z.number().int(),

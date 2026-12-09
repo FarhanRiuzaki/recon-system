@@ -23,6 +23,7 @@ export function readOutcome(s: Read): { ok: boolean; text: string } {
   if (p) {
     if (p.status === "failed") return { ok: false, text: `The pull failed: ${p.error ?? "no reason was given"}` };
     if (p.status === "nothing_new") return { ok: true, text: "Pull finished: nothing new since the last pull." };
+    if (p.status === "waiting") return { ok: true, text: p.error ?? "The pull waits for a lookup's data; the next pull checks again." };
     const more = [p.leftOut ? `${plural(p.leftOut, "row", "rows")} left out` : "", p.quarantined ? `${plural(p.quarantined, "line", "lines")} quarantined` : ""].filter(Boolean);
     return { ok: true, text: `Pull finished: ${plural(p.added, "new record", "new records")}${more.length ? `, ${more.join(", ")}` : ""}.` };
   }

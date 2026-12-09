@@ -626,6 +626,11 @@
                     "minimum": 5,
                     "maximum": 300
                   },
+                  "ready": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
+                  },
                   "form": {
                     "type": "object",
                     "properties": {
@@ -1989,6 +1994,11 @@
                     "type": "integer",
                     "minimum": 5,
                     "maximum": 300
+                  },
+                  "ready": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
                   },
                   "form": {
                     "type": "object",
@@ -3354,6 +3364,11 @@
                     "type": "integer",
                     "minimum": 5,
                     "maximum": 300
+                  },
+                  "ready": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
                   },
                   "form": {
                     "type": "object",

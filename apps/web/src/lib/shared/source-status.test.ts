@@ -33,9 +33,9 @@ describe("versionChip", () => {
 });
 
 describe("PULL_STATUS (owner 24 Nov)", () => {
-  it("New rows green, Nothing new grey, Failed red, Paused grey", () => {
+  it("New rows green, Nothing new grey, Failed red, Paused grey; Waiting for lookup yellow (owner 9 Dec)", () => {
     expect(Object.entries(PULL_STATUS).map(([k, v]) => [k, v.health, v.label])).toEqual([
-      ["new", "healthy", "New rows"], ["nothing_new", "stopped", "Nothing new"], ["failed", "down", "Failed"], ["paused", "stopped", "Paused"],
+      ["new", "healthy", "New rows"], ["nothing_new", "stopped", "Nothing new"], ["failed", "down", "Failed"], ["paused", "stopped", "Paused"], ["waiting", "degraded", "Waiting for lookup"],
     ]);
   });
 });

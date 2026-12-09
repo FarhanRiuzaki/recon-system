@@ -4,7 +4,7 @@
 // read model the sources screens show (sourceStates); the source lookups' runner (lookupRunner, spec 2026-12-01); a source's rows counted through its steps (tallyRows, Count all rows); the sources' deliveries on time or late (deliveryCounts, the dashboard); the seams later plans fill (ingestHooks); and the connection refusals pulls met (pullRefusals, Import Monitoring).
 export { celCompiler, compileDerive, type Compiled, type ExtraFunction, runCompiled, runDerive } from "./cel";
 export {
-  CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkSelect, type Column, type Connector, ConnectorError, type ConnectorErrorKind, connectorFor, DEFAULT_DATABASE, type From, lookbackOf,
+  CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkReadySelect, checkSelect, type Column, type Connector, ConnectorError, type ConnectorErrorKind, connectorFor, DEFAULT_DATABASE, type From, lookbackOf,
   fromTableOf, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, type Row, type Secret, within, withServerText,
 } from "./connectors";
 export { ingestController } from "./controller";

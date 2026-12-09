@@ -29,7 +29,7 @@ import { log } from "../../kernel/log";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
-import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastArrivals, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile, records, unscheduleSource } from "../ingest";
+import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, checkReadySelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastArrivals, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile, records, unscheduleSource } from "../ingest";
 import { reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
@@ -615,6 +615,11 @@ async function checkLookups(tx: InTx, s: SourceRow, spec: SourceSpec): Promise<v
     if (!engine) throw new ApiError("bad_request", `Check lookups.${i}.connection: Set the lookup's connection: this source has no such lookup connection.`);
     try { checkLookupSelect(engine as DbEngine, l.query); } catch (e) {
       throw e instanceof ConnectorError ? new ApiError("bad_request", `Check lookups.${i}.query: ${e.message}`) : e;
+    }
+    if (l.ready !== undefined) {
+      try { checkReadySelect(engine as DbEngine, l.ready); } catch (e) {
+        throw e instanceof ConnectorError ? new ApiError("bad_request", `Check lookups.${i}.ready: ${e.message}`) : e;
+      }
     }
   }
 }

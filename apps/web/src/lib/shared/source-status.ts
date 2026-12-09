@@ -44,10 +44,11 @@ export const VERSION_LEGEND = [VERSION_STATUS.draft, SENT_BACK, VERSION_STATUS.i
 /** A version's chip: Sent back for a draft with a checker's comment, else its status. */
 export const versionChip = (v: { status: VersionStatus; reviewComment: string | null }) => (v.status === "draft" && v.reviewComment ? SENT_BACK : VERSION_STATUS[v.status]);
 
-/** A pull of a watermark source (owner 24 Nov): New rows green, Nothing new grey, Failed red, Paused grey. */
+/** A pull of a watermark source (owner 24 Nov): New rows green, Nothing new grey, Failed red, Paused grey; Waiting for lookup yellow (owner 9 Dec). */
 export const PULL_STATUS: Record<SourcePullDto["status"], Status & { description: string }> = {
   new: { ...statusChip("new_data", "New rows"), description: "The pull read rows and stored new records." },
   nothing_new: { ...statusChip("nothing", "Nothing new"), description: "The table had no row past the last watermark." },
   failed: { ...statusChip("failed", "Failed"), description: "The pull couldn't read the source; the next one tries again." },
   paused: { ...statusChip("paused", "Paused"), description: "The table no longer fits the source's version; pulls wait for a new version." },
+  waiting: { ...statusChip("late", "Waiting for lookup"), description: "A lookup's data for the date isn't there yet, so nothing was read; the next pull checks again." },
 };

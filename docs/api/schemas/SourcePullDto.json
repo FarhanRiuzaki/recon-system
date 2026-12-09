@@ -18,7 +18,8 @@
         "new",
         "nothing_new",
         "failed",
-        "paused"
+        "paused",
+        "waiting"
       ]
     },
     "rows": {

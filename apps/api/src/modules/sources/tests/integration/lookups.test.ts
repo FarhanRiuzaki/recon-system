@@ -180,6 +180,12 @@ describe("a version's lookups", () => {
     expect((await save(s, v, { ...dbSpec([lookup(c.id)]), keep: [{ field: "lookup.status.status", op: "eq", value: "OK" }] })).status).toBe(200);
     const four = await save(s, v, dbSpec(["a", "b", "c", "d"].map((n) => lookup(c.id, { name: n }))));
     expect(four.status).toBe(400);
+    // owner, 9 Dec: its Ready when is one plain SELECT naming :business_date
+    const readyWrite = await save(s, v, dbSpec([lookup(c.id, { ready: "SELECT 1 FROM lks_status WHERE :business_date IS NOT NULL AND EXISTS (DELETE FROM lks_status RETURNING 1)" })]));
+    expect([readyWrite.status, (await errOf(readyWrite)).message]).toEqual([400, "Check lookups.0.ready: The query must be a plain SELECT: DELETE isn't allowed."]);
+    expect((await save(s, v, dbSpec([lookup(c.id, { ready: "SELECT 1 FROM lks_status" })]))).status).toBe(400);
+    expect((await save(s, v, dbSpec([lookup(c.id, { ready: "SELECT 1 FROM lks_status WHERE ref = ':business_date'" })]))).status).toBe(400);
+    expect((await save(s, v, dbSpec([lookup(c.id, { ready: "SELECT 1 FROM lks_status WHERE :business_date IS NOT NULL" })]))).status).toBe(200);
   });
 
   it("are a source admin's: a config maker saves them as they are, and changing them is refused", async () => {

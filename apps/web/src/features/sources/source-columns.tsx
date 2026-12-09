@@ -17,7 +17,7 @@ const ONE_LINE = "block max-w-full overflow-hidden text-ellipsis whitespace-nowr
  * "1 quarantined"; or "Nothing new", "Paused", "The last pull failed".
  */
 function PullText({ p }: { p: NonNullable<SourceRowDto["lastPull"]> }) {
-  if (p.status !== "new") return <>{p.status === "nothing_new" ? "Nothing new" : p.status === "paused" ? "Paused" : "The last pull failed"}</>;
+  if (p.status !== "new") return <>{p.status === "nothing_new" ? "Nothing new" : p.status === "paused" ? "Paused" : p.status === "waiting" ? "Waiting for lookup" : "The last pull failed"}</>;
   const rest = [p.leftOut ? `${formatNumber(p.leftOut)} left out` : "", p.quarantined ? `${formatNumber(p.quarantined)} quarantined` : ""].filter(Boolean);
   return (
     <>
@@ -95,13 +95,15 @@ export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
       !s.schedule ? none : <span className="whitespace-nowrap">{scheduleCellText(s.schedule)}</span>
     ) },
     { key: "lastRun", header: "Last run", mobile: "meta",
-      help: "When the source last read, and what that brought: rows added, rows its conditions left out, or why it failed.", cell: (s) => {
+      help: "When the source last read, and what that brought: rows added, rows its conditions left out, why it waits for a lookup, or why it failed.", cell: (s) => {
       const when = s.lastPull?.at ?? s.health?.lastReadAt ?? null;
       if (!s.health && !s.lastPull) return none;
       return (
         <span className="grid max-w-64 whitespace-nowrap">
           {when ? <span>{at(when)}</span> : <span className="text-fg-3">Not yet</span>}
-          {s.health?.lastError ? <span className="line-clamp-2 whitespace-normal text-caption text-down-ink" title={s.health.lastError}>{s.health.lastError}</span>
+          {/* a pull held for a lookup's data (owner, 9 Dec): yellow with why, over an older error */}
+          {s.lastPull?.status === "waiting" ? <span className="line-clamp-2 whitespace-normal text-caption text-degraded-ink" title={withDays(s.lastPull.error ?? "")}>{withDays(s.lastPull.error ?? "Waiting for lookup")}</span>
+            : s.health?.lastError ? <span className="line-clamp-2 whitespace-normal text-caption text-down-ink" title={s.health.lastError}>{s.health.lastError}</span>
             : s.lastPull && <span className="text-caption text-fg-2"><PullText p={s.lastPull} /></span>}
         </span>
       );

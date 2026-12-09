@@ -40,7 +40,8 @@ import { type Added, insertBatch, insertTombstones, makePartitions, MissingParti
 import { completeFiles, InboxError, inboxFile, sha256Of } from "./inbox";
 import { type Calendar, deletedRow, fileDateOf, makeCalendar, type MapContext, naturalKeyOf, toRecord } from "./map";
 import { type Looked, type LookupConnection, lookupRunner, type LookupRunner } from "./lookup";
-import type { LookupEngine } from "@starterkit/shared/lookups";
+import { type LookupEngine, lookupWaitingText } from "@starterkit/shared/lookups";
+import { shiftDate } from "@starterkit/ui/lib/format";
 import { readRows } from "./read";
 import { DEFAULT_TIMEZONE } from "./coerce";
 import { sourceHealth } from "./health";
@@ -555,7 +556,7 @@ async function checkColumns(s: Scope, on: Tx, l: Loaded, c: Connector, from: Fro
  * (rollBackPulls), so the pull reads again from where it put the cursor; one refused ends the pull as failed with why.
  * Answers "skipped" for a source that isn't active, has no published version or connection, or isn't of this space.
  */
-export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" | "failed" | "skipped"> {
+export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" | "failed" | "skipped" | "waiting"> {
   let l = await inScope(s, on, (tx) => load(tx, s));
   if (!l || l.status !== "active" || l.spec.input.kind !== "db_watermark" || !l.conn) return "skipped";
   // the pull's history row (source_pulls), written however it ends, a connection that can't even open included; its id
@@ -577,7 +578,7 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
   const wm = input.watermark;
   const startedFrom = startedFromOf(l.cursor);
   let reached: string | null = l.cursor?.watermark ?? null;
-  let outcome: { status: "new" | "nothing_new" | "failed" | "paused"; error: string | null } = { status: "failed", error: "The pull stopped on an unexpected error." };
+  let outcome: { status: "new" | "nothing_new" | "failed" | "paused" | "waiting"; error: string | null } = { status: "failed", error: "The pull stopped on an unexpected error." };
   let c: Connector | null = null;
   // refusals of the source database before the pull got in, kept on its history row even when a retry succeeded, with
   // where it connected (host and database only): Import Monitoring's Connections panel (spec 2026-11-30 §6.9)
@@ -587,6 +588,17 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
   let lookups: LookupRunner | null = null;
   try {
     return await tally.run(async () => {
+      // a lookup whose data for the date the source waits for (yesterday, Asia/Jakarta) isn't there yet holds the pull
+      // before anything is read (owner, 9 Dec: rows skipped for want of it would be lost past the look back)
+      if (l.spec.lookups?.some((x) => x.ready !== undefined)) {
+        lookups = runnerOf(l);
+        const date = shiftDate(todayIn(new Date()), -1);
+        const waiting = await lookups!.ready(date);
+        if (waiting) {
+          outcome = { status: "waiting", error: lookupWaitingText(waiting, date) };
+          return "waiting" as const;
+        }
+      }
       c = ingestHooks.connect(conn);
       const { drift, cols } = await checkColumns(s, on, l, c, from, [wm.column, ...wm.id_columns]);
       if (drift) {

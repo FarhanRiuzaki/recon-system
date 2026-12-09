@@ -204,8 +204,8 @@ export const lookupServers = (list: readonly LookupConnectionDto[] | undefined):
   }));
 /**
  * A lookup in the words of the review step and the version diff, one row per part: where it asks, the keys it sends,
- * the query, the columns it brings, what happens without a match and its query timeout (60 s when left out, so a version
- * that never set it shows no change against one that set 60).
+ * the query, the columns it brings, what happens without a match, its query timeout (60 s when left out, so a version
+ * that never set it shows no change against one that set 60) and its Ready when check.
  */
 /** How a key is sent, as the rows say it (text, the default, says nothing); kept here so a version page loads no more. */
 const KEY_TYPE: Record<string, string> = { integer: "whole number", decimal: "decimal number", date: "date" };
@@ -217,6 +217,7 @@ export function lookupRows(l: SourceLookup, servers: LookupServers = new Map()):
     { key: "columns", label: "Brings", value: l.columns.length ? l.columns.join(", ") : "No column: only whether a row matches" },
     { key: "required", label: "Without a match", value: l.required ? "The row is skipped" : "The row is kept, its lookup values empty" },
     { key: "timeout", label: "Query timeout", value: `${formatNumber(l.timeoutSeconds ?? LOOKUP_TIMEOUT_DEFAULT_SECONDS)} s a batch` },
+    { key: "ready", label: "Ready when", value: l.ready ?? "Not checked: each pull reads at once" },
   ];
 }
 

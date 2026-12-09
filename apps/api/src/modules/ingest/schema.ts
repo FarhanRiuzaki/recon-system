@@ -87,7 +87,8 @@ export const sourceCursors = pgTable("source_cursors", {
 /**
  * One watermark pull (owner, 21 Nov: the source's Pull history): when it ran, how it ended and what it brought. `status`:
  * `new` (records added), `nothing_new`, `failed` (a connection or read error, in `error`), `paused` (the table no longer
- * fits the version). `rows` read, `added` new records, `quarantined` lines, `left_out` by the conditions; `watermark`
+ * fits the version), `waiting` (a lookup's Ready when found no row for the date the source waits for: nothing read, why
+ * in `error`). `rows` read, `added` new records, `quarantined` lines, `left_out` by the conditions; `watermark`
  * the position it reached. Each source keeps PULL_DAYS days (pullSource drops older rows of its own source).
  * `id` is the origin_id of the raw rows, records and quarantined lines it wrote (pulls before drizzle/0072 were paired
  * with theirs there). `started_from` = the cursor when it started (rules.ts StartedFrom: `{}` from the beginning; null

@@ -475,6 +475,16 @@ export function checkLookupSelect(d: Dialect, query: string): string {
   return q;
 }
 
+/**
+ * A lookup's Ready when (owner, 9 Dec) trimmed, or a spec error naming why: checkSelect's rules (SELECT only, one
+ * statement), naming `:business_date`. Checked when a version is saved and again before every pull (fromSql).
+ */
+export function checkReadySelect(d: Dialect, query: string): string {
+  const q = checkSelect(d, query);
+  if (paramCount(d, q, "business_date") < 1) throw specError("Name :business_date in the check, such as WHERE tran_date = :business_date.");
+  return q;
+}
+
 /** A key of a lookup: its column name in `:keys` and how its values are sent. */
 export type LookupKeyCol = { as: string; type: "text" | "integer" | "decimal" | "date" };
 

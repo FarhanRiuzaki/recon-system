@@ -99,7 +99,7 @@ export function PullHistory({ spaceId, id, rollback, onQueued }: { spaceId: stri
                 <span className="ml-auto font-mono text-caption text-fg-3 tabular">{at(p.startedAt)} · {formatNumber(Math.max(0, Date.parse(p.finishedAt) - Date.parse(p.startedAt)))} ms</span>
               </span>
               {countsOf(p) && <span className="text-body-sm text-fg-2">{countsOf(p)}</span>}
-              {p.error && <span className="text-body-sm wrap-anywhere text-down-ink">{p.error}</span>}
+              {p.error && <span className={`text-body-sm wrap-anywhere ${p.status === "waiting" ? "text-degraded-ink" : "text-down-ink"}`}>{p.error}</span>}
               {p.rolledBackAt && <span className="text-caption text-fg-3">Rolled back {at(p.rolledBackAt)}: the rows it stored were removed.</span>}
               {p.rollback === "pending" && <span className="text-caption text-fg-3">Rollback queued: the next pull removes its rows, then reads them again.</span>}
               {rollback && (p.rollback === "available" || p.rollback === "unknown_start") && (

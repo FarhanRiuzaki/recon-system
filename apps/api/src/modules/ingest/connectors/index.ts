@@ -29,7 +29,7 @@ import { mysqlDriver } from "./mysql";
 import { oracleDriver } from "./oracle";
 import { postgresDriver } from "./postgres";
 
-export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf, type LookupKeyCol } from "./dialect";
+export { CATALOG_COUNT_CAP, CATALOG_DATABASES_MAX, CATALOG_TABLES_PAGE, type CatalogTable, checkLookupSelect, checkReadySelect, checkSelect, type Column, DEFAULT_DATABASE, type From, type Lookback, lookbackOf, type LookupKeyCol } from "./dialect";
 export { ConnectorError, type ConnectorErrorKind, HOSTNAME_MISMATCH_CODES, NO_TLS_CODES, withServerText } from "./errors";
 export { fromTableOf } from "./select-check";
 export { noteSent } from "./server-text";
