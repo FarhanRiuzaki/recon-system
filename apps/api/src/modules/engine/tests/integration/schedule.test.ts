@@ -2,8 +2,9 @@
 // pg-boss jobs, which the test database's app role may not) and the tick / daily jobs as the app role (appRoleDb, as the
 // worker's workerDb), run by hand at a chosen `now`, on records written directly.
 // - a recon runs its current date once per slot of its window; outside the window nothing starts;
-// - each run takes only what is new and makes what stays unpaired unmatch at once; a late counterpart within carry over
-//   closes that unmatch as AUTO_MATCHED_LATE_DATA, whatever its reason; carry over 0 never meets the next day's data;
+// - each run takes only what is new and makes what stays unpaired unmatch at once; a counterpart a later run of the
+//   same business day finds makes it a plain match (DEC-069), one of a later day within carry over closes that unmatch
+//   as AUTO_MATCHED_LATE_DATA, whatever its reason; carry over 0 never meets the next day's data;
 // - a signed-off date is frozen: its unmatch stays out of later passes, and a manual run over it is refused;
 // - intake per chunk; the default range of a manual run (the schedule's current date); sourceHealth's inputs from the recons.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
@@ -82,7 +83,7 @@ afterAll(async () => {
 });
 
 describe("the schedule", () => {
-  it("a window's ticks take only what is new; what stays unpaired is unmatch at once; a late counterpart closes it as late data (carry over 1)", async () => {
+  it("a window's ticks take only what is new; what stays unpaired is unmatch at once; a counterpart later the same business day is a plain match, the next day's closes it as late data (carry over 1)", async () => {
     const [sa, sb] = await sides();
     const r = await recon(A, interval(sa.sourceId, sb.sourceId));
     await put(sa, [{ ref: "K1", amount: 100n }, { ref: "K2", amount: 200n }]);
@@ -99,12 +100,23 @@ describe("the schedule", () => {
     // later in the same slot (every 2 minutes from 00:00): not due
     expect(await dispatch(db, at(`${D}T10:21:50`))).toEqual([]);
 
-    // K2 arrives late on side B: the next slot's tick pairs it with the unmatch, closed as late data
+    // K2 arrives on side B later that day: the next slot's tick pairs it with the unmatch, a plain match as if it had
+    // never been unmatch (DEC-069: a run of the same business day)
+    await put(sa, [{ ref: "K3", amount: 300n }]);
     await put(sb, [{ ref: "K2", amount: 200n }]);
     const second = await dispatch(db, at(`${D}T10:22:00`));
     await drain("recon.tick", at(`${D}T10:22:00`));
-    expect((((await runOf(second[0]!)).counters) as RunCounters).intake).toEqual({ a: 0, b: 1 });
-    expect((await itemsOf(r.configId)).filter((i) => i.ref === "K2").map((i) => [i.side, i.status, i.resolution])).toEqual([
+    expect((((await runOf(second[0]!)).counters) as RunCounters).intake).toEqual({ a: 1, b: 1 });
+    expect((await itemsOf(r.configId)).filter((i) => i.ref === "K2").map((i) => [i.side, i.status, i.resolution, i.reason, i.late])).toEqual([
+      ["a", "matched", null, null, false], ["b", "matched", null, null, false],
+    ]);
+    const paired = await db.select({ state: reconItems.breakState, at: reconItems.stateAt, run: reconItems.breakRunId }).from(reconItems)
+      .where(and(eq(reconItems.configId, r.configId), eq(reconItems.status, "matched")));
+    expect(paired).toEqual(Array.from({ length: 4 }, () => ({ state: null, at: null, run: null })));
+    // K3 stays unmatch past the day: its counterpart on the next business day's run closes it as late data
+    await put(sb, [{ ref: "K3", amount: 300n, date: D1 }]);
+    await runRecon(probe, { ...r, mode: "daily", from: D1 });
+    expect((await itemsOf(r.configId)).filter((i) => i.ref === "K3").map((i) => [i.side, i.status, i.resolution])).toEqual([
       ["a", "matched", "AUTO_MATCHED_LATE_DATA"], ["b", "matched", null],
     ]);
   }, 60_000);

@@ -982,3 +982,14 @@ so that recon's records and items stay as they were, while another recon's sourc
 leaves signed-off days alone. `recon_table_days_signed` (drizzle/0094) is dropped (drizzle/0103). Spec:
 `docs/superpowers/specs/2026-11-30-recon-categories-and-monitoring-design.md` §8 (Decision, 2 Dec).
 
+
+## DEC-069 — An unmatch paired by a run of the same business day is a plain match, not matched late
+
+9 December 2026 — owner: with unmatch written at every run's end (DEC-064), a side that arrives first is unmatch after
+the morning's run and "matched late" once the other side arrives two hours later, so nearly every match of such a recon
+was labelled late (rekon-acq-merch-pay-npg, 9 Dec: 392 of 392) and the label said nothing. Decision: an automatic pass
+that pairs an unmatch written by a run for the same last business date as its own run (`break_run_id`'s `date_to`), one
+nobody took or holds, claims it as if it were still open: no resolution, break reason, pass, late flag and run cleared,
+so the row is `matched` and the item never counts as one that broke. A counterpart found by a later business day's run
+still closes it as `AUTO_MATCHED_LATE_DATA` (DEC-047), as does any unmatch a person took, was assigned or that has no
+breaking run on record. `claim` in `apps/api/src/modules/engine/sql/pass.ts`; `schedule.test.ts` "a window's ticks …".

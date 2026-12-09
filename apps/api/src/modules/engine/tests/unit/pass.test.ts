@@ -156,7 +156,11 @@ describe("statements", () => {
     expect(s).toContain("where dist = best_a and dist = best_b and n_a = 1 and n_b = 1 and a_lk and b_lk");
     expect(s).toContain("count(*) filter (where dist = best_a) over (partition by a_id) as n_a");
     expect(s).toContain("i.status = x.st and i.version = x.v returning i.id");
-    expect(s).toContain("resolution = case when x.st = 'break' then $");
+    // a break closes as late data, but one of the same business day's run that nobody holds is claimed as if open (DEC-069)
+    expect(s).toContain("resolution = case when (x.st = 'break' and not (x.st = 'break' and i.break_state is null and i.assignee_id is null and exists (select 1 from");
+    expect(s).toContain("br.id = i.break_run_id and");
+    expect(s).toContain("and br.date_to = cur.date_to))) then $");
+    expect(s).toContain("break_reason = case when (x.st = 'break' and i.break_state is null");
     // a suggestion takes open items only; an automatic match may close a break as late data
     expect(s).toContain("ok as (select * from acc where a_st in ('open', 'not_required') and b_st in ('open', 'not_required'))");
     expect(text(acceptSql(ctx, { ...p2, accept: "auto" }))).toContain("ok as (select * from acc)");
@@ -191,7 +195,7 @@ describe("statements", () => {
     expect(s).toContain("bool_and(m_n = 1) as uniq");
     expect(s).toContain("bool_and(m_lk) and o_lk as all_lk");
     expect(s).toContain("where uniq and all_lk and abs(s - o_s) <= coalesce(($");
-    expect(s).toContain("select gid, $74::uuid, o_id, $75::text, o_own from acc union all select gid, $76::uuid, m_id, $77::text, m_own from ms");
+    expect(s).toContain("select gid, $81::uuid, o_id, $82::text, o_own from acc union all select gid, $83::uuid, m_id, $84::text, m_own from ms");
   });
 
   it("amounts: a negating side compares the negated signed amount; members keep the record's own (own)", () => {

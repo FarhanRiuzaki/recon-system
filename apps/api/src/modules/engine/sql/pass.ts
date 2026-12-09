@@ -30,7 +30,7 @@ import { ATTR_NAME, CURRENCY_EXPONENT, DEBIT_CODES, toMinor } from "@starterkit/
 import { type FieldKind, type RecordField, sideRef } from "@starterkit/shared/recon";
 import { type SQL, sql } from "drizzle-orm";
 import { records } from "../../ingest";
-import { matchGroups, matchMembers, reconItems } from "../schema";
+import { matchGroups, matchMembers, reconItems, reconRuns } from "../schema";
 
 /**
  * A side as the compiled SQL reads it: its source (and the source's space, maybe another one sharing it), its
@@ -52,7 +52,8 @@ export type StepCtx = {
   /**
    * Carry over > 0: a suggesting pass that pairs an unmatch of the window leaves it unmatch with the pair proposed
    * (proposeSql, DEC-047), cleared once the pair is taken. An automatic pass that pairs an unmatch (the pool holds every
-   * one, DEC-064) closes it as AUTO_MATCHED_LATE_DATA, whatever the carry over.
+   * one, DEC-064) closes it as AUTO_MATCHED_LATE_DATA, whatever the carry over, unless it is an unmatch of the same
+   * business day (claim, DEC-069).
    */
   late: boolean;
   /** A one-way recon (direction a_to_b, DEC-055, DEC-062): a side-B item is never a break; without a pair it is not_required. */
@@ -248,13 +249,24 @@ function pairEvidence(c: StepCtx, p: PassSpec, chosen: SQL): SQL {
 /**
  * Claims the items of `from` (id, v, st, bd, as `x`) for `status`: each at the status and version read (A1); a break it
  * pairs closes as late data, resolved now (its queue state and time, as a person's resolution writes them: the
- * dashboard's Resolved median counts it, I2).
+ * dashboard's Resolved median counts it, I2). Not a break of the same business day (owner, 9 Dec 2026, DEC-069): one
+ * a run for this run's last date wrote (`break_run_id`), that nobody took or holds, was only waiting for the other
+ * side's data of that day, so it is claimed as if it were still open: no resolution, its break fields cleared.
  */
-const claim = (c: StepCtx, status: string, from: SQL): SQL => sql`update ${reconItems} i set status = ${status}, version = i.version + 1,
-      resolution = case when x.st = 'break' then ${LATE_DATA} else i.resolution end,
-      break_state = case when x.st = 'break' then 'resolved' else i.break_state end,
-      state_at = case when x.st = 'break' then now() else i.state_at end
+const claim = (c: StepCtx, status: string, from: SQL): SQL => {
+  const sameDay = sql`(x.st = 'break' and i.break_state is null and i.assignee_id is null and exists (select 1 from ${reconRuns} br, ${reconRuns} cur
+      where br.space_id = i.space_id and br.id = i.break_run_id and cur.space_id = i.space_id and cur.id = ${c.runId}::uuid and br.date_to = cur.date_to))`;
+  const late = sql`(x.st = 'break' and not ${sameDay})`;
+  return sql`update ${reconItems} i set status = ${status}, version = i.version + 1,
+      resolution = case when ${late} then ${LATE_DATA} else i.resolution end,
+      break_state = case when ${late} then 'resolved' else i.break_state end,
+      state_at = case when ${late} then now() else i.state_at end,
+      break_reason = case when ${sameDay} then null else i.break_reason end,
+      break_pass = case when ${sameDay} then null else i.break_pass end,
+      late_match = case when ${sameDay} then false else i.late_match end,
+      break_run_id = case when ${sameDay} then null else i.break_run_id end
       from (${from}) x where i.space_id = ${c.spaceId} and i.id = x.id and i.business_date = x.bd and i.status = x.st and i.version = x.v returning i.id, i.business_date as bd`;
+};
 /**
  * The business dates CTE `cte` (a column `bd`) changed, comma-joined (null for none), as column `dates`: a run queues
  * their dashboard rollup (stats.ts), also for the carry-over dates before its own.

@@ -109,7 +109,7 @@ export const reconItems = pgTable("recon_items", {
   lateMatch: boolean("late_match").notNull().default(false),
   /**
    * How a break was resolved; the engine writes only AUTO_MATCHED_LATE_DATA (a break within carry over that an
-   * automatic pass paired, DEC-047); the rest is Plan 5's.
+   * automatic pass of a later business day's run paired, DEC-047, DEC-069); the rest is Plan 5's.
    */
   resolution: text("resolution"),
   /**
