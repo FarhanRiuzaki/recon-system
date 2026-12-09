@@ -15,12 +15,12 @@ const cell = (key: string, s: SourceRowDto = S) => renderToStaticMarkup(h(Toolti
 
 describe("sources columns (audit §5.5 + owner 21 Nov: what it reads, last read, used by)", () => {
   it("in that order; the source is the phone card's title; a tablet keeps Kind and State; Reads hidden until chosen", () => {
-    expect(COLS.map((c) => c.header)).toEqual(["Source", "Kind", "Reads", "State", "Complete through", "Last arrival", "Schedule", "Last run", "Records today", "Used by"]);
-    expect(COLS.map((c) => c.mobile)).toEqual(["title", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta"]);
+    expect(COLS.map((c) => c.header)).toEqual(["Source", "Kind", "Reads", "State", "Complete through", "Last arrival", "Schedule", "Last run", "Next run", "Records today", "Used by"]);
+    expect(COLS.map((c) => c.mobile)).toEqual(["title", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta", "meta"]);
     expect(COLS.filter((c) => c.defaultHidden).map((c) => c.key)).toEqual(["reads"]);
     for (const k of ["complete", "lastArrival", "rowsToday", "usedBy"]) expect(COLS.find((c) => c.key === k)!.className).toMatch(/\bmd:max-xl:hidden\b/);
     // owner, 8 Dec: the schedule and the last run show on a tablet too
-    for (const k of ["schedule", "lastRun"]) expect(COLS.find((c) => c.key === k)!.className ?? "").not.toMatch(/md:max-xl:hidden/);
+    for (const k of ["schedule", "lastRun", "nextRun"]) expect(COLS.find((c) => c.key === k)!.className ?? "").not.toMatch(/md:max-xl:hidden/);
   });
   it("Kind names the kind and engine, Reads the table or folder and, for a source admin, the server; Used by counts recons", () => {
     expect(cell("reads")).toContain("/inbox/bi · bisettle{yyyyMMdd}.txt");
@@ -43,7 +43,7 @@ describe("sources columns (audit §5.5 + owner 21 Nov: what it reads, last read,
     expect(cell("lastRun", { ...pulled, lastPull: { ...pulled.lastPull, added: 0, leftOut: 0 } })).not.toContain("text-healthy-ink");
     expect(cell("lastRun", pulled)).toContain("5 Nov, 08:00 WIB");
     expect(cell("schedule", pulled)).toContain("Every 5 minutes");
-    expect(cell("schedule", pulled)).toMatch(/Next run (5 Nov, )?08:01/);
+    expect(cell("nextRun", pulled)).toContain("5 Nov, 08:01 WIB");
     // owner, 9 Dec: when its newest business date came complete, and which date
     expect(cell("lastArrival", { ...S, lastArrival: { date: "2026-11-04", at: "2026-11-04T19:30:00.000Z" } })).toMatch(/5 Nov, 02:30 WIB.*Date 4 Nov/);
     expect(cell("lastArrival")).toContain("None yet");
@@ -52,15 +52,12 @@ describe("sources columns (audit §5.5 + owner 21 Nov: what it reads, last read,
     expect(cell("rowsToday", week)).toContain("1 quarantined");
     expect(cell("rowsToday", week)).toContain("<svg");
   });
-  it("owner 8 Dec: the schedule in words with its hours, a snapshot's cron, the next run today or with its date, none when paused", async () => {
-    const { nextRunText, scheduleCellText } = await import("./source-text");
+  it("owner 8 Dec: the schedule in words with its hours, a snapshot's cron; the next run its own column, none when paused", async () => {
+    const { scheduleCellText } = await import("./source-text");
     expect(scheduleCellText({ every: 30, hours: { from: 2, to: 9 } })).toBe("Every 30 minutes, 02:00–09:00 WIB");
     expect(scheduleCellText({ every: 1, hours: null })).toBe("Every minute");
     expect(scheduleCellText({ cron: "0 6 * * *" })).toBe("Daily at 06:00 WIB");
-    const now = Date.parse("2026-12-08T08:00:00.000Z"); // 15:00 WIB
-    expect(nextRunText("2026-12-08T09:00:00.000Z", now)).toBe("Next run 16:00");
-    expect(nextRunText("2026-12-08T19:00:00.000Z", now)).toBe("Next run 9 Dec, 02:00");
-    expect(cell("schedule", { ...S, status: "paused" })).toContain("Not running while paused");
+    expect(cell("nextRun", { ...S, status: "paused" })).toContain("Not running while paused");
     expect(cell("schedule", { ...S, schedule: null })).toContain("—");
   });
   it("links to the detail; a shared source names its owner, is read-only and has no quarantine count", () => {

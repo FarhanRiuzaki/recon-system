@@ -3,7 +3,7 @@ import { CategoryChip, type Column, Truncate } from "@starterkit/ui/ds";
 import { Sparkline } from "@starterkit/ui/charts";
 import { formatNumber } from "@starterkit/ui/lib/format";
 import type { SourceRowDto } from "@starterkit/shared/contracts/sources";
-import { at, completeText, day, KIND_LABEL, lagText, nextRunText, scheduleCellText, withDays } from "./source-text";
+import { at, completeText, day, KIND_LABEL, lagText, scheduleCellText, withDays } from "./source-text";
 import { SourceStatusChip } from "./source-status-chip";
 import { sourceHref } from "./use-sources";
 
@@ -80,8 +80,8 @@ export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
       const lag = lagText(s);
       return <span className="grid whitespace-nowrap"><span>{completeText(s)}</span>{lag && <span className="text-caption text-fg-3">{lag}</span>}</span>;
     } },
-    // when its newest date came complete (owner, 9 Dec: as Monitoring's last arrival of a feed), then how often it reads
-    // and when next, then its last run with what it brought (owner, 8 Dec: schedule, last run and next run at a glance)
+    // as Monitoring's feeds (owner, 9 Dec): last arrival (when its newest date came complete), schedule, last run with
+    // what it brought, next run, each its own column (owner, 8 Dec: at a glance, on a tablet too but the arrival)
     { key: "lastArrival", header: "Last arrival", mobile: "meta", className: "md:max-xl:hidden",
       help: "When the newest business date became complete, and which date.", cell: (s) => (
       !s.lastArrival ? (s.health ? <span className="text-fg-3">None yet</span> : none) : (
@@ -91,13 +91,8 @@ export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
         </span>
       )
     ) },
-    { key: "schedule", header: "Schedule", mobile: "meta", help: "How often the source reads (the approved version's) and when it runs next.", cell: (s) => (
-      !s.schedule ? none : (
-        <span className="grid whitespace-nowrap">
-          <span>{scheduleCellText(s.schedule)}</span>
-          <span className="text-caption text-fg-3">{s.status === "paused" ? "Not running while paused" : s.nextRunAt ? nextRunText(s.nextRunAt) : ""}</span>
-        </span>
-      )
+    { key: "schedule", header: "Schedule", mobile: "meta", help: "How often the source reads (the approved version's).", cell: (s) => (
+      !s.schedule ? none : <span className="whitespace-nowrap">{scheduleCellText(s.schedule)}</span>
     ) },
     { key: "lastRun", header: "Last run", mobile: "meta",
       help: "When the source last read, and what that brought: rows added, rows its conditions left out, or why it failed.", cell: (s) => {
@@ -111,6 +106,10 @@ export function sourceColumns(spaceId: string): Column<SourceRowDto>[] {
         </span>
       );
     } },
+    { key: "nextRun", header: "Next run", mobile: "meta", help: "When the source reads next.", cell: (s) => (
+      !s.schedule ? none : s.status === "paused" ? <span className="text-fg-3">Not running while paused</span>
+        : s.nextRunAt ? <time dateTime={s.nextRunAt} className="whitespace-nowrap">{at(s.nextRunAt)}</time> : none
+    ) },
     // the day's count with its week (owner, 22 Nov: a drop shows before the state does) and its quarantined lines
     { key: "rowsToday", header: "Records today", mobile: "meta", align: "right", className: "md:max-xl:hidden",
       help: "Records for the business date its health counts, the 7 dates up to it, the day before and lines quarantined that date.", cell: (s) => (
