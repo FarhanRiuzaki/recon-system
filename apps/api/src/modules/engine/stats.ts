@@ -31,13 +31,14 @@ export async function recomputeDayStats(tx: InTx, spaceId: string, configId: str
   const tally = await statusTally(tx, spaceId, configId, [date, date]);
   const live = and(eq(reconItems.spaceId, spaceId), eq(reconItems.configId, configId), isNull(reconItems.simRunId), eq(reconItems.businessDate, date));
   const spaces = await recordSpaces(tx, spaceId);
-  const [[broke], written, resolved] = await Promise.all([
+  // per resolved row the date counts (Resolved's own rows), from its item's business date start in Asia/Jakarta; alone,
+  // not beside the two reads below: it turns nested loops off for its own read (hashed in results.ts)
+  const resolved = await resolvedRowMinutes(tx, spaceId, configId, date, RESOLVED_STATUSES);
+  const [[broke], written] = await Promise.all([
     tx.select({ n: countN }).from(reconItems).where(and(live, isNotNull(reconItems.breakReason))),
     tx.select({ ccy: records.currency, sum: sql<string>`sum(abs(${records.amountMinor}))::text`, n: countN }).from(reconItems)
       .innerJoin(records, and(inArray(records.spaceId, spaces), eq(records.id, reconItems.recordId), eq(records.businessDate, reconItems.businessDate)))
       .where(and(live, eq(reconItems.resolution, "WRITTEN_OFF"))).groupBy(records.currency),
-    // per resolved row the date counts (Resolved's own rows), from its item's business date start in Asia/Jakarta
-    resolvedRowMinutes(tx, spaceId, configId, date, RESOLVED_STATUSES),
   ]);
   const row = {
     results: Object.fromEntries(tally.map((t) => [t.status, [t.rows, t.records]])),

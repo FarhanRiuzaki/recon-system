@@ -91,6 +91,20 @@ function latestPostings(tx: InTx, spaceId: string, configId: string, items?: str
  */
 const roomToAggregate = (tx: InTx) => tx.execute(sql`select set_config('work_mem', '64MB', true)`);
 
+/**
+ * Runs `read`, an aggregate over resultRows, with nested loops off, then turns them back on for the transaction's other
+ * reads (a page's cells, a record per item, where a nested loop is the right plan). The row level security filter on
+ * space_id, beside the query's own space_id, makes PostgreSQL expect one row from each table of the recon, so it nests
+ * loops over match_members for every item: 5.7 s at 800 items among 280,000 groups (production, 9 Dec 2026), 16 ms
+ * hashed. A read that fails aborts the transaction, so nothing is turned back on then.
+ */
+async function hashed<T>(tx: InTx, read: () => Promise<T>): Promise<T> {
+  await tx.execute(sql`select set_config('enable_nestloop', 'off', true)`);
+  const out = await read();
+  await tx.execute(sql`select set_config('enable_nestloop', 'on', true)`);
+  return out;
+}
+
 /** The row an item stands in: its live group, else itself (a lone item). */
 const rowOf = (tx: InTx, spaceId: string, item: SQL | unknown) => sql<string>`coalesce((${tx.select({ id: matchGroups.id }).from(matchMembers)
   .innerJoin(matchGroups, and(eq(matchGroups.spaceId, matchMembers.spaceId), eq(matchGroups.id, matchMembers.groupId)))
@@ -224,7 +238,7 @@ export function resultCounts(ctx: Ctx, configId: string, q: Filter, now = new Da
     await resultColumnsOf(tx, spaceId, configId);
     await roomToAggregate(tx);
     const rows = resultRows(tx, spaceId, configId, await recordSpaces(tx, spaceId), datesOf(q, now), q);
-    const by = await tx.select({ st: rows.status, sa: rows.sa, sb: rows.sb, n: countN }).from(rows).groupBy(rows.status, rows.sa, rows.sb);
+    const by = await hashed(tx, () => tx.select({ st: rows.status, sa: rows.sa, sb: rows.sb, n: countN }).from(rows).groupBy(rows.status, rows.sa, rows.sb));
     const takes = (vs: readonly string[] | undefined, v: string) => !vs?.length || vs.includes(v);
     let capped = false;
     const sum = <K extends string>(keep: (r: (typeof by)[number]) => boolean, key: (r: (typeof by)[number]) => K) => {
@@ -249,7 +263,7 @@ export function resultCounts(ctx: Ctx, configId: string, q: Filter, now = new Da
 export async function statusTally(tx: InTx, spaceId: string, configId: string, dates: [string, string]): Promise<{ status: ResultStatus; rows: number; records: number }[]> {
   await roomToAggregate(tx);
   const rows = resultRows(tx, spaceId, configId, await recordSpaces(tx, spaceId), dates, {});
-  return tx.select({ status: rows.status, rows: countN, records: sql<number>`sum(${rows.nA} + ${rows.nB})::int` }).from(rows).groupBy(rows.status);
+  return hashed(tx, () => tx.select({ status: rows.status, rows: countN, records: sql<number>`sum(${rows.nA} + ${rows.nB})::int` }).from(rows).groupBy(rows.status));
 }
 
 /**
@@ -261,7 +275,7 @@ export async function statusTally(tx: InTx, spaceId: string, configId: string, d
 export async function resolvedRowMinutes(tx: InTx, spaceId: string, configId: string, date: string, statuses: readonly ResultStatus[]): Promise<number[]> {
   await roomToAggregate(tx);
   const rows = resultRows(tx, spaceId, configId, await recordSpaces(tx, spaceId), [date, date], {});
-  const hit = await tx.select({ id: rows.rowId, kind: rows.kind }).from(rows).where(inArray(rows.status, [...statuses]));
+  const hit = await hashed(tx, () => tx.select({ id: rows.rowId, kind: rows.kind }).from(rows).where(inArray(rows.status, [...statuses])));
   const lone = hit.filter((r) => r.kind === "item").map((r) => r.id), grouped = hit.filter((r) => r.kind === "group").map((r) => r.id);
   // a member is never dated after its group
   const resolved = and(eq(reconItems.spaceId, spaceId), eq(reconItems.configId, configId), isNull(reconItems.simRunId), eq(reconItems.breakState, "resolved"), isNotNull(reconItems.stateAt), lte(reconItems.businessDate, date));
@@ -327,12 +341,12 @@ export function resultPage(ctx: Ctx, configId: string, q: ResultListQuery, now =
     const rows = resultRows(tx, spaceId, configId, spaces, datesOf(q, now), q);
     const where = whereOf(rows, q);
     const extra = rows as unknown as { amountA?: SQL; refSort?: SQL };
-    const page = await pageQuery({
+    const page = await hashed(tx, () => pageQuery({
       rows: tx.select().from(rows).where(where).$dynamic(),
       count: tx.select(one).from(rows).where(where).$dynamic(),
       orderBy: sortSql(q.sort, { businessDate: sql`${rows.bd}`, status: statusRank(rows), amountA: sql`(${extra.amountA ?? sql`0`})::numeric`, ref: sql`${extra.refSort ?? rows.rowId}` }, "-businessDate", sql`${rows.rowId}`),
       query: q, map: (r) => r, on: tx,
-    });
+    }));
     return { ...page, items: await fill(tx, spaceId, configId, spaces, cols, page.items) };
   });
 }
@@ -354,7 +368,7 @@ export async function reportResultRows(
     o.statuses.length ? inArray(rows.status, [...o.statuses]) : undefined,
     after ? sql`(${rows.bd}::date, ${rows.rowId}::uuid) > (${after.bd}::date, ${after.rowId}::uuid)` : undefined,
   );
-  const page = await tx.select().from(rows).where(where).orderBy(asc(rows.bd), asc(rows.rowId)).limit(limit);
+  const page = await hashed(tx, () => tx.select().from(rows).where(where).orderBy(asc(rows.bd), asc(rows.rowId)).limit(limit));
   const filled = await fill(tx, spaceId, configId, spaces, { ...base, columns: o.columns }, page);
   const lastRow = page.at(-1);
   // the account is customer data on every recon (spec "Masking"), besides the columns the recon marks so
