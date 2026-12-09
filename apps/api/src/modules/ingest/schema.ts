@@ -78,6 +78,11 @@ export const sourceCursors = pgTable("source_cursors", {
    * does it first (service.ts rollBackPulls), under the same job key as every pull, so it never runs beside one.
    */
   rollbackFrom: uuid("rollback_from"),
+  /**
+   * The last slot of its When to read the schedule queued a read for (schedule.ts dispatchSources, owner 9 Dec: typed
+   * as a recon's schedule); a slot after it is due. Null until the schedule first sees the source.
+   */
+  scheduledAt: timestamp("scheduled_at", { withTimezone: true }),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
 }, (t) => [
   primaryKey({ name: "source_cursors_pkey", columns: [t.spaceId, t.sourceId] }),

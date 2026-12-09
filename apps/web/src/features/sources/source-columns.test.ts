@@ -9,7 +9,7 @@ const COLS = sourceColumns("sp-1");
 const S: SourceRowDto = {
   id: "s1", spaceId: "sp-1", code: "bi-settlement", name: "BI settlement file", kind: "file_inbox", status: "active", shared: false, publishedVersion: 1, owner: null,
   health: { state: "healthy", businessDate: "2026-11-04", lagSeconds: null, completeThrough: "2026-11-04T17:00:00.000Z", reason: null, missingDate: null, lastError: null, lastReadAt: "2026-11-05T01:00:00.000Z" },
-  rowsToday: 9, quarantinedToday: 1, engine: null, server: null, reads: "/inbox/bi · bisettle{yyyyMMdd}.txt", usedByCount: 2, pending: null, recent: [], lastPull: null, lastArrival: null, nextRunAt: null, schedule: { every: 5, hours: null }, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
+  rowsToday: 9, quarantinedToday: 1, engine: null, server: null, reads: "/inbox/bi · bisettle{yyyyMMdd}.txt", usedByCount: 2, pending: null, recent: [], lastPull: null, lastArrival: null, nextRunAt: null, schedule: { every: 5, between: null }, createdAt: "2026-10-01T00:00:00.000Z", updatedAt: "2026-10-01T00:00:00.000Z",
 };
 const cell = (key: string, s: SourceRowDto = S) => renderToStaticMarkup(h(TooltipProvider, null, h(Fragment, null, COLS.find((c) => c.key === key)!.cell(s))));
 
@@ -54,8 +54,9 @@ describe("sources columns (audit §5.5 + owner 21 Nov: what it reads, last read,
   });
   it("owner 8 Dec: the schedule in words with its hours, a snapshot's cron; the next run its own column, none when paused", async () => {
     const { scheduleCellText } = await import("./source-text");
-    expect(scheduleCellText({ every: 30, hours: { from: 2, to: 9 } })).toBe("Every 30 minutes, 02:00–09:00 WIB");
-    expect(scheduleCellText({ every: 1, hours: null })).toBe("Every minute");
+    expect(scheduleCellText({ every: 30, between: { from: "02:00", to: "08:30" } })).toBe("Every 30 minutes, 02:00–08:30 WIB");
+    expect(scheduleCellText({ every: 45, between: { from: "04:15", to: "09:45" } })).toBe("Every 45 minutes, 04:15–09:45 WIB");
+    expect(scheduleCellText({ every: 1, between: null })).toBe("Every minute");
     expect(scheduleCellText({ cron: "0 6 * * *" })).toBe("Daily at 06:00 WIB");
     expect(cell("nextRun", { ...S, status: "paused" })).toContain("Not running while paused");
     expect(cell("schedule", { ...S, schedule: null })).toContain("—");

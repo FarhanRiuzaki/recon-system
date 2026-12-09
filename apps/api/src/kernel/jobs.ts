@@ -11,6 +11,7 @@ import { log } from "./log";
 
 /** The queues (spec §9 table). Each job carries a key (its config, source, file…): see `enqueue`. */
 export const QUEUES = {
+  ingestSchedule: "ingest.schedule",
   ingestPull: "ingest.pull",
   ingestFile: "ingest.file",
   ingestSnapshot: "ingest.snapshot",
@@ -31,7 +32,7 @@ export type QueueName = (typeof QUEUES)[keyof typeof QUEUES];
 
 /** Jobs of one queue a worker process runs at once, so EOD runs and reruns don't starve the 2-minute ticks. */
 export const CONCURRENCY: Record<QueueName, number> = {
-  "ingest.pull": 4, "ingest.file": 2, "ingest.snapshot": 2, "maintenance.partitions": 1, "recon.schedule": 1, "recon.tick": 4, "recon.daily": 2, "recon.heavy": 1, "breaks.sla": 1, "recon.stats": 2, "integrations.action": 4,
+  "ingest.schedule": 1, "ingest.pull": 4, "ingest.file": 2, "ingest.snapshot": 2, "maintenance.partitions": 1, "recon.schedule": 1, "recon.tick": 4, "recon.daily": 2, "recon.heavy": 1, "breaks.sla": 1, "recon.stats": 2, "integrations.action": 4,
   // one report at a time per worker: a PDF launches Chromium (DEC-060; tibsdev: at most 2 heavy jobs)
   "reports.make": 1,
   "imports.beat": 1,
@@ -50,7 +51,7 @@ export const CONCURRENCY: Record<QueueName, number> = {
 export const WORKER_GROUPS = {
   files: ["imports.run", "imports.beat", "ingest.file"],
   recon: ["recon.schedule", "recon.tick", "recon.daily", "recon.heavy", "breaks.sla", "recon.stats"],
-  ingest: ["ingest.pull", "ingest.snapshot", "sources.count"],
+  ingest: ["ingest.schedule", "ingest.pull", "ingest.snapshot", "sources.count"],
   misc: ["reports.make", "integrations.action", "maintenance.partitions"],
 } as const satisfies Record<string, readonly QueueName[]>;
 /** The most jobs of one queue a worker may be told to run at once (WORKER_CONCURRENCY). */
@@ -100,6 +101,9 @@ export function workerPlan(queuesText: string, concurrencyText: string): WorkerP
  * handler past its expiry is failed and its signal aborted (JobHandler `signal`): the engine stops between steps.
  */
 export const QUEUE_OPTIONS: Record<QueueName, QueueOptions> = {
+  // the sources' schedule minute (ingest schedule.ts): a read of every source and a few sends; never retried, the next
+  // minute looks again and a slot it missed is still due then
+  "ingest.schedule": { heartbeatSeconds: 30, expireInSeconds: 120, retryLimit: 0 },
   "ingest.pull": { heartbeatSeconds: 30, expireInSeconds: 1800 }, "ingest.file": { heartbeatSeconds: 30, expireInSeconds: 1800 },
   "ingest.snapshot": { heartbeatSeconds: 30, expireInSeconds: 3600 }, "maintenance.partitions": { heartbeatSeconds: 30, expireInSeconds: 600 },
   "recon.schedule": { heartbeatSeconds: 30, expireInSeconds: 300 }, "recon.tick": { heartbeatSeconds: 30, expireInSeconds: 600 },

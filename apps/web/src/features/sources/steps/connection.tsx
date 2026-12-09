@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
-import { ChoiceCard, Disclosure, Field, InfoTip, Panel, Segmented, type SqlSuggest, Switch } from "@starterkit/ui/ds";
+import { ChoiceCard, Disclosure, Field, InfoTip, NumberInput, Panel, Segmented, type SqlSuggest, Switch } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL, formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -12,9 +12,10 @@ import { PasswordInput } from "@starterkit/ui/ui/password-input";
 import { Select } from "@starterkit/ui/ui/select";
 import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import type { DetectDto, SourceSpec } from "@starterkit/shared/contracts/sources";
+import { ClockField } from "@/components/clock-field";
 import { FileRead } from "@/components/file-read/file-read";
 import {
-  CONNECT_TIMEOUT_MAX, DATE_LOOKBACK_MIN_SECONDS, type DbEngine, DB_ENGINES, isLocalHost, LOOKBACK_IDS_DEFAULT, LOOKBACK_IDS_MAX, READ_EVERY, type ReadWhen, readWhenText, type SourceKind,
+  CONNECT_TIMEOUT_MAX, DATE_LOOKBACK_MIN_SECONDS, type DbEngine, DB_ENGINES, isLocalHost, LOOKBACK_IDS_DEFAULT, LOOKBACK_IDS_MAX, READ_EVERY_MAX, type ReadWhen, readWhenText, type SourceKind,
 } from "@starterkit/shared/sources";
 import { LazyConfirmActionDialog } from "@/components/lazy-confirm";
 import { CONNECT_TIMEOUT_LABEL, connectTimeoutText, lookbackText, scheduleText } from "../source-text";
@@ -607,45 +608,40 @@ function QueryField({ value, rows, note, error, onChange, check, suggest, params
   );
 }
 
-const HOURS = Array.from({ length: 24 }, (_, h) => h);
 /**
- * When to read (owner, 21 Nov): how often a pull runs or the folder is checked, and optionally only between two whole
- * hours (Asia/Jakarta; a window past midnight wraps). Read every minute, all day, when left as it starts.
+ * When to read (owner, 21 Nov; 9 Dec: typed as a recon's schedule): how often a pull runs or the folder is checked, any
+ * number of minutes up to a day, and optionally only from one time through another (Asia/Jakarta, both ends included; a
+ * window past midnight wraps; the same time twice reads once a day). Read every minute, all day, when left as it starts.
  */
 function ReadWhenField({ label, when, onChange }: { label: string; when: ReadWhen | undefined; onChange: (w: ReadWhen | undefined) => void }) {
   const every = when?.every_minutes ?? 1;
-  const set = (w: ReadWhen) => onChange(w.every_minutes === 1 && !w.hours ? undefined : { ...(w.every_minutes !== 1 ? { every_minutes: w.every_minutes } : {}), ...(w.hours ? { hours: w.hours } : {}) });
-  const hour = (h: number) => `${String(h % 24).padStart(2, "0")}:00`;
-  const on = !!when?.hours, hours = when?.hours ?? { from: 6, to: 22 };
-  const switchId = ctl("input.when.hours");
+  const set = (w: ReadWhen) => onChange(w.every_minutes === 1 && !w.between ? undefined : { ...(w.every_minutes !== 1 ? { every_minutes: w.every_minutes } : {}), ...(w.between ? { between: w.between } : {}) });
+  const on = !!when?.between, between = when?.between ?? { from: "06:00", to: "22:00" };
+  const switchId = ctl("input.when.between");
   return (
-    // two equal columns, as the choice cards above (owner rule, 21 Nov: symmetric): each a label row, then its control
-    // row, so labels and controls line up; the hours stay in place, off while the switch is, so nothing jumps
+    // two equal columns, as the choice cards above (owner rule, 21 Nov: symmetric): how often | between which times;
+    // the times stay in place, off while the switch is, so nothing jumps
     <div className="grid gap-3">
       <div className="grid gap-x-3 gap-y-4 md:grid-cols-2">
-        <Field id={ctl("input.when.every_minutes")} label={`${label} every`} help="How often the source is read. A recon still matches what arrived; reading less often only delays it.">
-          <Select id={ctl("input.when.every_minutes")} className="w-full min-w-0" value={String(every)} onChange={(e) => set({ every_minutes: Number(e.target.value), hours: when?.hours })}>
-            {READ_EVERY.map((n) => <option key={n} value={n}>{n === 1 ? "Minute" : n === 60 ? "Hour" : `${n} minutes`}</option>)}
-          </Select>
+        <Field id={ctl("input.when.every_minutes")} label={`${label} every (minutes)`} required help="How often the source is read, from 1 minute to 1440 (once a day). A recon still matches what arrived; reading less often only delays it.">
+          <NumberInput id={ctl("input.when.every_minutes")} label="Minutes between reads" min={1} max={READ_EVERY_MAX} className="max-w-32" value={every}
+            onValueChange={(m) => set({ every_minutes: m === "" ? 1 : m, between: when?.between })} />
         </Field>
         <div className="grid min-w-0 content-start gap-2">
-          <span className="flex min-w-0 items-center gap-1">
+          <span className="flex min-w-0 items-center gap-2">
+            <Switch id={switchId} checked={on} onChange={(e) => set({ every_minutes: every, between: e.target.checked ? between : undefined })} />
             <label htmlFor={switchId} className="text-label text-fg">Only between</label>
-            <InfoTip label="Only between">Read only in these hours, in {APP_TIME_ZONE_LABEL}, such as while the bank&apos;s system is up. A window past midnight wraps: 22:00 to 06:00 reads overnight.</InfoTip>
+            <InfoTip label="Only between">Read only from one time through the other, in {APP_TIME_ZONE_LABEL}, such as while the bank&apos;s system is up: the first read at the start, then every interval up to the end, the end included. A window past midnight wraps: 22:00 to 06:00 reads overnight. The same time twice reads once a day.</InfoTip>
           </span>
-          <div className="grid grid-cols-[auto_minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
-            <Switch id={switchId} checked={on} onChange={(e) => set({ every_minutes: every, hours: e.target.checked ? hours : undefined })} />
-            <Select aria-label="From" className="w-full min-w-0" disabled={!on} value={String(hours.from)} onChange={(e) => set({ every_minutes: every, hours: { ...hours, from: Number(e.target.value) } })}>
-              {HOURS.map((h) => <option key={h} value={h}>{hour(h)}</option>)}
-            </Select>
-            <span className="text-body-sm text-fg-2">to</span>
-            <Select aria-label="To" className="w-full min-w-0" disabled={!on} value={String(hours.to)} onChange={(e) => set({ every_minutes: every, hours: { ...hours, to: Number(e.target.value) } })}>
-              {HOURS.map((h) => h + 1).map((h) => <option key={h} value={h}>{hour(h)}</option>)}
-            </Select>
+          <div className="grid grid-cols-2 gap-3">
+            <ClockField id={ctl("input.when.between.from")} setting="Read from" label={`From (${APP_TIME_ZONE_LABEL})`} value={between.from} required={on} disabled={!on}
+              onChange={(from) => set({ every_minutes: every, between: { ...between, from } })} />
+            <ClockField id={ctl("input.when.between.to")} setting="Read to" label={`To (${APP_TIME_ZONE_LABEL})`} value={between.to} required={on} disabled={!on}
+              onChange={(to) => set({ every_minutes: every, between: { ...between, to } })} />
           </div>
         </div>
       </div>
-      <p className="text-caption text-fg-3">Reads {readWhenText(when)}.</p>
+      <p className="text-caption text-fg-3">Reads {readWhenText(when)}{when?.between ? ` ${APP_TIME_ZONE_LABEL}` : ""}.</p>
     </div>
   );
 }

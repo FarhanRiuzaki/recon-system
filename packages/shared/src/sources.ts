@@ -1,4 +1,5 @@
 // Sources (recon spec §7): kinds, engines, version states and the limits a client form needs. Zod-free for client code.
+import { APP_UTC_OFFSET_SEC } from "@starterkit/ui/lib/format";
 
 export const SOURCE_KINDS = ["db_watermark", "db_snapshot", "file_inbox"] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];
@@ -135,30 +136,70 @@ export const LOOKBACK_IDS_MAX = 1_000_000;
 export const CONNECT_TIMEOUT_DEFAULT = 15;
 export const CONNECT_TIMEOUT_MAX = 120;
 
-/** How often a watermark source is pulled, or a file inbox's folder checked (owner, 21 Nov: "When to read"). */
-export const READ_EVERY = [1, 5, 15, 30, 60] as const;
-export type ReadEvery = (typeof READ_EVERY)[number];
 /**
- * When a pulled or folder source is read: every `every_minutes` (1 when left out), only between the whole hours
- * `hours.from` and `hours.to` (Asia/Jakarta; `to` past midnight wraps, 22 → 6 reads 22:00–05:59) when set.
+ * How often a watermark source is pulled, or a file inbox's folder checked (owner, 21 Nov: "When to read"; 9 Dec: typed
+ * like a recon's schedule, any number of minutes up to a day).
  */
-export type ReadWhen = { every_minutes?: number; hours?: { from: number; to: number } };
+export const READ_EVERY_MAX = 1440;
+/**
+ * When a pulled or folder source is read: every `every_minutes` (1 when left out) from `between.from` through
+ * `between.to` (HH:MM, Asia/Jakarta, both ends included to the minute, as a recon's run window; `to` before `from` wraps
+ * past midnight; the same time = once a day), or all day from 00:00 when `between` is left out.
+ */
+export type ReadWhen = { every_minutes?: number; between?: { from: string; to: string } };
 
-/** The cron of `w` (Asia/Jakarta): "* * * * *" every minute; "*\/5 6-21 * * *" every 5 minutes from 06:00 to 22:00. */
-export function readCron(w: ReadWhen | undefined): string {
-  const every = w?.every_minutes ?? 1;
-  const minute = every === 1 ? "*" : every === 60 ? "0" : `*/${every}`;
-  const h = w?.hours;
-  if (!h) return `${minute} * * * *`;
-  const end = (h.to + 23) % 24; // the last hour read
-  const hour = h.from <= end ? (h.from === end ? `${h.from}` : `${h.from}-${end}`) : `${h.from}-23,0-${end}`;
-  return `${minute} ${hour} * * *`;
+const MINUTE_MS = 60_000;
+const DAY_MIN = 1440;
+const OFFSET_MIN = APP_UTC_OFFSET_SEC / 60;
+const minutesOf = (hhmm: string) => Number(hhmm.slice(0, 2)) * 60 + Number(hhmm.slice(3, 5));
+/** `w`'s window as minutes of the day: where it starts, how long it lasts (its last minute included) and its step. */
+function windowOf(w: ReadWhen | undefined): { from: number; span: number; every: number } {
+  const every = Math.max(1, w?.every_minutes ?? 1);
+  if (!w?.between) return { from: 0, span: DAY_MIN - 1, every };
+  const from = minutesOf(w.between.from);
+  return { from, span: (minutesOf(w.between.to) - from + DAY_MIN) % DAY_MIN, every };
+}
+/** The start of each window (minutes since the epoch, local) that may hold minute `m`, or come right after it. */
+const startsAround = (from: number, m: number) => { const day = m - (((m % DAY_MIN) + DAY_MIN) % DAY_MIN); return [day + from - DAY_MIN, day + from, day + from + DAY_MIN]; };
+
+/**
+ * The read `w` is due for at `now`: the latest of from, from + every, … at or before `now` within the window holding
+ * `now`, or null outside every window. A slot the schedule missed (a worker down) is still due until the next one.
+ */
+export function readSlotAt(w: ReadWhen | undefined, now: number): number | null {
+  const { from, span, every } = windowOf(w);
+  const m = Math.floor(now / MINUTE_MS) + OFFSET_MIN;
+  const s = startsAround(from, m).filter((x) => m >= x && m <= x + span).pop();
+  return s === undefined ? null : (s + Math.floor((m - s) / every) * every - OFFSET_MIN) * MINUTE_MS;
 }
 
-/** `w` in words: "every minute", "every 15 minutes, 06:00–22:00", "every hour, 22:00–06:00". */
+/** When `w` reads next after `now` (ms). */
+export function nextReadAt(w: ReadWhen | undefined, now: number): number {
+  const { from, span, every } = windowOf(w);
+  const m = Math.floor(now / MINUTE_MS) + OFFSET_MIN;
+  for (const s of startsAround(from, m)) {
+    const slot = s + Math.max(0, Math.floor((m - s) / every) + 1) * every;
+    if (slot <= s + span) return (slot - OFFSET_MIN) * MINUTE_MS;
+  }
+  return (startsAround(from, m)[2]! + DAY_MIN - OFFSET_MIN) * MINUTE_MS; // not reached: the third start is after `m`
+}
+
+/** Minutes in words: "minute", "15 minutes", "hour", "90 minutes", "2 hours". */
+const everyWords = (n: number) => (n === 1 ? "minute" : n === 60 ? "hour" : n % 60 === 0 ? `${n / 60} hours` : `${n} minutes`);
+/** `w` in words: "every minute", "every 15 minutes, 06:00–22:00", "once a day at 05:00", "every hour, 22:00–06:00". */
 export function readWhenText(w: ReadWhen | undefined): string {
-  const every = w?.every_minutes ?? 1;
-  const often = every === 1 ? "every minute" : every === 60 ? "every hour" : `every ${every} minutes`;
-  const two = (n: number) => `${String(n % 24).padStart(2, "0")}:00`;
-  return w?.hours ? `${often}, ${two(w.hours.from)}–${two(w.hours.to)}` : often;
+  const often = `every ${everyWords(Math.max(1, w?.every_minutes ?? 1))}`;
+  if (!w?.between) return often;
+  return w.between.from === w.between.to ? `once a day at ${w.between.from}` : `${often}, ${w.between.from}–${w.between.to}`;
+}
+
+/**
+ * A spec stored before 9 Dec read between whole hours (`hours: { from, to }`, `to` left out) on a cron aligned to the
+ * hour: the same reads as `between` from `from`:00 through its last slot before `to` (migration 0107 rewrote the stored
+ * versions; the contract reads any other copy through this).
+ */
+export function betweenOfHours(h: { from: number; to: number }, every: number): { from: string; to: string } {
+  const two = (n: number) => `${String(Math.floor(n / 60) % 24).padStart(2, "0")}:${String(n % 60).padStart(2, "0")}`;
+  const from = h.from * 60, span = ((h.to - h.from + 24) % 24 || 24) * 60 - 1;
+  return { from: two(from), to: two(from + Math.floor(span / every) * every) };
 }

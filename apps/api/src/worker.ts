@@ -6,7 +6,7 @@ import { log } from "./kernel/log";
 import { workerClient, workerDb } from "./kernel/worker-db";
 import { engineHandlers, queueBackfill } from "./modules/engine";
 import { closeStaging, importsHandlers, syncAllSchedules } from "./modules/imports";
-import { ingestHandlers } from "./modules/ingest";
+import { dropSourceCrons, ingestHandlers } from "./modules/ingest";
 import { callsLogged, integrationsHandlers } from "./modules/integrations";
 import { reportsHandlers } from "./modules/reports";
 import { sourcesHandlers } from "./modules/sources";
@@ -45,6 +45,13 @@ if (takes(QUEUES.integrationsAction)) {
   await scheduleEvery(QUEUES.integrationsAction, "sweep", "* * * * *", { sweep: true });
   // posting groups whose cutoff has passed are closed and their one run queued (stage 5)
   await scheduleEvery(QUEUES.integrationsAction, "groups", "* * * * *", { groups: true });
+}
+if (takes(QUEUES.ingestSchedule)) {
+  // the sources' schedule minute (ingest schedule.ts, owner 9 Dec): queues each pulled or folder source's due read; the
+  // per-source crons of before go
+  await scheduleEvery(QUEUES.ingestSchedule, "schedule", "* * * * *", {});
+  const dropped = await dropSourceCrons(workerDb);
+  if (dropped.length) log.info({ sources: dropped.length }, "source crons replaced by the schedule minute");
 }
 // the Import section's worker minute (Monitoring tells a stopped worker or a stuck cron from it, DEC-066)
 if (takes(QUEUES.importsBeat)) await scheduleEvery(QUEUES.importsBeat, "beat", "* * * * *", {});

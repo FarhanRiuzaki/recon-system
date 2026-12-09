@@ -351,20 +351,16 @@
                         "minimum": -9007199254740991,
                         "maximum": 9007199254740991
                       },
-                      "hours": {
+                      "between": {
                         "anyOf": [
                           {
                             "type": "object",
                             "properties": {
                               "from": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
+                                "type": "string"
                               },
                               "to": {
-                                "type": "integer",
-                                "minimum": -9007199254740991,
-                                "maximum": 9007199254740991
+                                "type": "string"
                               }
                             },
                             "required": [
@@ -381,7 +377,7 @@
                     },
                     "required": [
                       "every",
-                      "hours"
+                      "between"
                     ],
                     "additionalProperties": false
                   }

@@ -19,7 +19,7 @@ import type { Page } from "@starterkit/shared/contracts/common";
 import type {
   IngestListQuery, QuarantineRowDto, RecordListQuery, RollbackPullDto, RunSourceBody, RunSourceDto, SourceDto, SourceFileDto, SourcePullDto, SourceRecordDto, SourceSnapshotDto, SourceSpec,
 } from "@starterkit/shared/contracts/sources";
-import { type DbEngine, readCron, type SourceKind, type SourceStatus } from "@starterkit/shared/sources";
+import { type DbEngine, nextReadAt, type SourceKind, type SourceStatus } from "@starterkit/shared/sources";
 import { type AnyColumn, and, count, desc, eq, exists, gt, gte, inArray, isNull, lte, max, or, sql } from "drizzle-orm";
 import { loadWorkerConfig } from "../../kernel/config";
 import { decryptSecret } from "../../kernel/crypto";
@@ -43,6 +43,7 @@ import { type Looked, type LookupConnection, lookupRunner, type LookupRunner } f
 import { type LookupEngine, lookupWaitingText } from "@starterkit/shared/lookups";
 import { shiftDate } from "@starterkit/ui/lib/format";
 import { readRows } from "./read";
+import { dispatchSources } from "./schedule";
 import { DEFAULT_TIMEZONE } from "./coerce";
 import { sourceHealth } from "./health";
 import { type Baseline, completedDates, pullRollback, type StartedFrom, startedFromOf, storedRows, deliveryDue, type DeliveryTally, deliveryTally, completeThroughOf, type DueRule, dueRule, stricter, cursorIds, healthDeadline, type Drift, type DriftColumn, driftOf, endOfDay, idText, nextRunOf, previousBusinessDay, todayIn } from "./rules";
@@ -984,10 +985,14 @@ export async function runSource(s: Scope, on: Tx, now = new Date()): Promise<voi
   }
 }
 
-/** Schedules source `s`'s runs (queue ingest.pull, keyed by the source): a snapshot source on its cron, others every minute. */
+/**
+ * Schedules source `s`'s runs (queue ingest.pull, keyed by the source): a snapshot source on its cron; a pulled or
+ * folder source has none of its own, the schedule's minute reads its When to read (schedule.ts dispatchSources, owner
+ * 9 Dec), so a cron left from before goes.
+ */
 export async function scheduleSource(s: Scope, spec: SourceSpec): Promise<void> {
-  // "When to read" (owner, 21 Nov): a pulled or folder source every N minutes, between its hours; a snapshot on its cron
-  await scheduleEvery(QUEUES.ingestPull, s.sourceId, spec.input.kind === "db_snapshot" ? spec.input.schedule : readCron(spec.input.when), s);
+  if (spec.input.kind === "db_snapshot") await scheduleEvery(QUEUES.ingestPull, s.sourceId, spec.input.schedule, s);
+  else await unschedule(QUEUES.ingestPull, s.sourceId);
 }
 
 /** A deleted source's pull schedule goes with it (Delete source, owner 7 Dec); none = nothing to do. */
@@ -1005,6 +1010,7 @@ export async function ensureIngestPartitions(on: Tx, now = new Date()): Promise<
 
 /** The job handlers of ingest, on the worker's pool `on` (src/worker.ts passes workerDb). */
 export const ingestHandlers = (on: Tx): Partial<Record<QueueName, JobHandler>> => ({
+  [QUEUES.ingestSchedule]: async () => { await dispatchSources(on); },
   [QUEUES.ingestPull]: async ({ data }) => { await runSource(data as Scope, on); },
   [QUEUES.ingestFile]: async ({ data }) => {
     const d = data as Scope & { file: InboxFile };
@@ -1071,12 +1077,12 @@ export async function sourceStates(tx: InTx, list: ReadSource[], viewer: string,
   const rows = new Map(counted.filter((r) => r.kind === "records").map((r) => [r.id, r.n]));
   const quarantined = new Map(counted.filter((r) => r.kind === "quarantined").map((r) => [r.id, r.n]));
   for (const { x, c, health } of judged) {
-    const cron = x.spec.input.kind === "db_snapshot" ? x.spec.input.schedule : readCron(x.spec.input.when);
+    const i = x.spec.input;
     out.set(x.id, {
       health,
       rowsToday: rows.get(x.id) ?? 0,
       quarantinedToday: x.spaceId === viewer ? (quarantined.get(x.id) ?? 0) : null,
-      nextRunAt: x.status === "active" ? nextRunOf(cron, now).toISOString() : null,
+      nextRunAt: x.status !== "active" ? null : (i.kind === "db_snapshot" ? nextRunOf(i.schedule, now) : new Date(nextReadAt(i.when, now.getTime()))).toISOString(),
       drift: x.status === "paused" && c?.drift ? { checkedAt: c.updatedAt.toISOString(), columns: c.drift as DriftColumn[] } : null,
     });
   }

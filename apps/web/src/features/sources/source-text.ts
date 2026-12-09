@@ -40,8 +40,8 @@ export function scheduleText(cron: string): string {
  */
 export function scheduleCellText(s: NonNullable<SourceRowDto["schedule"]>): string {
   if ("cron" in s) return scheduleText(s.cron);
-  const t = readWhenText({ every_minutes: s.every, ...(s.hours ? { hours: s.hours } : {}) });
-  return `${t.charAt(0).toUpperCase()}${t.slice(1)}${s.hours ? ` ${APP_TIME_ZONE_LABEL}` : ""}`;
+  const t = readWhenText({ every_minutes: s.every, ...(s.between ? { between: s.between } : {}) });
+  return `${t.charAt(0).toUpperCase()}${t.slice(1)}${s.between ? ` ${APP_TIME_ZONE_LABEL}` : ""}`;
 }
 
 /**

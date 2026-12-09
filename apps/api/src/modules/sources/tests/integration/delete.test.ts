@@ -10,7 +10,7 @@ import { and, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { holdTx } from "../../../../../test/helpers/db";
 import { db } from "../../../../kernel/db";
-import { QUEUES, scheduleKeys } from "../../../../kernel/jobs";
+import { QUEUES, scheduleEvery, scheduleKeys } from "../../../../kernel/jobs";
 import { sourceLock } from "../../../../kernel/locks";
 import { ensureMonthPartitions } from "../../../../kernel/partitions";
 import { activity } from "../../../audit";
@@ -84,7 +84,10 @@ describe("DELETE …/sources/:sourceId on a source with a history", () => {
 
   it("deletes the source with its versions, records and pulls, writes source.delete with what went, and drops its pull schedule", async () => {
     const { id, spec } = await withData();
+    // a folder source has no cron of its own now (the schedule minute reads it, owner 9 Dec); one left from before goes too
     await scheduleSource({ spaceId: A, sourceId: id }, spec);
+    expect(await scheduleKeys(QUEUES.ingestPull)).not.toContain(id);
+    await scheduleEvery(QUEUES.ingestPull, id, "* * * * *", { spaceId: A, sourceId: id });
     expect(await scheduleKeys(QUEUES.ingestPull)).toContain(id);
     const r = await del(id);
     expect([r.status, await r.json()]).toEqual([200, { ok: true }]);

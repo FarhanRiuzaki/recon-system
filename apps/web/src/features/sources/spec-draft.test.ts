@@ -133,7 +133,7 @@ describe("specDiff", () => {
     const keep = spec({ keep: [{ field: "sid", op: "ne", value: "X" }] });
     expect(specDiff(spec(), keep)).toEqual([{ key: "keep", label: "Rows to load", before: "Every row", after: "sid is not X" }]);
     const file = spec().input as Extract<SourceSpec["input"], { kind: "file_inbox" }>;
-    expect(specDiff(spec(), spec({ input: { ...file, when: { every_minutes: 15, hours: { from: 6, to: 22 } } } }))).toEqual([
+    expect(specDiff(spec(), spec({ input: { ...file, when: { every_minutes: 15, between: { from: "06:00", to: "22:00" } } } }))).toEqual([
       { key: "input:when", label: "When to read", before: "Every minute", after: "Every 15 minutes, 06:00–22:00" },
     ]);
     const wm = (o: object) => spec({ fields: [{ name: "u", type: "date", nullable: false, trim: false }], input: { kind: "db_watermark", table: "t", watermark: { column: "u", id_columns: ["u"] }, chunk: 100, ...o } });

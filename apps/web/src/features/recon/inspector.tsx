@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import { type ReactElement, type ReactNode, useEffect, useState } from "react";
+import { type ReactElement, type ReactNode, useState } from "react";
 import { ActionMenu, BlockedButton, Field, InputAffix, NumberInput, Segmented } from "@starterkit/ui/ds";
 import { APP_TIME_ZONE_LABEL } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
@@ -9,11 +9,12 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, ChevronDownIcon, CloseIcon, FailedIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
+import { ClockField } from "@/components/clock-field";
 import { Skeleton } from "@starterkit/ui/ui/skeleton";
 import type { Filter, PassSpec, Predicate, ReconSpec, SideSpec } from "@starterkit/shared/contracts/recon";
 import { type Cardinality, type FieldPair, type Operator, sideRef } from "@starterkit/shared/recon";
 import {
-  addCurrency, clockOf, clockProblem, clockWhileTyping, CURRENCIES, keysText, placeholderName, suggestedConditions, suggestedKey, suggestedName, toleranceProblem, currencyDecimals, FILTER_OPS, type FilterOp, fieldFor, fieldName, fieldReason, fieldRefs, type Fields, isGroup, isRule, kindOf, moveReason, OPS,
+  addCurrency, CURRENCIES, keysText, placeholderName, suggestedConditions, suggestedKey, suggestedName, toleranceProblem, currencyDecimals, FILTER_OPS, type FilterOp, fieldFor, fieldName, fieldReason, fieldRefs, type Fields, isGroup, isRule, kindOf, moveReason, OPS,
   type Place, predicateOf, removeCurrency, renameCurrency, restoreCondition, restoreFilter, restoreKey, restoreRuleCondition, restoreTolerance, ruleSide, type SideFields, splitValues, startField, withCardinality, withFilterOp, withRuleSide, withSide,
 } from "./spec-model";
 
@@ -456,29 +457,3 @@ export function SettingsEditor({ spec, place, onChange, onClockProblem }: { spec
   );
 }
 
-/**
- * A time of day as text, always shown 23:00 (the browser's time input shows "23.00" in some locales): what is typed
- * stays on screen and reaches the spec once it reads as a time without doubt (`clockWhileTyping`: "230" waits, it may
- * become "2300"), else on leaving the field or Enter; a value it can't read says so on leaving, and holds the step
- * meanwhile through `onProblem` (the builder's step reason and leave question).
- */
-function ClockField({ id, setting, label, value, error, onChange, onProblem }: {
-  id: string; setting: string; label: string; value: string; error?: string | null; onChange: (v: string) => void; onProblem?: (id: string, problem: string | null) => void;
-}) {
-  const [text, setText] = useState(value);
-  const [seen, setSeen] = useState(value);
-  const [bad, setBad] = useState(false);
-  // a value set from outside (undo, a reload) replaces what is typed
-  if (value !== seen) { setSeen(value); if (clockOf(text) !== value) setText(value); }
-  const problem = clockProblem(setting, text);
-  useEffect(() => { onProblem?.(id, problem); }, [id, problem, onProblem]);
-  useEffect(() => () => onProblem?.(id, null), [id, onProblem]);
-  const commit = () => { const c = clockOf(text); if (!c) { setBad(true); return; } setText(c); if (c !== value) onChange(c); };
-  return (
-    <Field id={id} label={label} required error={error ?? (bad ? "Enter a time as HH:MM, such as 23:00." : null)}>
-      <Input id={id} value={text} inputMode="numeric" autoComplete="off" maxLength={5} placeholder="23:00" className="max-w-40 font-mono tabular"
-        onChange={(e) => { setText(e.target.value); setBad(false); const c = clockWhileTyping(e.target.value); if (c && c !== value) onChange(c); }}
-        onKeyDown={(e) => { if (e.key === "Enter") commit(); }} onBlur={commit} />
-    </Field>
-  );
-}

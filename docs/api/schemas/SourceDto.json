@@ -366,20 +366,16 @@
                   "minimum": -9007199254740991,
                   "maximum": 9007199254740991
                 },
-                "hours": {
+                "between": {
                   "anyOf": [
                     {
                       "type": "object",
                       "properties": {
                         "from": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "type": "string"
                         },
                         "to": {
-                          "type": "integer",
-                          "minimum": -9007199254740991,
-                          "maximum": 9007199254740991
+                          "type": "string"
                         }
                       },
                       "required": [
@@ -396,7 +392,7 @@
               },
               "required": [
                 "every",
-                "hours"
+                "between"
               ],
               "additionalProperties": false
             }
@@ -1462,21 +1458,19 @@
                               "properties": {
                                 "every_minutes": {
                                   "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
+                                  "minimum": 1,
+                                  "maximum": 1440
                                 },
-                                "hours": {
+                                "between": {
                                   "type": "object",
                                   "properties": {
                                     "from": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "maximum": 23
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     },
                                     "to": {
-                                      "type": "integer",
-                                      "minimum": 1,
-                                      "maximum": 24
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     }
                                   },
                                   "required": [
@@ -2008,21 +2002,19 @@
                               "properties": {
                                 "every_minutes": {
                                   "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
+                                  "minimum": 1,
+                                  "maximum": 1440
                                 },
-                                "hours": {
+                                "between": {
                                   "type": "object",
                                   "properties": {
                                     "from": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "maximum": 23
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     },
                                     "to": {
-                                      "type": "integer",
-                                      "minimum": 1,
-                                      "maximum": 24
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     }
                                   },
                                   "required": [
@@ -2932,21 +2924,19 @@
                               "properties": {
                                 "every_minutes": {
                                   "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
+                                  "minimum": 1,
+                                  "maximum": 1440
                                 },
-                                "hours": {
+                                "between": {
                                   "type": "object",
                                   "properties": {
                                     "from": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "maximum": 23
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     },
                                     "to": {
-                                      "type": "integer",
-                                      "minimum": 1,
-                                      "maximum": 24
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     }
                                   },
                                   "required": [
@@ -3478,21 +3468,19 @@
                               "properties": {
                                 "every_minutes": {
                                   "type": "integer",
-                                  "minimum": -9007199254740991,
-                                  "maximum": 9007199254740991
+                                  "minimum": 1,
+                                  "maximum": 1440
                                 },
-                                "hours": {
+                                "between": {
                                   "type": "object",
                                   "properties": {
                                     "from": {
-                                      "type": "integer",
-                                      "minimum": 0,
-                                      "maximum": 23
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     },
                                     "to": {
-                                      "type": "integer",
-                                      "minimum": 1,
-                                      "maximum": 24
+                                      "type": "string",
+                                      "pattern": "^([01]\\d|2[0-3]):[0-5]\\d$"
                                     }
                                   },
                                   "required": [

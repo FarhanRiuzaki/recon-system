@@ -55,12 +55,12 @@ export const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<
 type Owners = Map<string, string>;
 type Extras = Pick<SourceRowDto, "engine" | "server" | "reads" | "usedByCount" | "pending" | "recent" | "lastPull" | "lastArrival" | "nextRunAt" | "schedule">;
 const NO_EXTRAS: Extras = { engine: null, server: null, reads: null, usedByCount: 0, pending: null, recent: [], lastPull: null, lastArrival: null, nextRunAt: null, schedule: null };
-/** How often a published spec reads: a snapshot's cron, else every N minutes (1 when not set) within its hours. */
+/** How often a published spec reads: a snapshot's cron, else every N minutes (1 when not set) between its times. */
 const scheduleOf = (spec: unknown): SourceRowDto["schedule"] => {
   const i = (spec as SourceSpec | null)?.input;
   if (!i) return null;
   if (i.kind === "db_snapshot") return { cron: i.schedule };
-  return { every: i.when?.every_minutes ?? 1, hours: i.when?.hours ? { from: i.when.hours.from, to: i.when.hours.to } : null };
+  return { every: i.when?.every_minutes ?? 1, between: i.when?.between ? { from: i.when.between.from, to: i.when.between.to } : null };
 };
 /** What a source reads, in a few words: its table, its own SELECT, or its folder and file name pattern. */
 const readsOf = (spec: unknown): string | null => {

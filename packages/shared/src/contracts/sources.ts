@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { SOURCE_SORTS, SOURCE_VERSION_SORTS } from "../paging";
 import {
-  AMOUNT_UNITS, ATTR_NAME, CONNECT_TIMEOUT_DEFAULT, CONNECT_TIMEOUT_MAX, LOOKBACK_IDS_MAX, READ_EVERY, CONNECTION_FIELDS, currencyCode, dateFormatProblem, DB_ENGINES, DB_TABLE_NAME, FIELD_TYPES, FILE_ENCODINGS, HEALTH_DEADLINE, REVIEW_COMMENT_MAX, SNAPSHOT_STATUSES, SOURCE_CODE, SOURCE_FILE_STATUSES, SOURCE_HEALTH,
+  AMOUNT_UNITS, ATTR_NAME, CONNECT_TIMEOUT_DEFAULT, CONNECT_TIMEOUT_MAX, LOOKBACK_IDS_MAX, READ_EVERY_MAX, betweenOfHours, CONNECTION_FIELDS, currencyCode, dateFormatProblem, DB_ENGINES, DB_TABLE_NAME, FIELD_TYPES, FILE_ENCODINGS, HEALTH_DEADLINE, REVIEW_COMMENT_MAX, SNAPSHOT_STATUSES, SOURCE_CODE, SOURCE_FILE_STATUSES, SOURCE_HEALTH,
   SOURCE_KINDS, SOURCE_NAME_MAX, SOURCE_STATE_FILTERS, SOURCE_STATUSES, VERSION_STATUSES, WATERMARK_ID_COLUMNS_MAX,
 } from "../sources";
 import { LOOKUP_COLUMNS_MAX, LOOKUP_ENGINES, LOOKUP_IDENT, LOOKUP_KEY_TYPES, LOOKUP_KEYS_MAX, LOOKUP_NAME, LOOKUP_TABLE_COLUMN, LOOKUP_TIMEOUT_MAX_SECONDS, LOOKUP_TIMEOUT_MIN_SECONDS, LOOKUPS_MAX, businessDatePlaceholders, formColumns, keysPlaceholders, lookupFieldOf } from "../lookups";
@@ -69,12 +69,25 @@ const Mapping = z.strictObject({
   for (const n of m.customer ?? []) if (!(n in m.attrs)) c.addIssue({ code: "custom", message: "Mark only an extra attribute of this source as customer data.", path: ["customer"] });
 });
 
-/** When a pulled or folder source is read (ReadWhen in ../sources): every N minutes, only between whole hours. */
-const ReadWhenSchema = z.strictObject({
-  every_minutes: z.number().int().refine((n) => (READ_EVERY as readonly number[]).includes(n), { message: `Read every ${READ_EVERY.join(", ")} minutes` }).optional(),
-  hours: z.strictObject({ from: z.number().int().min(0).max(23), to: z.number().int().min(1).max(24) })
-    .refine((h) => h.from !== h.to % 24, { message: "The hours start and end at the same time; leave them out to read all day" }).optional(),
-});
+/** A time of day as the schedule keeps it: HH:MM, 24 hours (as a recon's run window). */
+const clock = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Enter a time as HH:MM, such as 04:30.");
+/**
+ * When a pulled or folder source is read (ReadWhen in ../sources): every N minutes (1–READ_EVERY_MAX), only between two
+ * times when set. A copy stored before 9 Dec with whole `hours` reads as the same slots (betweenOfHours).
+ */
+const ReadWhenSchema = z.preprocess(
+  (v) => {
+    if (!v || typeof v !== "object" || !("hours" in v) || "between" in v) return v;
+    const { hours, ...rest } = v as { hours: unknown; every_minutes?: unknown };
+    const h = hours as { from?: unknown; to?: unknown } | null;
+    if (!h || typeof h.from !== "number" || typeof h.to !== "number") return v;
+    return { ...rest, between: betweenOfHours({ from: h.from, to: h.to }, typeof rest.every_minutes === "number" ? rest.every_minutes : 1) };
+  },
+  z.strictObject({
+    every_minutes: z.number().int().min(1, "Read at least every minute").max(READ_EVERY_MAX, `Read at least once a day: ${READ_EVERY_MAX} minutes at most`).optional(),
+    between: z.strictObject({ from: clock, to: clock }).optional(),
+  }),
+);
 /**
  * The watermark and its id columns. A spec stored before composite ids names one `id_column`: read as `id_columns: [it]`
  * (migration 0066 rewrote the stored versions; this keeps any other stored copy readable).
@@ -726,11 +739,12 @@ export const SourceRowDto = z.object({
   nextRunAt: z.string().nullable(),
   /**
    * How often it reads, the published version's (owner, 8 Dec: the list says the schedule): a snapshot's cron, else a
-   * pull or folder check every `every` minutes within `hours` (null = all day), Asia/Jakarta; null before its first publish.
+   * pull or folder check every `every` minutes from `between.from` through `between.to` (HH:MM; null = all day),
+   * Asia/Jakarta; null before its first publish.
    */
   schedule: z.union([
     z.strictObject({ cron: z.string() }),
-    z.strictObject({ every: z.number().int(), hours: z.strictObject({ from: z.number().int(), to: z.number().int() }).nullable() }),
+    z.strictObject({ every: z.number().int(), between: z.strictObject({ from: z.string(), to: z.string() }).nullable() }),
   ]).nullable(),
   createdAt: z.string(),
   updatedAt: z.string(),
