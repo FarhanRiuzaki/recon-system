@@ -30,7 +30,7 @@ import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity, targetActivityPage } from "../audit";
 import { type Ctx, RateLimiter, retryText } from "../auth";
 import { businessDateOf, CATALOG_COUNT_CAP, checkLookupSelect, checkReadySelect, makeCalendar, type Column, type Connector, ConnectorError, connectorFor, type LookupConnection, lookupRunner, type LookupRunner, DEFAULT_DATABASE, type From, inboxProbe, lookbackOf, previewRows, previewSample, type Row, scheduleSource, sourceDays, type Secret, type SourceState, lastArrivals, lastPulls, listTrends, sourceStates, specCelError, todayIn, within, withServerText, detect, inboxFile, inboxFolder, previewStream, sampleOfFile, records, unscheduleSource } from "../ingest";
-import { reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter } from "../recon";
+import { reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources, sourceCategoryCounts, sourceCategoryFilter, sourceReconFilter } from "../recon";
 import { spaceNames, spaces, withSpace } from "../spaces";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
@@ -145,10 +145,10 @@ const stateOf = (s: SourceRow, published: number | null, health: { state: string
 const publishedOf = and(eq(sourceVersions.spaceId, sources.spaceId), eq(sourceVersions.sourceId, sources.id), eq(sourceVersions.status, "published"));
 /**
  * The sources of the list's search and filters, with their published version: `where` keeps those the space may read
- * that `q`, the column part of `state` and `category` (sources a published recon of the space reads, by its Recon
- * category) keep. Healthy and attention are judged after (the health judged now): `judged` says to.
+ * that `q`, the column part of `state`, `category` (sources a published recon of the space reads, by its Recon
+ * category) and `recon` (the sources that one recon's published version reads) keep. Healthy and attention are judged after (the health judged now): `judged` says to.
  */
-function sourceQuery(tx: InTx, spaceId: string, q: Pick<SourceListQuery, "q" | "state" | "category">) {
+function sourceQuery(tx: InTx, spaceId: string, q: Pick<SourceListQuery, "q" | "state" | "category" | "recon">) {
   const like = q.q?.trim() ? `%${likeEscape(q.q.trim())}%` : null;
   const hasPublished = exists(tx.select(one).from(sourceVersions).where(publishedOf));
   const byState: Record<SourceStateFilter, SQL | undefined> = {
@@ -156,7 +156,7 @@ function sourceQuery(tx: InTx, spaceId: string, q: Pick<SourceListQuery, "q" | "
     healthy: and(hasPublished, ne(sources.status, "paused")), attention: and(hasPublished, ne(sources.status, "paused")),
   };
   const where = and(visibleIn(tx, spaceId), like ? or(ilike(sources.code, like), ilike(sources.name, like)) : undefined, q.state ? byState[q.state] : undefined,
-    sourceCategoryFilter(tx, spaceId, sources.id, q.category));
+    sourceCategoryFilter(tx, spaceId, sources.id, q.category), sourceReconFilter(tx, spaceId, sources.id, q.recon));
   const rows = tx.select({ s: sources, published: sourceVersions.version, spec: sourceVersions.spec }).from(sources).leftJoin(sourceVersions, publishedOf).where(where).$dynamic();
   return { where, rows, judged: q.state === "healthy" || q.state === "attention" };
 }

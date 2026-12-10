@@ -131,14 +131,16 @@ export const spaceCandidates = (id: string, q = "") => ({
 });
 
 export const SOURCES_KEY = ["sources"] as const;
-export type SourceFilters = { q: string; state: "" | SourceStateFilter; category: string };
+export type SourceFilters = { q: string; state: "" | SourceStateFilter; category: string; recon: string };
+const uuidOnly: FilterParser<string> = raw => raw && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw) ? raw.toLowerCase() : "";
 const SOURCES_SPEC: TableSpec<SourceFilters> = {
-  sorts: SOURCE_SORTS, defaultSort: "name", search: ["q"], filters: { q: text(200), state: oneOf(["", ...SOURCE_STATE_FILTERS], ""), category: multiChoice() },
+  sorts: SOURCE_SORTS, defaultSort: "name", search: ["q"], filters: { q: text(200), state: oneOf(["", ...SOURCE_STATE_FILTERS], ""), category: multiChoice(), recon: uuidOnly },
 };
 const sourcesPath = (spaceId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/sources` as const;
 /**
  * A space's sources and those shared to it; `q` matches the code or the name, `state` keeps one summary state,
- * `category` the sources read by a published recon of a Recon category (ids, "none" = Uncategorized), with counts.
+ * `category` the sources read by a published recon of a Recon category (ids, "none" = Uncategorized), with counts,
+ * `recon` the sources one recon's published version reads.
  */
 export const SOURCES = (spaceId: string): TableDef<SourceFilters> => ({ key: SOURCES_KEY[0], path: sourcesPath(spaceId), spec: SOURCES_SPEC, facets: true });
 /** How many of them are in each state (the list's summary tiles). */
@@ -280,7 +282,6 @@ export const AUTH_LOG: TableDef<AuthLogFilters> = {
 
 /** The connector call log's filters: the header's range (start–end or from–to), one connector, checks, search. */
 export type CallFilters = { q: string; connector: string; environment: string; outcome: string; origin: string; start: string; end: string; from: string; to: string };
-const uuidOnly: FilterParser<string> = raw => raw && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(raw) ? raw.toLowerCase() : "";
 /**
  * The connector call log (Open API), newest first; `call` (the one open in the dialog) stays while paging. Without a
  * range in the URL it reads today (app time zone), as the header's date control says.

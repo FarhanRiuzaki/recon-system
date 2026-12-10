@@ -599,9 +599,9 @@ export type ConnectionTestDto = z.infer<typeof ConnectionTestDto>;
 /**
  * GET /api/spaces/{spaceId}/sources (and …/sources/facets): `q` matches the code or the name; `state` one SOURCE_STATE_FILTERS state; `category` = the
  * sources a published recon of this space reads whose Recon category is one of these ids, or "none" (an Uncategorized
- * recon), any of them.
+ * recon), any of them; `recon` = the sources that recon's published version reads (owner, 10 Dec).
  */
-export const SourceListQuery = ListQuery.extend({ sort: sortParam(SOURCE_SORTS), state: z.enum(SOURCE_STATE_FILTERS).optional(), category: categorySelection().optional() });
+export const SourceListQuery = ListQuery.extend({ sort: sortParam(SOURCE_SORTS), state: z.enum(SOURCE_STATE_FILTERS).optional(), category: categorySelection().optional(), recon: z.uuid().optional() });
 /** GET …/sources/summary: how many sources the space reads in each SOURCE_STATE_FILTERS state. */
 export const SourceSummaryDto = z.object({ healthy: z.number().int(), attention: z.number().int(), paused: z.number().int(), draft: z.number().int() });
 export type SourceSummaryDto = z.infer<typeof SourceSummaryDto>;

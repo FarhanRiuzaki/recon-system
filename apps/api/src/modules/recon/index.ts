@@ -6,6 +6,6 @@
 export { reconController } from "./controller";
 export { checkReconSpec, usedFields } from "./rules";
 export { reconCategories, reconConfigs, reconConfigVersions, reconResultColumns, reconSourceUses } from "./schema";
-export { type ReconOfSource, reconCategoryList, reconsOfSources, sourceCategoryCounts, sourceCategoryFilter } from "./categories";
+export { type ReconOfSource, reconCategoryList, reconsOfSources, sourceCategoryCounts, sourceCategoryFilter, sourceReconFilter } from "./categories";
 export { type ResultColumnsOf, resultColumnsOf } from "./result-columns";
 export { discardDraft, draftToSimulate, markSimulated, reconHealthInputs, reconsReadingSource, reconsUsingFields, reconsUsingSource, reconsUsingSources } from "./service";

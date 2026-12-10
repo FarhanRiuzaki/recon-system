@@ -469,6 +469,15 @@ describe("the sources list: used by recons of a category", () => {
     expect(await facets(`category=${biller.id}`)).toEqual({ category: { [biller.id]: 2, [sec.id]: 1, none: 1 } });
     expect(await facets("q=kai")).toEqual({ category: { [biller.id]: 1 } });
     expect((await call("GET", `/v1/spaces/${A}/sources/facets?category=x`)).status).toBe(400);
+    // owner, 10 Dec: `recon` keeps the sources that one recon's published version reads, with the other filters
+    expect(await codes(`recon=${kai}`)).toEqual(["core", "kai-file"]);
+    expect(await codes(`recon=${bonds}`)).toEqual(["bond-file"]);
+    expect(await codes(`recon=${kai}&q=core`)).toEqual(["core"]);
+    expect(await codes(`recon=${kai}&category=${sec.id}`)).toEqual([]);
+    // a recon of another space reads nothing here, a recon that doesn't exist neither; not a UUID is 400 before the guard
+    expect(await codes(`recon=${other}`)).toEqual([]);
+    expect(await codes(`recon=${Bun.randomUUIDv7()}`)).toEqual([]);
+    expect((await call("GET", `/v1/spaces/${A}/sources?recon=x`)).status).toBe(400);
     void idle;
   });
 });

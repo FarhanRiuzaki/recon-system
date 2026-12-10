@@ -10,6 +10,7 @@ import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AlertsIcon, AssignIcon, CheckIcon, InvestigateIcon, TakeIcon, WaitIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
+import { Select } from "@starterkit/ui/ui/select";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { BreakRowDto } from "@starterkit/shared/contracts/breaks";
 import type { BulkResult, Page } from "@starterkit/shared/contracts/common";
@@ -19,26 +20,30 @@ import { AGE_BUCKETS, BREAK_REASONS, BREAK_STATES, type BreakState } from "@star
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { PageHeader } from "@/components/shell/page-header";
 import { api, errorText } from "@/lib/client/api";
+import { useReconCategories } from "@/lib/client/use-recon-categories";
 import { useTableQuery } from "@/lib/client/use-table-query";
 import { majorAmount } from "@/lib/shared/amount";
+import { MANY, menuPick } from "@/lib/shared/menu-choice";
+import { groupByCategory } from "@/lib/shared/recon-categories";
 import { ENGINE_KEY, spaceDetail } from "@/lib/shared/queries";
 import { BREAKS, type BreakFilters, reconOptions as reconOptionsQuery } from "@/lib/shared/queries-recon";
 import { breakColumns } from "./break-columns";
 import { AGE_LABEL, STATE_LABEL } from "@/components/unmatch/break-model";
 import { BreakSummary } from "./break-summary";
 import { withCounts } from "@/lib/shared/table-state";
-import { selectionState } from "@starterkit/shared/filter-selection";
+import { selectionState, selectionValues } from "@starterkit/shared/filter-selection";
 
 const AssignDialog = dynamic(() => import("./assign-dialog"), { ssr: false });
 
-const FILTER_DEFAULTS: BreakFilters = { q: "", recon: "", reason: "", state: "", age: "", assignee: "", amountMin: "", amountMax: "", checked: "" };
+/** The filters of the Filters panel; the recon is picked in the card's toolbar (owner, 10 Dec: as Operation result). */
+type Filters = Omit<BreakFilters, "recon">;
+const FILTER_DEFAULTS: Filters = { q: "", reason: "", state: "", age: "", assignee: "", amountMin: "", amountMax: "", checked: "" };
 const ASSIGNEE_LABEL: Record<string, string> = { me: "Mine", none: "Unassigned" };
 const CHECKED_LABEL: Record<string, string> = { yes: "Yes", no: "No" };
 /** The quick filter "Mine or unassigned" (the queue's default stays every open item: a ruling of Batch 8). */
 const MINE_OR_NONE = selectionState(["me", "none"]);
-const filterFields = (reconName: (id: string) => string) => [
+const FIELDS = [
   { key: "q", label: "Search" },
-  { key: "recon", label: "Recon", multiple: true, format: reconName },
   { key: "assignee", label: "Assignee", multiple: true, format: (v: string) => ASSIGNEE_LABEL[v] ?? v },
   { key: "state", label: "State", multiple: true, format: (v: string) => STATE_LABEL[v as BreakState] ?? v },
   { key: "reason", label: "Reason", multiple: true },
@@ -54,7 +59,9 @@ const SKIP_TEXT: Record<string, string> = { not_found: "no longer in the queue",
 /**
  * A space's breaks queue (Plan 5, spec §11): every break not resolved, oldest first, by assignee (Mine, Unassigned),
  * state, reason and age. A space admin or reviewer assigns the selected breaks; whoever works breaks takes them and
- * marks them investigating or pending external. Each action answers what it did and what it skipped.
+ * marks them investigating or pending external. Each action answers what it did and what it skipped. The queue shows
+ * one recon at a time, picked in the card's toolbar as on Operation result (owner, 10 Dec; page.tsx opens a link
+ * without filters on the first recon by name); "All recons" shows every recon's items.
  */
 export function BreaksPage({ spaceId }: { spaceId: string }) {
   const def = useMemo(() => BREAKS(spaceId), [spaceId]);
@@ -64,8 +71,12 @@ export function BreaksPage({ spaceId }: { spaceId: string }) {
   // the space's recons by name, for the Recon filter (a space keeps far fewer than 100 recons)
   const ro = reconOptionsQuery(spaceId);
   const recons = useQuery({ queryKey: ro.key, queryFn: () => api<Page<ReconRowDto>>(ro.url) }).data?.items;
-  const reconOptions = useMemo(() => (recons ?? []).map((r) => ({ value: r.id, label: r.name })), [recons]);
-  const fields = useMemo(() => filterFields((id) => recons?.find((r) => r.id === id)?.name ?? "A recon"), [recons]);
+  // the picker groups the recons by Recon category (DEC-067), in the catalog's order, as Operation result's does
+  const categories = useReconCategories().data?.items;
+  const pickerGroups = useMemo(() => groupByCategory(recons ?? [], categories ?? []), [recons, categories]);
+  const pickedRecons = selectionValues(f.recon);
+  // one recon is the picker's value; several (an older link or saved view) show as their count until one is picked
+  const reconValue = pickedRecons.length > 1 ? MANY : pickedRecons[0] ?? "";
   const roles = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) }).data?.roles ?? [];
   const canAssign = mayDo(roles, "assign");
   const canWork = mayDo(roles, "work");
@@ -82,7 +93,7 @@ export function BreaksPage({ spaceId }: { spaceId: string }) {
   const toggleAll = useCallback(() => setSelected(allOn ? new Set() : new Set(rows.map((r) => r.id))), [allOn, rows]);
   const columns = useMemo(() => breakColumns(spaceId, canWork ? { has: (id) => selected.has(id), toggle, all: { checked: allOn, count: rows.length, toggle: toggleAll } } : undefined),
     [spaceId, canWork, selected, allOn, rows.length, toggleAll]);
-  const filtered = Object.entries(f).some(([k, v]) => k in FILTER_DEFAULTS && v !== "");
+  const filtered = f.recon !== "" || Object.entries(f).some(([k, v]) => k in FILTER_DEFAULTS && v !== "");
   const mineOrNone = f.assignee === MINE_OR_NONE;
 
   /** One bulk action over the selection: its answer as a toast (what it did, what it skipped and why). */
@@ -109,11 +120,10 @@ export function BreaksPage({ spaceId }: { spaceId: string }) {
       <FilterSurface>
       {t.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the unmatch items; showing the ones loaded before. {errorText(t.staleError)}</Notice>}
       {t.viewNotRemembered && <Notice>This filter selection works at this URL, but is too long to remember in navigation. Save a named view to reopen it.</Notice>}
-      <FilterLayout busy={t.paging.busy} values={{ q: f.q, recon: f.recon, assignee: f.assignee, state: f.state, reason: f.reason, age: f.age, amountMin: f.amountMin, amountMax: f.amountMax, checked: f.checked }}
-        defaults={FILTER_DEFAULTS} fields={fields}
+      <FilterLayout busy={t.paging.busy} values={{ q: f.q, assignee: f.assignee, state: f.state, reason: f.reason, age: f.age, amountMin: f.amountMin, amountMax: f.amountMax, checked: f.checked }}
+        defaults={FILTER_DEFAULTS} fields={FIELDS}
         onApply={(values, options) => t.set(values, options)} filters={(draft, patch) => <>
           <FilterSearch label="Search unmatch" value={draft.q} onChange={(q) => patch({ q })} placeholder="Reference" />
-          <FilterChecks label="Recon" value={draft.recon} options={withCounts(reconOptions, t.facets?.recon)} onChange={(recon) => patch({ recon })} />
           <FilterChecks label="Assignee" value={draft.assignee} options={withCounts([{ value: "me", label: "Mine" }, { value: "none", label: "Unassigned" }], t.facets?.assignee)} onChange={(assignee) => patch({ assignee })} />
           <FilterChecks label="State" value={draft.state} options={withCounts(OPEN_STATES.map((s) => ({ value: s, label: STATE_LABEL[s] })), t.facets?.state)} onChange={(state) => patch({ state })} />
           <FilterChecks label="Reason" value={draft.reason} options={withCounts(BREAK_REASONS.map((r) => ({ value: r, label: r })), t.facets?.reason)} onChange={(reason) => patch({ reason })} />
@@ -128,6 +138,15 @@ export function BreaksPage({ spaceId }: { spaceId: string }) {
           </FilterGroup>
         </>}>
       {({ summary }) => <Panel toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={columns} hidden={t.hidden} onChange={t.setHidden} /></>}>
+          <Select aria-label="Recon" className="w-full md:w-64" value={reconValue} disabled={!recons}
+            onChange={(e) => { const next = menuPick(e.target.value); if (next !== null) t.set({ recon: next }); }}>
+            {!recons && reconValue && reconValue !== MANY && <option value={reconValue}>Loading recons…</option>}
+            {reconValue === MANY && <option value={MANY}>{pickedRecons.length} recons</option>}
+            <option value="">All recons</option>
+            {pickerGroups.map((g) => g.label === null
+              ? g.items.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)
+              : <optgroup key={g.label} label={g.label}>{g.items.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</optgroup>)}
+          </Select>
           <Button size="sm" variant="secondary" aria-pressed={mineOrNone} className={cn(mineOrNone && "bg-tray")}
             onClick={() => t.set({ assignee: mineOrNone ? "" : MINE_OR_NONE })}>{mineOrNone && <Icon icon={CheckIcon} />}Mine or unassigned</Button>
         </Toolbar>}
@@ -156,7 +175,7 @@ export function BreaksPage({ spaceId }: { spaceId: string }) {
           isSelected={(r) => selected.has(r.id)} sort={t.sort} onSortChange={t.onSortChange} paging={t.paging}
           error={t.loadError ? { title: "Couldn't load the unmatch items", cause: errorText(t.loadError), onRetry: () => void t.query.refetch() } : null}
           empty={filtered
-            ? { icon: AlertsIcon, title: "Nothing matches these filters", description: "Change the filters, or clear them to see every item." }
+            ? { icon: AlertsIcon, title: "Nothing matches these filters", description: "Pick another recon or change the filters, or clear them to see every item." }
             : { icon: AlertsIcon, title: "No unmatch items", description: "New ones appear after a run leaves an item without a counterpart." }} />
       </Panel>}
       </FilterLayout>

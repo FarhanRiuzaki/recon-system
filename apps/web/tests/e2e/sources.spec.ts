@@ -30,8 +30,8 @@ test("Sources in the navigation opens the space's sources: health, completeness 
   await expect(sourceRow(page, "Core bank · BI-FAST outgoing").getByRole("cell").nth(3)).toContainText(/min behind/);
   await expect(sourceRow(page, "GL nostro USD").getByRole("cell").nth(2)).toContainText("Paused");
   // search goes to the URL
-  await page.getByRole("button", { name: "Expand filters", exact: true }).click();
-  await page.getByRole("dialog", { name: "Filters", exact: true }).getByLabel("Search sources", { exact: true }).fill("core bank");
+  // owner, 10 Dec: the search and the filters sit in the card's toolbar
+  await page.getByRole("textbox", { name: "Search sources", exact: true }).fill("core bank");
   await expect(page).toHaveURL(/q=core\+bank/);
   await expect(table.locator("tbody").getByRole("row")).toHaveCount(4);
 });

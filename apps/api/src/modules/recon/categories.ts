@@ -311,6 +311,16 @@ export function sourceCategoryFilter(tx: InTx, spaceId: string, sourceId: Column
 }
 
 /**
+ * For the sources list: a condition on `sourceId` that keeps the sources the published version of recon `reconId` of
+ * space `spaceId` reads (owner, 10 Dec: the list's Recon filter); undefined for none picked.
+ */
+export function sourceReconFilter(tx: InTx, spaceId: string, sourceId: Column, reconId: string | undefined): SQL | undefined {
+  if (!reconId) return undefined;
+  return exists(tx.select(one).from(reconSourceUses)
+    .where(and(eq(reconSourceUses.spaceId, spaceId), eq(reconSourceUses.sourceId, sourceId), eq(reconSourceUses.configId, reconId))));
+}
+
+/**
  * For the sources list's facets: per category of the published recons of space `spaceId` that read `sourceIds` (and
  * "none" for an Uncategorized recon), how many of those sources they read.
  */

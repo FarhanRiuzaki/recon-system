@@ -993,3 +993,26 @@ nobody took or holds, claims it as if it were still open: no resolution, break r
 so the row is `matched` and the item never counts as one that broke. A counterpart found by a later business day's run
 still closes it as `AUTO_MATCHED_LATE_DATA` (DEC-047), as does any unmatch a person took, was assigned or that has no
 breaking run on record. `claim` in `apps/api/src/modules/engine/sql/pass.ts`; `schedule.test.ts` "a window's ticks …".
+
+## DEC-070 — A short list's search and filters sit at the top of its card; Unmatch opens on one recon
+
+**Date:** 10 Dec 2026 · **Owner:** the owner (request of 10 Dec)
+
+**Decision.** Feeds, Sources and Recons put their search and filters in the card's toolbar instead of the Filters
+panel: `QueryInput` first, then single-choice dropdowns (`ToolbarFilters` + `FilterMenu`; a sheet below 768 px), then
+saved views and columns. Sources filters by Recon category and, new, by one recon (`recon` on
+`GET /api/spaces/{spaceId}/sources`: the sources that recon's published version reads); Recons filters by category. A
+category stays a multi-value filter in the URL and the API; the dropdown writes one value, and a link that names
+several shows as "N categories" until one is picked (`menuChoice`).
+
+Unmatch picks its recon in the card's toolbar, grouped by Recon category, as Operation result does. A link without any
+filter opens on the first recon by name that has a published version, written into the URL; "All recons" shows every
+recon's items, and a link that names filters (the dashboard's, a saved view) opens as it is.
+
+**Why.** The owner found the search and filters away from the list they act on; the lists with one or two filters
+don't need the panel. Lists with many filters (Unmatch's other filters, Operation result, Users, the logs) keep
+`FilterLayout`.
+
+**Consequences.** Filter counts are no longer shown for the category on Sources and Recons (a dropdown has none). The
+standard (`AGENTS.md` §7, §13) names both patterns.
+

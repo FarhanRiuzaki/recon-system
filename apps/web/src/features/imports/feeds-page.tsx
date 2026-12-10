@@ -1,8 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useCallback } from "react";
 import { useRouter } from "next/navigation";
-import { ActionMenu, BlockedButton, type Column, ColumnsMenu, DataTable, FilterLayout, FilterSearch, FilterSurface, Notice, Panel, RelativeTime, StatusChip, Toolbar, Truncate } from "@starterkit/ui/ds";
+import { ActionMenu, BlockedButton, type Column, ColumnsMenu, DataTable, Notice, Panel, QueryInput, RelativeTime, StatusChip, Toolbar, Truncate } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, UploadIcon } from "@starterkit/ui/ui/icons";
@@ -19,8 +20,8 @@ import { IssuesNotice } from "./issues-notice";
 import { monitorFeedHref } from "./monitoring-model";
 
 const LINK = "font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
-const FILTER_DEFAULTS: ImportFeedFilters = { q: "" };
-const FILTER_FIELDS = [{ key: "q", label: "Search" }] as const;
+/** The card's search (owner, 10 Dec: a list's search and filters sit at the top of its card). */
+const SEARCH = "min-w-0 flex-1 md:max-w-80";
 const NOT_SET = <span className="text-fg-3">Not set</span>;
 /** A feed's log on its page under Monitoring, scrolled to the logs (runs are the page's default log). */
 const logHref = (id: string, log: ImportLog) => `${monitorFeedHref(id)}${log === "runs" ? "" : `?${new URLSearchParams({ log })}`}#logs`;
@@ -52,6 +53,8 @@ export function FeedsPage() {
   const router = useRouter();
   const t = useTableQuery<ImportFeedRowDto, ImportFeedFilters>(IMPORT_FEEDS);
   const filtered = t.state.q !== "";
+  const { set } = t;
+  const setSearch = useCallback((q: string) => set({ q }), [set]);
   const create = can("import.manage")
     ? <Button variant="create-solid" asChild><Link href="/imports/feeds/new"><Icon icon={AddIcon} />Create feed</Link></Button>
     : <BlockedButton variant="create-solid" reason={NEW_FEED_REASON}><Icon icon={AddIcon} />Create feed</BlockedButton>;
@@ -59,13 +62,11 @@ export function FeedsPage() {
     <div className="grid gap-section">
       <PageHeader title="Feeds" description="Every import feed: the staging table it loads, its history source and whether it runs on its own." actions={create} />
       <IssuesNotice />
-      <FilterSurface>
       {t.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the feeds; showing the ones loaded before. {errorText(t.staleError)}</Notice>}
-      <FilterLayout<ImportFeedFilters> busy={t.paging.busy} values={{ q: t.state.q }} defaults={FILTER_DEFAULTS} fields={FILTER_FIELDS}
-        onApply={(values, options) => t.set(values, options)} filters={(draft, patch) => <FilterSearch label="Search feeds" value={draft.q} onChange={(q) => patch({ q })} placeholder="Feed name" />}>
-      {({ summary }) => <Panel toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={COLUMNS} hidden={t.hidden} onChange={t.setHidden} /></>}>{null}</Toolbar>}
-        flush icon={UploadIcon} title="All feeds" count={t.count} legend={SCHEDULER_SWITCH_LEGEND}>
-        {summary}
+      <Panel flush icon={UploadIcon} title="All feeds" count={t.count} legend={SCHEDULER_SWITCH_LEGEND}
+        toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={COLUMNS} hidden={t.hidden} onChange={t.setHidden} /></>}>
+          <div className={SEARCH}><QueryInput label="Search feeds" placeholder="Feed name" keys={[]} value={t.state.q} onChange={setSearch} /></div>
+        </Toolbar>}>
         <DataTable label="Feeds" hidden={t.hidden} rowHeight="identity" columns={COLUMNS} rows={t.rows} rowKey={(f) => f.id} loading={t.loading}
           sort={t.sort} onSortChange={t.onSortChange} paging={t.paging}
           error={t.loadError ? { title: "Couldn't load feeds", cause: errorText(t.loadError), onRetry: () => void t.query.refetch() } : null}
@@ -76,9 +77,7 @@ export function FeedsPage() {
             { id: "runs", label: "Show runs in Monitoring", onSelect: () => router.push(logHref(f.id, "runs")) },
             { id: "history", label: "Show history in Monitoring", onSelect: () => router.push(logHref(f.id, "history")) },
           ]} />} />
-      </Panel>}
-      </FilterLayout>
-      </FilterSurface>
+      </Panel>
     </div>
   );
 }
