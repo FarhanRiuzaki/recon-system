@@ -999,7 +999,7 @@ breaking run on record. `claim` in `apps/api/src/modules/engine/sql/pass.ts`; `s
 **Date:** 10 Dec 2026 · **Owner:** the owner (request of 10 Dec)
 
 **Decision.** Feeds, Sources and Recons put their search and filters in the card's toolbar instead of the Filters
-panel: `QueryInput` first, then single-choice dropdowns (`ToolbarFilters` + `FilterMenu`; a sheet below 768 px), then
+panel: `QueryInput` first, then single-choice dropdowns (the `Select` of Operation result's recon picker, owner's second pass the same day), then
 saved views and columns. Sources filters by Recon category and, new, by one recon (`recon` on
 `GET /api/spaces/{spaceId}/sources`: the sources that recon's published version reads); Recons filters by category. A
 category stays a multi-value filter in the URL and the API; the dropdown writes one value, and a link that names

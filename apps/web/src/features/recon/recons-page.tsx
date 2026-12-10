@@ -3,10 +3,11 @@
 import { mayDo } from "@starterkit/shared/spaces";
 import { useCallback, useMemo } from "react";
 import Link from "next/link";
-import { BlockedButton, ColumnsMenu, DataTable, FilterMenu, Notice, Panel, QueryInput, Toolbar, ToolbarFilters } from "@starterkit/ui/ds";
+import { BlockedButton, ColumnsMenu, DataTable, Notice, Panel, QueryInput, Toolbar } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, ArrowRightIcon, NetworkIcon } from "@starterkit/ui/ui/icons";
+import { Select } from "@starterkit/ui/ui/select";
 import type { ReconRowDto } from "@starterkit/shared/contracts/recon";
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { PageHeader } from "@/components/shell/page-header";
@@ -22,7 +23,7 @@ import { type LiveIndex, reconColumns } from "./recon-columns";
 import { NEW_RECON_REASON, newReconHref, useSpaceRoles, useToday } from "./use-recons";
 
 /** The card's search (owner, 10 Dec: a list's search and filters sit at the top of its card, the filters as dropdowns). */
-const SEARCH = "min-w-0 flex-1 md:max-w-80";
+const SEARCH = "min-w-0 w-full md:w-72";
 /** The Recon categories page (nav.ts), where a manager creates the first category. */
 const RECON_CATEGORIES_HREF = "/recon-categories";
 /**
@@ -43,7 +44,7 @@ export function ReconsPage({ spaceId }: { spaceId: string }) {
   const maker = mayDo(useSpaceRoles(spaceId), "editRecon");
   const manage = useAuth().can("recon_category.manage");
   const categories = useReconCategories().data?.items;
-  const category = useMemo(() => menuChoice(f.category, categoryFilterOptions(categories ?? []), "Any", "categories"), [f.category, categories]);
+  const category = useMemo(() => menuChoice(f.category, categoryFilterOptions(categories ?? []), "All categories", "categories"), [f.category, categories]);
   const { set } = t;
   const setSearch = useCallback((q: string) => set({ q }), [set]);
   const columns = reconColumns(spaceId, live);
@@ -65,9 +66,10 @@ export function ReconsPage({ spaceId }: { spaceId: string }) {
       <Panel flush icon={NetworkIcon} title="All recons" count={t.count} legend={RECON_LEGEND}
         toolbar={<Toolbar end={<><SavedViewsMenu /><ColumnsMenu columns={columns} hidden={t.hidden} onChange={t.setHidden} /></>}>
           <div className={SEARCH}><QueryInput label="Search recons" placeholder="Name or code" keys={[]} value={f.q} onChange={setSearch} /></div>
-          <ToolbarFilters active={f.category ? 1 : 0}>
-            <FilterMenu label="Category" value={category.value} options={category.options} onChange={(v) => { const next = menuPick(v); if (next !== null) t.set({ category: next }); }} />
-          </ToolbarFilters>
+          {/* owner, 10 Dec: the same select as Operation result's recon picker */}
+          <Select aria-label="Category" className="w-full md:w-56" value={category.value} onChange={(e) => { const next = menuPick(e.target.value); if (next !== null) t.set({ category: next }); }}>
+            {category.options.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          </Select>
         </Toolbar>}>
         <DataTable label="Recons" rowHeight="identity" columns={columns} hidden={t.hidden} rows={t.rows} rowKey={(r) => r.id} loading={t.loading}
           sort={t.sort} onSortChange={t.onSortChange} paging={t.paging}

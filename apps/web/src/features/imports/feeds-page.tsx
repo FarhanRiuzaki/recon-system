@@ -21,7 +21,7 @@ import { monitorFeedHref } from "./monitoring-model";
 
 const LINK = "font-medium text-fg hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-primary";
 /** The card's search (owner, 10 Dec: a list's search and filters sit at the top of its card). */
-const SEARCH = "min-w-0 flex-1 md:max-w-80";
+const SEARCH = "min-w-0 w-full md:w-72";
 const NOT_SET = <span className="text-fg-3">Not set</span>;
 /** A feed's log on its page under Monitoring, scrolled to the logs (runs are the page's default log). */
 const logHref = (id: string, log: ImportLog) => `${monitorFeedHref(id)}${log === "runs" ? "" : `?${new URLSearchParams({ log })}`}#logs`;
