@@ -227,6 +227,17 @@ describe("a lookup's Ready when (owner, 9 Dec: don't pull before the lookup's da
     expect((await recs(s)).map((r) => r.ref)).toEqual(["R1", "R3"]);
     expect((await pulls(s)).map((x) => x.status)).toEqual(["waiting", "new"]);
   });
+  it("a check written in full, without :business_date (owner, 10 Dec): no row waits and names no date; a row lets the pull read", async () => {
+    await txn([["R1", "A1", "4111", "100.50"]]);
+    const s = await source(spec({}, [otorisasi({ ready: "SELECT 1 FROM lk_day WHERE d = current_date - 1" })]));
+    expect(await pullSource(s, probe)).toBe("waiting");
+    const [p] = await pulls(s);
+    expect([p!.status, p!.error, p!.rows]).toEqual(["waiting", lookupWaitingText("otorisasi"), 0]);
+    expect(p!.error).not.toMatch(/\d{4}-\d{2}-\d{2}/);
+    await src.unsafe("insert into lk_day values (current_date - 1)");
+    expect(await pullSource(s, probe)).toBe("pulled");
+    expect((await recs(s)).map((r) => r.ref)).toEqual(["R1"]);
+  });
   it("stg first (owner, 9 Dec): a run with no row past the cursor reads nothing and asks no lookup, Ready when included; a new row is read", async () => {
     await txn([["R1", "A1", "4111", "100.50"], ["R3", "A3", "4333", "12"]]);
     const yesterday = shiftDate(todayIn(new Date()), -1);

@@ -21,7 +21,7 @@
 // - What leaves this file in an error or the log: the lookup's name, column names and counts; never a value. A query the
 //   lookup's database refused keeps that database's own words apart (ConnectorError.serverText, sanitised: masked
 //   values, no host, user or password), shown only by Test on the sample, never in a pull's stored failure.
-import { lookupBatchSize, type LookupEngine, lookupKeyValue, type LookupKeyType, lookupTimeoutSeconds } from "@starterkit/shared/lookups";
+import { businessDatePlaceholders, lookupBatchSize, type LookupEngine, lookupKeyValue, type LookupKeyType, lookupTimeoutSeconds } from "@starterkit/shared/lookups";
 import type { SourceSpec } from "@starterkit/shared/contracts/sources";
 import { type Column, type Connector, ConnectorError, type LookupKeyCol, type Row } from "./connectors";
 import { lookupKeysOf, type LookupValues, type MapContext } from "./map";
@@ -219,17 +219,18 @@ export function lookupRunner(spec: SourceSpec, connections: ReadonlyMap<string, 
   }
 
   /**
-   * The first lookup whose Ready when (owner, 9 Dec) finds no row for `businessDate`, or null when each one with a check
-   * finds one: its checked SELECT counted on its own connection, with its timeout (the connect on top).
+   * The first lookup whose Ready when (owner, 9 Dec) finds no row, or null when each one with a check finds one: its
+   * checked SELECT counted on its own connection, with its timeout (the connect on top). `dated`: whether that check
+   * still names `:business_date` (bound to `businessDate`; a check written in full, owner 10 Dec, names none).
    */
-  async function ready(businessDate: string): Promise<string | null> {
+  async function ready(businessDate: string): Promise<{ name: string; dated: boolean } | null> {
     for (const l of lookups) {
       if (l.ready === undefined) continue;
       const c = connectorOf(l);
       const connect = (connections.get(l.connection)?.connectSeconds ?? 0) + CONNECT_RETRY_SECONDS;
       let n: number;
       try { n = await timed(c.count({ query: l.ready, businessDate }), secondsOf(l), connect); } catch (e) { throw lookupFailed(l.name, e); }
-      if (n === 0) return l.name;
+      if (n === 0) return { name: l.name, dated: businessDatePlaceholders(l.ready) > 0 };
     }
     return null;
   }

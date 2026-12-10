@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { Combobox, type ComboOption, EmptyState, ErrorSummary, Field, InfoTip, InputAffix, Notice, Panel, Segmented, StatTile, StatTiles, StatTileSkeletons, StatusChip, Switch } from "@starterkit/ui/ds";
 import { useDelayedFlag } from "@starterkit/ui/motion";
-import { APP_TIME_ZONE_LABEL, formatNumber } from "@starterkit/ui/lib/format";
+import { formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon, CheckIcon, EditIcon, RemoveIcon, SearchIcon, SpinnerIcon } from "@starterkit/ui/ui/icons";
@@ -294,7 +294,7 @@ function LookupCard({ i, l, spec, setSpec, err, leave, canChange, spaceId, sourc
         <section aria-labelledby={`${at("ready")}-title`} className="grid gap-2">
           <h3 id={`${at("ready")}-title`} className="text-title-3 text-fg">Before each pull</h3>
           <Field id={at("ready")} label="Ready when" optional error={err(at("ready"))}
-            note={`One SELECT on the lookup's connection with :business_date, the date the source waits for (yesterday, ${APP_TIME_ZONE_LABEL}). No row: the pull waits, reads nothing and shows it in yellow; the next pull checks again. Such as SELECT TOP 1 1 FROM dbo.auth_log WHERE tran_date = :business_date. Left empty: each pull reads at once.`}>
+            note="One SELECT on the lookup's connection, written in full with its own dates. No row: the pull waits, reads nothing and shows it in yellow; the next pull checks again. Such as SELECT TOP 1 1 FROM dbo.auth_log WHERE tran_date = CAST(DATEADD(day, -1, GETDATE()) AS date). Left empty: each pull reads at once.">
             <Textarea id={at("ready")} rows={3} className="font-mono text-mono" value={l.ready ?? ""} spellCheck={false}
               onBlur={() => leave(at("ready"))} onChange={(e) => { const q = plainSql(e.target.value); set((x) => ({ ...x, ready: q.trim() ? q : undefined })); }} />
           </Field>

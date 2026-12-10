@@ -609,14 +609,15 @@ export async function pullSource(s: Scope, on: Tx): Promise<"pulled" | "paused" 
         outcome = { status: "nothing_new", error: null };
         return "pulled" as const;
       }
-      // a lookup whose data for the date the source waits for (yesterday, Asia/Jakarta) isn't there yet holds the pull
-      // before anything is read (owner, 9 Dec: rows skipped for want of it would be lost past the look back)
+      // a lookup whose Ready when finds no row holds the pull before anything is read (owner, 9 Dec: rows skipped for
+      // want of its data would be lost past the look back). The check carries its own dates (owner, 10 Dec); `date`
+      // (yesterday, Asia/Jakarta) is bound only in one that still names :business_date
       if (l.spec.lookups?.some((x) => x.ready !== undefined)) {
         lookups = runnerOf(l);
         const date = shiftDate(todayIn(new Date()), -1);
         const waiting = await lookups!.ready(date);
         if (waiting) {
-          outcome = { status: "waiting", error: lookupWaitingText(waiting, date) };
+          outcome = { status: "waiting", error: lookupWaitingText(waiting.name, waiting.dated ? date : undefined) };
           return "waiting" as const;
         }
       }

@@ -46,15 +46,17 @@ export const lookupTimeoutProblem = (n: number): string | null =>
 export const keysPlaceholders = (q: string): number =>
   q.split(/('(?:[^']|'')*')/).filter((_, i) => i % 2 === 0).join("''").match(/(?<!:):keys\b/g)?.length ?? 0;
 
-/** How often `:business_date` stands in the code of `q`, string literals left out: a lookup's Ready when names it. */
+/** How often `:business_date` stands in the code of `q`, string literals left out: a Ready when saved before 10 Dec may name it. */
 export const businessDatePlaceholders = (q: string): number =>
   q.split(/('(?:[^']|'')*')/).filter((_, i) => i % 2 === 0).join("''").match(/(?<!:):business_date\b/g)?.length ?? 0;
 /**
- * What a pull says while a lookup's data isn't there yet (owner, 9 Dec: its Ready when answered no row for the date the
- * source waits for): nothing was read, the next pull checks again.
+ * What a pull says while a lookup's data isn't there yet (owner, 9 Dec: its Ready when answered no row): nothing was
+ * read, the next pull checks again. `date` only for a check that still names `:business_date` (the date it was sent).
  */
-export const lookupWaitingText = (name: string, date: string) =>
-  `Waiting for lookup ${name}: its data for ${date} isn't there yet. Nothing was read; the next pull checks again.`;
+export const lookupWaitingText = (name: string, date?: string) =>
+  date === undefined
+    ? `Waiting for lookup ${name}: its Ready when check found no row yet. Nothing was read; the next pull checks again.`
+    : `Waiting for lookup ${name}: its data for ${date} isn't there yet. Nothing was read; the next pull checks again.`;
 
 /** Rows per lookup query for `engine` with `keyColumns` key columns: 500, fewer on SQL Server (2,100 parameters). */
 export function lookupBatchSize(engine: LookupEngine, keyColumns: number): number {
