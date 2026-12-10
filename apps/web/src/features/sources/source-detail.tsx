@@ -167,7 +167,7 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const own = !s.owner;
   const h = s.health;
   /** Why the viewer can't pull now, or null. */
-  const blocked = !mayDo(can, "connectSource") ? RUN_REASON : s.status === "paused" ? PAUSED_REASON : null;
+  const blocked = !mayDo(can, "pullSource") ? RUN_REASON : s.status === "paused" ? PAUSED_REASON : null;
   const date = s.kind === "db_snapshot" ? h?.businessDate : undefined;
   // Never published: nothing can be pulled (the API answers 400), so the page offers no Pull now at all.
   const pull = own && !!s.publishedVersion && (

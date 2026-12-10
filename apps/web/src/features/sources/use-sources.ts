@@ -26,7 +26,7 @@ export const RENAME_REASON = "Only a source admin of this space renames a source
 export const EDIT_REASON = "Only a source admin or a config maker of this space changes a source.";
 
 /** Why Pull now is off for a role other than source admin (AGENTS.md §10: every disabled action says why). */
-export const RUN_REASON = "Only a source admin of this space starts a pull.";
+export const RUN_REASON = "Only a member whose role may pull sources starts a pull.";
 
 /** The source as `spaceId` sees it (through a share: the published version only). A 404 is final (no retry). */
 export function useSource(spaceId: string, id: string, poll: number | false = false) {

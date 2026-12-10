@@ -111,7 +111,7 @@ test("Pull now: a source admin queues a run (pending, then a toast); an operator
   await page.goto(`/spaces/${ids.treasury}/sources/${ids.bifastIn}`);
   const pull = page.getByRole("button", { name: "Pull now", exact: true });
   await expect(pull).toHaveAttribute("aria-disabled", "true");
-  await expect(pull).toHaveAccessibleDescription("Only a source admin of this space starts a pull.");
+  await expect(pull).toHaveAccessibleDescription("Only a member whose role may pull sources starts a pull.");
 });
 
 test("a source shared from another space is read-only there (h); a space.view holder who is no member gets a 404", async ({ page, browser, baseURL }) => {

@@ -1065,3 +1065,7 @@ applies per space or in all spaces, replacing the two sections "In the app" / "I
 own permission, `monitoring.view`, in the Import group: a member whose role holds it sees Monitoring for the feeds that
 recons of their own spaces read (no feed settings, no connections; another feed is 404); `import.view` and a
 Superadmin see every feed. The seven built-in roles hold it (`drizzle/0109_monitoring_view.sql`).
+
+**Addendum, 10 Dec (owner).** Pull now is its own space permission, `source.pull` (before: part of `source.connect`),
+so an operations role can pull without creating sources or touching connections. Every role that held
+`source.connect` gets it (`drizzle/0110_source_pull.sql`); rolling a pull back stays with `source.connect`.

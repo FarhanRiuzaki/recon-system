@@ -37,8 +37,10 @@ export const SPACE_ACTION = {
   previewPosting: "recon.preview_posting",
   /** Approve or reject a recon or source version someone else made. */
   approveVersion: "version.approve",
-  /** Create and delete sources, their connection and credentials, read the server's catalog, pull now. */
+  /** Create and delete sources, their connection and credentials, read the server's catalog, roll a pull back. */
   connectSource: "source.connect",
+  /** Pull a source now (or check its folder, or take a date's snapshot), outside its schedule (owner, 10 Dec). */
+  pullSource: "source.pull",
   /** A source version's fields and mapping. */
   editSource: "source.edit",
   previewSource: "source.preview",
@@ -87,6 +89,7 @@ export const BUILT_IN_ROLE_ACTIONS = {
   previewPosting: ["space_admin", "config_maker", "config_checker"],
   approveVersion: ["config_checker"],
   connectSource: ["source_admin"],
+  pullSource: ["source_admin"],
   editSource: ["source_admin", "config_maker"],
   previewSource: ["source_admin", "config_maker", "config_checker"],
   shareSource: ["space_admin"],
@@ -156,7 +159,8 @@ export const SPACE_PERMISSION_TEXT: Record<SpacePermission, string> = {
   "version.approve": "Approve or reject a recon, source or report version someone else made",
   "source.edit": "Edit a source's fields and mapping and send them for approval",
   "source.preview": "Preview a source version's rows",
-  "source.connect": "Create and delete sources, set connections and credentials, pull now",
+  "source.connect": "Create and delete sources, set connections and credentials, roll back a pull",
+  "source.pull": "Pull a source now",
   "source.share": "Share a source with another space",
   "source.lookup_servers": "See which server a source lookup reads",
   "inbox.view": "See and download inbox files",

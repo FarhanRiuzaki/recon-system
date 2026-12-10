@@ -30,7 +30,7 @@ export const ingestController = () =>
     .post("/v1/spaces/:spaceId/sources/:sourceId/run", async (c) => {
       const b = await body(c, RunSourceBody);
       return runSourceNow(c.ctx, idParam(c.params.sourceId, "source"), b);
-    }, { guard: { space: SPACE_ACTION.connectSource } })
+    }, { guard: { space: SPACE_ACTION.pullSource } })
     /** Rolls back a watermark pull and every later one; the next pull, queued now, does it and reads those rows again. */
     .post("/v1/spaces/:spaceId/sources/:sourceId/pulls/:pullId/rollback", ({ ctx, params }) =>
       rollbackPull(ctx, idParam(params.sourceId, "source"), idParam(params.pullId, "pull")), { guard: { space: SPACE_ACTION.connectSource } });
