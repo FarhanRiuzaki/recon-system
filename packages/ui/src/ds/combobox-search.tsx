@@ -92,11 +92,15 @@ export function SearchCombobox(props: Single | Multiple) {
   // the list hangs on the page's top layer (a portal), under the field's box: a parent that clips (a flush panel's
   // rounded body, a dialog's scroll) can't cut it; it follows the field while the page or a parent scrolls or resizes
   const boxRef = useRef<HTMLDivElement>(null);
-  // after hydration only (deferred-overlay's way): the server's HTML keeps the list in place
-  const mounted = useSyncExternalStore(noSubscribe, () => true, () => false);
+  // after hydration only (deferred-overlay's way): the server's HTML keeps the list in place. Inside a dialog it stays
+  // in place too: on the body it would sit under the modal dialog, out of its reach for the pointer and for assistive
+  // technology (Add member showed no one). The first client render has no box yet; React reads this again after the
+  // commit and renders once more when the field turns out to be in a dialog.
+  const place = useSyncExternalStore<"server" | "inline" | "top">(noSubscribe, () => (boxRef.current?.closest('[role="dialog"]') ? "inline" : "top"), () => "server");
+  const mounted = place === "top";
   const listRef = useRef<HTMLUListElement>(null);
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || !mounted) return;
     const at = () => {
       // written to the list's style, not state: a scroll moves it without a render
       const r = boxRef.current?.getBoundingClientRect(), ul = listRef.current;
