@@ -12,6 +12,7 @@ import { isSuperadmin } from "@starterkit/shared/permissions";
 import { type BreakState, type ItemStatus, type Resolution } from "@starterkit/shared/recon";
 import { DEFAULT_CHAIN, TRIGGERS } from "@starterkit/shared/workflows";
 import { CURRENCY_EXPONENT, DEBIT_CODES, directionOf } from "@starterkit/shared/sources";
+import { mayDo } from "@starterkit/shared/spaces";
 import { formatMinor } from "@starterkit/ui/lib/format";
 import { and, desc, eq, exists, ilike, inArray, isNotNull, isNull, ne, notInArray, or, sql } from "drizzle-orm";
 import type { InTx } from "../../kernel/db";
@@ -172,7 +173,7 @@ export function breakDetail(ctx: Ctx, id: string, now = new Date()): Promise<Bre
     const names = new Map(people.length ? (await tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, people))).map((u) => [u.id, u.name]) : []);
     const name = x.assigneeId ? names.get(x.assigneeId) ?? null : null;
     const today = todayIn(now);
-    const seesPayload = ctx.perms.has("integration.view") || !!ctx.space?.roles.includes("space_admin");
+    const seesPayload = ctx.perms.has("integration.view") || (!!ctx.space && mayDo(ctx.space.can, "viewPostingPayload"));
     return {
       item: plain(item!, live), recon: {
         id: x.configId, name: c?.name ?? "Recon", sides, posts: postsUnmatch(live),
@@ -221,7 +222,7 @@ export function candidatePage(ctx: Ctx, id: string, q: BreakCandidateQuery): Pro
 }
 
 /** A space admin, reviewer or Superadmin: works anyone's break, decides break requests. */
-export const isLead = (ctx: Ctx) => isSuperadmin(ctx.user.roles) || ctx.space!.roles.some((r) => r === "space_admin" || r === "reviewer");
+export const isLead = (ctx: Ctx) => isSuperadmin(ctx.user.roles) || mayDo(ctx.space!.can, "assign");
 /** Whoever has the break, or a lead; else 403. */
 export function mayTouch(ctx: Ctx, x: { assigneeId: string | null }) {
   if (!isLead(ctx) && x.assigneeId !== ctx.user.id) throw new ApiError("forbidden", "Take this item first: only whoever has it resolves it.");

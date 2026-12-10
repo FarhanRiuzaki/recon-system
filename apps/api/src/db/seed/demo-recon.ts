@@ -10,7 +10,6 @@ import { ConnectorSpec } from "@starterkit/shared/contracts/integrations";
 import { ReconApprovalSpec, ReconSpec } from "@starterkit/shared/contracts/recon";
 import { SourceSpec } from "@starterkit/shared/contracts/sources";
 import { ChainSpec } from "@starterkit/shared/contracts/workflows";
-import type { SpaceRole } from "@starterkit/shared/spaces";
 import { and, asc, eq, getTableColumns, inArray, isNull } from "drizzle-orm";
 import type { InTx, Tx } from "../../kernel/db";
 import { log } from "../../kernel/log";
@@ -23,7 +22,7 @@ import { makeCalendar, previousBusinessDay, recountDays, records, sourceCursors,
 import { connectors, connectorVersions } from "../../modules/integrations";
 import { reconCategories, reconConfigs, reconConfigVersions, reconSourceUses, usedFields } from "../../modules/recon";
 import { sources, sourceVersions } from "../../modules/sources";
-import { spaceMembers, spaces, withSpace } from "../../modules/spaces";
+import { spaceAccessOf, spaceMembers, spaces, withSpace } from "../../modules/spaces";
 import { users } from "../../modules/users";
 
 const DAY = 86_400_000;
@@ -115,8 +114,7 @@ const PASSES = [
 /** A signed-in actor as a request would carry it (the breaks' functions take a Ctx); no session row is made. */
 async function actor(db: Tx, spaceId: string, userId: string): Promise<Ctx> {
   const [u] = await db.select({ ...getTableColumns(users), roles: rolesOf(users.id), connected: providersOf(users.id), perms: permsOf(users.id) }).from(users).where(eq(users.id, userId));
-  const roles = (await db.select({ role: spaceMembers.role }).from(spaceMembers).where(and(eq(spaceMembers.spaceId, spaceId), eq(spaceMembers.userId, userId)))).map((r) => r.role as SpaceRole);
-  return { user: toUserRow(u!), sid: "demo-seed", perms: new Set(u!.perms), reauthFresh: false, client: { ip: "127.0.0.1", ua: "demo seed" }, requestId: Bun.randomUUIDv7(), space: { id: spaceId, roles } };
+  return { user: toUserRow(u!), sid: "demo-seed", perms: new Set(u!.perms), reauthFresh: false, client: { ip: "127.0.0.1", ua: "demo seed" }, requestId: Bun.randomUUIDv7(), space: { id: spaceId, ...await spaceAccessOf(db, userId, spaceId) } };
 }
 
 /**

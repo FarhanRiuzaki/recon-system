@@ -1,0 +1,26 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SpaceRoleDto",
+  "type": "object",
+  "properties": {
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{2,40}$"
+    },
+    "name": {
+      "type": "string"
+    },
+    "can": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "key",
+    "name",
+    "can"
+  ],
+  "additionalProperties": false
+}

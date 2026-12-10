@@ -2,7 +2,7 @@
 
 // The open draft's two endings, asked with their impact (the recon's page and its setup share them): discard a live
 // recon's draft (its version keeps running), or delete a draft recon nobody submitted.
-import { mayDo } from "@starterkit/shared/spaces";
+import { mayDo, type SpaceCan } from "@starterkit/shared/spaces";
 import { useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { toast } from "@starterkit/ui/ui/toast";
@@ -15,15 +15,15 @@ import { discardConfirm } from "./discard-dialog";
 import { reconApi, reconHref, reconsHref } from "./use-recons";
 
 /** A recon nobody submitted (DELETE …/recons/{id} takes it), for a config maker or a space admin. */
-export const discardable = (r: ReconDto, roles: readonly string[]) =>
-  mayDo(roles, "deleteRecon") && r.publishedVersion === null && !!r.draft && !r.draft.submitterId && !r.draft.reviewComment;
+export const discardable = (r: ReconDto, can: readonly SpaceCan[]) =>
+  mayDo(can, "deleteRecon") && r.publishedVersion === null && !!r.draft && !r.draft.submitterId && !r.draft.reviewComment;
 
 /** The ⋯ items that end an open draft: "Discard draft vN" (a live recon's) and "Delete draft recon" (one never submitted). */
-export function useDraftEndings(spaceId: string, r: ReconDto | undefined, roles: readonly string[]): HeaderAction[] {
+export function useDraftEndings(spaceId: string, r: ReconDto | undefined, can: readonly SpaceCan[]): HeaderAction[] {
   const qc = useQueryClient();
   const router = useRouter();
   if (!r) return [];
-  const maker = mayDo(roles, "editRecon");
+  const maker = mayDo(can, "editRecon");
   const out: HeaderAction[] = [];
   if (maker && r.draft?.status === "draft" && r.published) {
     const v = r.draft.version, live = r.published.version;
@@ -42,7 +42,7 @@ export function useDraftEndings(spaceId: string, r: ReconDto | undefined, roles:
     };
     out.push({ label: `Discard draft v${v}`, destructive: true, confirm });
   }
-  if (discardable(r, roles)) {
+  if (discardable(r, can)) {
     out.push({ label: "Delete draft recon", destructive: true, confirm: discardConfirm(r.name, async () => {
       await api(reconApi(spaceId, r.id), { method: "DELETE" });
       toast(`Deleted the draft recon ${r.name}.`);

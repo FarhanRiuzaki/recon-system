@@ -10,8 +10,9 @@ import { SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { Select } from "@starterkit/ui/ui/select";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { Page } from "@starterkit/shared/contracts/common";
-import type { SpaceRole, SpaceRowDto } from "@starterkit/shared/contracts/spaces";
+import type { SpaceRowDto } from "@starterkit/shared/contracts/spaces";
 import { RoleChecklist } from "@/components/role-checklist";
+import { useSpaceRoleOptions } from "@/lib/client/use-space-role-options";
 import { api, errorText } from "@/lib/client/api";
 import { spaceOptions, SPACES_KEY } from "@/lib/shared/queries";
 import { membershipProblems } from "@/lib/shared/membership";
@@ -29,10 +30,12 @@ export function AddToSpaceDialog({ user, joined, onClose, returnFocus }: {
   const all = useQuery({ queryKey: key, queryFn: () => api<Page<SpaceRowDto>>(url) });
   const open = all.data?.items.filter((s) => !joined.includes(s.id)) ?? [];
   const [spaceId, setSpaceId] = useState("");
-  const [roles, setRoles] = useState<SpaceRole[]>([]);
+  const [roles, setRoles] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const space = open.find((s) => s.id === spaceId);
+  // the roles are the same in every space (the Roles page); any space the actor may open answers them
+  const roleOptions = useSpaceRoleOptions(space?.id ?? open[0]?.id).data;
   // the same rule and words as Add member on a space's page: the submit stays on, a press says what is missing
   const [tried, setTried] = useState(false);
   const problems = tried ? membershipProblems({ target: space, roles }, "space") : null;
@@ -77,7 +80,7 @@ export function AddToSpaceDialog({ user, joined, onClose, returnFocus }: {
                 Couldn&apos;t load the spaces. <button type="button" className="underline" onClick={() => void all.refetch()}>Try again</button>
               </p>
             )}
-            <RoleChecklist legend={space ? `Roles in ${space.name}` : "Roles"} value={roles} onChange={setRoles} canSourceAdmin lockedSpaceAdmin={false} />
+            <RoleChecklist legend={space ? `Roles in ${space.name}` : "Roles"} options={roleOptions} value={roles} onChange={setRoles} canSourceAdmin lockedSpaceAdmin={false} />
             {problems?.roles && <p role="alert" className="text-body-sm text-down-ink">{problems.roles}</p>}
             {error && <p role="alert" className="text-body-sm text-down-ink">{error}</p>}
           </fieldset>

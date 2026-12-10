@@ -8,6 +8,7 @@
 import type { Page } from "@starterkit/shared/contracts/common";
 import type { SignoffBody, SignoffListQuery, SignoffResultDto, SignoffRowDto } from "@starterkit/shared/contracts/recon";
 import { isSuperadmin } from "@starterkit/shared/permissions";
+import { mayDo } from "@starterkit/shared/spaces";
 import { formatDate } from "@starterkit/ui/lib/format";
 import { and, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { InTx } from "../../kernel/db";
@@ -56,7 +57,7 @@ async function resolvedThatDay(tx: InTx, spaceId: string, configId: string, date
 }
 
 type Day = { stage: SignoffRowDto["stage"]; preparedBy: string | null; pending: number };
-const lead = (ctx: Ctx) => isSuperadmin(ctx.user.roles) || ctx.space!.roles.some((r) => r === "space_admin" || r === "reviewer");
+const lead = (ctx: Ctx) => isSuperadmin(ctx.user.roles) || mayDo(ctx.space!.can, "assign");
 
 /** Why the caller can't take the day's next step, or null (`resolved`: they resolved an item of that day). */
 function nextBlocked(ctx: Ctx, d: Day, resolved: boolean): string | null {

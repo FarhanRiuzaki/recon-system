@@ -4,7 +4,7 @@ import type { Page } from "@starterkit/shared/contracts/common";
 import type { SourceDto, SourceFileDto, SourceRowDto, SourceSnapshotDto } from "@starterkit/shared/contracts/sources";
 import { PERMISSIONS } from "@starterkit/shared/permissions";
 import { DEMO_ACCESS, seedDemo } from "../../src/db/seed/demo";
-import { SPACE_ROLES } from "@starterkit/shared/spaces";
+import { builtInPermissions, SPACE_ROLES } from "@starterkit/shared/spaces";
 import { LOCAL_ROLES, PEOPLE_ROLES, seedLocal } from "../../src/db/seed/local";
 import { seedSystem } from "../../src/db/seed/system";
 import { decryptSecret } from "../../src/kernel/crypto";
@@ -41,7 +41,7 @@ beforeEach(truncateAll);
 describe("seedSystem", () => {
   it("the role seeder adds Maker and Approver; the user seeder adds the default maker and approver only with their password keys, once", async () => {
     await seedSystem(db, {});
-    expect((await db.select({ name: roles.name }).from(roles).orderBy(roles.name)).map((r) => r.name)).toEqual(["Approver", "Maker", "Open API admin", "Open API operator", "Superadmin"]);
+    expect((await db.select({ name: roles.name }).from(roles).orderBy(roles.name)).map((r) => r.name)).toEqual(["Approver", "Config checker", "Config maker", "Maker", "Open API admin", "Open API operator", "Operator", "Reviewer", "Source admin", "Space admin", "Superadmin", "Viewer"]);
     expect(await userCount()).toBe(0);
     const env = { SEED_MAKER_PASSWORD: "Maker-Password-1!", SEED_APPROVER_PASSWORD: "Approver-Password-1!" };
     await seedSystem(db, env);
@@ -61,10 +61,18 @@ describe("seedSystem", () => {
       // Admin: every permission but role.* and permission.*, so a new module's permissions come with it on a fresh install.
       // owner, 22 Nov: only these three; Admin and Viewer are the demo seed's (DEMO_ROLES)
       ["Approver", false, ["audit.view", "user.view"]],
+      ["Config checker", false, builtInPermissions("config_checker").sort()],
+      ["Config maker", false, builtInPermissions("config_maker").sort()],
       ["Maker", false, ["audit.view", "user.view"]],
       ["Open API admin", false, ["integration.debug", "integration.manage", "integration.view"]],
       ["Open API operator", false, ["integration.debug", "integration.view"]],
+      // the seven built-in space roles (DEC-071), each with what the fixed role could do before
+      ["Operator", false, builtInPermissions("operator").sort()],
+      ["Reviewer", false, builtInPermissions("reviewer").sort()],
+      ["Source admin", false, builtInPermissions("source_admin").sort()],
+      ["Space admin", false, builtInPermissions("space_admin").sort()],
       ["Superadmin", true, [...PERMISSIONS].sort()],
+      ["Viewer", false, builtInPermissions("viewer").sort()],
     ]);
     expect(first.users).toHaveLength(1);
     expect(first.users[0]).toMatchObject({ name: "Seed Owner", email: "Owner@Example.test", username: "owner", isActive: true, roles: ["Superadmin"] });

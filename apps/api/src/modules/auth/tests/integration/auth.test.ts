@@ -686,7 +686,8 @@ describe("GET /v1/auth/context", () => {
     expect(body.permissions).toEqual([...PERMISSIONS]);
     expect(body.user).toMatchObject({ username: "superadmin", roles: ["Superadmin"], twoFactorEnabled: false });
     expect(Object.keys(body.user)).not.toContain("passwordHash");
-    expect((await (await context(await signIn("viewer"))).json()).permissions).toEqual(["user.view", "audit.view"]);
+    // the demo's Viewer is the built-in Viewer role too: its space permissions are listed (they act only through a membership, DEC-071)
+    expect((await (await context(await signIn("viewer"))).json()).permissions).toEqual(["user.view", "audit.view", "inbox.view", "report.view"]);
     expect((await context()).status).toBe(401);
   });
 });

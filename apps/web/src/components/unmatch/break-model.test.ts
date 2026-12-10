@@ -1,3 +1,4 @@
+import { builtInCan } from "@starterkit/shared/spaces";
 import { describe, expect, it } from "vitest";
 import type { BreakDetailDto, BreakItemDto } from "@starterkit/shared/contracts/breaks";
 import { amountDelta, candidateState, checkedAgain, checkChip, combined, sidesOf, compareRows, counterpartOf, dayDelta, findToggled, picksAfter, recheckText, routeBlocked, routeText, routeWarning, settleActions, takeText, workAccess, workView } from "./break-model";
@@ -201,13 +202,13 @@ describe("workView: the Unmatch item page and Operation result's Explain offer t
     item: item(), recon: recon(), state: "new", assignee: null, ageDays: 0, resolution: null, matchedWith: [], proposed: null, request: null,
     actions: [], posting: null, seesPayload: false, ...o,
   });
-  const op = { user: { id: "u1", roles: [] }, roles: ["operator"], picked: new Map<string, BreakItemDto>() };
-  const lead = { ...op, roles: ["reviewer"] };
+  const op = { user: { id: "u1", roles: [] }, can: builtInCan("operator"), picked: new Map<string, BreakItemDto>() };
+  const lead = { ...op, can: builtInCan("reviewer") };
   it("an open item: the settle actions, keys and blocked reasons, are the item page's (settleActions on workAccess)", () => {
     const b = detail({ proposed: { item: item({ id: "b1", side: "b" }), pass: 2, available: true } });
     for (const who of [op, lead]) {
       const v = workView(b, who);
-      const page = settleActions({ recon: b.recon, access: workAccess({ lead: who === lead, operator: !who.roles.includes("reviewer"), mine: false, assignee: null, open: true, pending: false }), target: { kind: "proposed" } });
+      const page = settleActions({ recon: b.recon, access: workAccess({ lead: who === lead, operator: who !== lead, mine: false, assignee: null, open: true, pending: false }), target: { kind: "proposed" } });
       expect(v.settle.map((s) => [s.key, s.blocked, s.primary])).toEqual(page.map((s) => [s.key, s.blocked, s.primary]));
     }
     expect(workView(b, op).settle.every((s) => s.blocked === "Take this item first.")).toBe(true);

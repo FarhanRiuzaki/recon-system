@@ -30,7 +30,7 @@ export function joinedSpaces(page: Page<UserSpaceDto> | undefined): string[] | n
 
 const COLUMNS: Column<UserSpaceDto>[] = [
   { key: "name", header: "Space", mobile: "title", cell: (s) => <Link href={`/spaces/${encodeURIComponent(s.spaceId)}/members`} className="text-fg underline-offset-2 hover:underline">{s.name}</Link> },
-  { key: "roles", header: "Roles in this space", mobile: "meta", cell: (s) => <SpaceRoleChips roles={s.roles} /> },
+  { key: "roles", header: "Roles in this space", mobile: "meta", cell: (s) => <SpaceRoleChips roles={s.roles} names={s.roleNames} /> },
   { key: "status", header: "Status", mobile: "meta", cell: (s) => (s.status === "active" ? <StatusChip health={statusTone("active")} label="Active" /> : <StatusChip health={statusTone("archived")} label="Archived" />) },
 ];
 

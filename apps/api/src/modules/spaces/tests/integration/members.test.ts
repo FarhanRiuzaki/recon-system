@@ -24,10 +24,10 @@ describe("spaces tables", () => {
     expect(errno(e)).toBe("23505");
   });
 
-  it("a member row takes each of the seven roles and nothing else", async () => {
+  it("a member row takes a role of the Roles page by its key (the seven built-in ones among them) and nothing else", async () => {
     await db.insert(spaceMembers).values(SPACE_ROLES.map((role) => ({ spaceId: S, userId: u1, role })));
     const e = await db.insert(spaceMembers).values({ spaceId: S, userId: u2, role: "admin" }).catch((e: unknown) => e);
-    expect(errno(e)).toBe("23514");
+    expect(errno(e)).toBe("23503"); // space_members_role_fkey → roles.key
   });
 });
 

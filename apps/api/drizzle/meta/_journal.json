@@ -757,6 +757,13 @@
       "when": 1796791475745,
       "tag": "0107_source_read_between",
       "breakpoints": true
+    },
+    {
+      "idx": 108,
+      "version": "7",
+      "when": 1796900103684,
+      "tag": "0108_space_member_roles",
+      "breakpoints": true
     }
   ]
 }

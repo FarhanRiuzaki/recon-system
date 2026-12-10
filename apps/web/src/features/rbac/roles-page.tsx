@@ -51,6 +51,7 @@ export function RolesPage() {
     { key: "users", header: "Users", sortable: true, cell: (r) => (can("user.view") && r.userCount > 0
       ? <Link href={`/users?role=${encodeURIComponent(r.name)}`} className="text-fg hover:underline">{plural(r.userCount, "user", "users")}</Link>
       : plural(r.userCount, "user", "users")) },
+    { key: "members", header: "In spaces", cell: (r) => (r.memberCount > 0 ? plural(r.memberCount, "member", "members") : <span className="text-fg-3">None</span>) },
   ];
 
   async function create() {

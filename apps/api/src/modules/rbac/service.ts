@@ -14,6 +14,7 @@ import { xactLock } from "../../kernel/locks";
 import { countN, facetOf, likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity } from "../audit";
 import { actorPermissions, type Ctx } from "../auth";
+import { spaceMembers } from "../spaces";
 import { checkPermissionGrant, checkRoleChange, inCatalogOrder, permissionDelta } from "./rules";
 import { permissions, rolePermissions, roles, userRoles } from "./schema";
 
@@ -37,9 +38,12 @@ function roleSelect(tx: Tx) {
     n: sql<number>`count(*)::int`.as("perm_count"),
   }).from(rolePermissions).innerJoin(permissions, eq(permissions.name, rolePermissions.permission)).groupBy(rolePermissions.roleId).as("rp");
   const userCount = sql<number>`coalesce(${uc.n}, 0)`;
+  // the people who hold the role in a space (Members), each counted once however many spaces
+  const mc = tx.select({ role: spaceMembers.role, n: sql<number>`count(distinct ${spaceMembers.userId})::int`.as("members") }).from(spaceMembers).groupBy(spaceMembers.role).as("mc");
+  const memberCount = sql<number>`coalesce(${mc.n}, 0)`;
   return {
-    rows: tx.select({ id: roles.id, name: roles.name, locked: roles.locked, permissions: sql<string[]>`coalesce(${rp.perms}, '{}')`, userCount })
-      .from(roles).leftJoin(uc, eq(uc.roleId, roles.id)).leftJoin(rp, eq(rp.roleId, roles.id)).$dynamic(),
+    rows: tx.select({ id: roles.id, key: roles.key, name: roles.name, locked: roles.locked, permissions: sql<string[]>`coalesce(${rp.perms}, '{}')`, userCount, memberCount })
+      .from(roles).leftJoin(uc, eq(uc.roleId, roles.id)).leftJoin(rp, eq(rp.roleId, roles.id)).leftJoin(mc, eq(mc.role, roles.key)).$dynamic(),
     sorts: { name: sql`lower(${roles.name})`, permissions: sql`coalesce(${rp.n}, 0)`, users: userCount },
   };
 }
@@ -125,7 +129,7 @@ export async function createRole(ctx: Ctx, b: CreateRoleBody): Promise<RoleDto> 
     }
     const id = Bun.randomUUIDv7();
     try {
-      await tx.insert(roles).values({ id, name: b.name });
+      await tx.insert(roles).values({ id, name: b.name, key: id });
     } catch (e) {
       throw isUniqueViolation(e) ? DUPLICATE() : e; // the only unique key a new id can hit is lower(name)
     }
@@ -136,8 +140,8 @@ export async function createRole(ctx: Ctx, b: CreateRoleBody): Promise<RoleDto> 
 }
 
 /** Locks role `id` for the transaction; its row, or 404. */
-async function lockRole(tx: Tx, id: string): Promise<{ id: string; name: string; locked: boolean }> {
-  const [r] = await tx.select({ id: roles.id, name: roles.name, locked: roles.locked }).from(roles).where(eq(roles.id, id)).for("update");
+async function lockRole(tx: Tx, id: string): Promise<{ id: string; key: string; name: string; locked: boolean }> {
+  const [r] = await tx.select({ id: roles.id, key: roles.key, name: roles.name, locked: roles.locked }).from(roles).where(eq(roles.id, id)).for("update");
   if (!r) throw notFound("role");
   return r;
 }
@@ -183,12 +187,12 @@ export async function updateRole(ctx: Ctx, id: string, b: UpdateRoleBody): Promi
   });
 }
 
-/** Deletes a role nobody holds; Superadmin is locked. */
+/** Deletes a role nobody holds, on the Users page or as a member of a space; Superadmin is locked. */
 export async function deleteRole(ctx: Ctx, id: string): Promise<void> {
   await db.transaction(async (tx) => {
     // The lock also holds back a concurrent assignment (its foreign key check needs a share lock on this row).
     const r = await lockRole(tx, id);
-    const stop = checkRoleChange(r, "delete", await tx.$count(userRoles, eq(userRoles.roleId, id)));
+    const stop = checkRoleChange(r, "delete", await tx.$count(userRoles, eq(userRoles.roleId, id)) + await tx.$count(spaceMembers, eq(spaceMembers.role, r.key)));
     if (stop) throw new ApiError(stop);
     const perms = (await tx.select({ p: rolePermissions.permission }).from(rolePermissions)
       .innerJoin(permissions, eq(permissions.name, rolePermissions.permission)).where(eq(rolePermissions.roleId, id)).orderBy(permissions.position)).map((x) => x.p);

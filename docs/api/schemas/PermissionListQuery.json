@@ -52,7 +52,15 @@
             "workflow",
             "integration",
             "import",
-            "recon_category"
+            "recon_category",
+            "unmatch",
+            "recon",
+            "version",
+            "source",
+            "inbox",
+            "report",
+            "member",
+            "approval_rule"
           ]
         },
         {
@@ -70,7 +78,15 @@
               "workflow",
               "integration",
               "import",
-              "recon_category"
+              "recon_category",
+              "unmatch",
+              "recon",
+              "version",
+              "source",
+              "inbox",
+              "report",
+              "member",
+              "approval_rule"
             ]
           }
         }

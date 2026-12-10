@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { fileNameOf, PDF_ROWS_MAX, REPORT_RANGE_MAX_DAYS, XLSX_ROWS_MAX } from "./reports";
-import { mayDo } from "./spaces";
+import { builtInCan, mayDo, type SpaceRole } from "./spaces";
 
 const t = { recon: "KSEI vs Core", template: "Daily recap", from: "2026-11-01", to: "2026-11-24" };
 
@@ -14,9 +14,9 @@ describe("report limits and file names", () => {
 });
 
 describe("report permissions", () => {
-  it("full customer data is for a space admin, a reviewer and a config checker", () => {
-    expect(["space_admin", "reviewer", "config_checker", "operator", "config_maker", "viewer"].map((r) => mayDo([r as never], "downloadFullReports"))).toEqual([true, true, true, false, false, false]);
-    expect(mayDo(["viewer"], "viewReports")).toBe(true);
-    expect(mayDo(["operator"], "editReports")).toBe(false);
+  it("as seeded, full customer data is for a space admin, a reviewer and a config checker", () => {
+    expect(["space_admin", "reviewer", "config_checker", "operator", "config_maker", "viewer"].map((r) => mayDo(builtInCan(r as SpaceRole), "downloadFullReports"))).toEqual([true, true, true, false, false, false]);
+    expect(mayDo(builtInCan("viewer"), "viewReports")).toBe(true);
+    expect(mayDo(builtInCan("operator"), "editReports")).toBe(false);
   });
 });

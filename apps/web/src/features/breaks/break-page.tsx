@@ -45,7 +45,7 @@ export function BreakPage({ spaceId, id }: { spaceId: string; id: string }) {
   const q = useQuery({ queryKey: d.key, queryFn: () => api<BreakDetailDto>(d.url), retry: retryUnlessNotFound,
     refetchInterval: (x) => postingPollMs(x.state.data?.actions.map((a) => a.status) ?? []) || (x.state.data?.request?.status === "pending" ? LIVE_POLL_MS : false) });
   const rolesQ = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) });
-  const roles = rolesQ.data?.roles ?? [];
+  const can = rolesQ.data?.can ?? [];
   const skeleton = useDelayedFlag(!q.data && !q.error);
   const [today] = useState(() => appDate(Date.now())); // read once: a render stays pure
   const b = q.data;
@@ -56,7 +56,7 @@ export function BreakPage({ spaceId, id }: { spaceId: string; id: string }) {
   if (q.error && !b) return <div className="grid gap-section"><PageHeader title="Unmatch item" /><Panel><Failure title="Couldn't load this item" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel></div>;
   if (!b || skeleton) return <LoadingShape sections={BREAK_SHAPE} shown={skeleton} />;
 
-  const v = workView(b, { user, roles, picked: u.picked });
+  const v = workView(b, { user, can, picked: u.picked });
   const { open, mine, pending } = v;
   const side = (s: "a" | "b") => b.recon.sides[s === "a" ? 0 : 1];
   const other = side(b.item.side === "a" ? "b" : "a");

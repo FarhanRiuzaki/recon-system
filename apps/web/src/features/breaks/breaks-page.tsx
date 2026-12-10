@@ -77,9 +77,9 @@ export function BreaksPage({ spaceId }: { spaceId: string }) {
   const pickedRecons = selectionValues(f.recon);
   // one recon is the picker's value; several (an older link or saved view) show as their count until one is picked
   const reconValue = pickedRecons.length > 1 ? MANY : pickedRecons[0] ?? "";
-  const roles = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) }).data?.roles ?? [];
-  const canAssign = mayDo(roles, "assign");
-  const canWork = mayDo(roles, "work");
+  const can = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) }).data?.can ?? [];
+  const canAssign = mayDo(can, "assign");
+  const canWork = mayDo(can, "work");
   // selection belongs to the rows on screen: another page, size, sort or filter starts empty
   const shown = `${f.page}|${f.pageSize}|${f.sort}|${t.filterQuery}`;
   const [selected, setSelected] = useState<ReadonlySet<string>>(new Set());

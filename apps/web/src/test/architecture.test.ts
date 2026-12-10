@@ -376,16 +376,12 @@ const brandViolations = (fs: F[]) => fs.filter(({ r, src }) => r !== BRAND_HOME 
  */
 const SPACE_ROLE_LITERAL = /["'`](space_admin|source_admin|config_maker|config_checker|operator|reviewer|viewer)["'`]/g;
 const SPACE_ROLE_LITERAL_ALLOWED: Record<string, string> = {
-  [`${WEB}features/spaces/members-page.tsx space_admin`]: "the last active space admin can't be removed (LAST_SPACE_ADMIN), the API's 409",
-  [`${WEB}features/spaces/members-page.tsx source_admin`]: "only an app admin removes a source admin (SOURCE_ADMIN_REASON), the API's 403",
-  [`${WEB}components/role-checklist.tsx space_admin`]: "the last space admin's role is locked (LAST_SPACE_ADMIN)",
-  [`${WEB}components/role-checklist.tsx source_admin`]: "only an app admin grants or removes source admin (SOURCE_ADMIN_REASON)",
   [`${WEB}features/approvals/levels-editor.tsx reviewer`]: "a new approval group's default approvers: data the user edits, not a permission check",
 };
 const spaceRoleLiteralHits = (fs: F[]) => fs
   .filter(({ r }) => /\.tsx?$/.test(r) && !/\.test\.tsx?$/.test(r) && [`${WEB}features/`, `${WEB}components/`, `${WEB}app/`].some((p) => r.startsWith(p)) && !r.startsWith(`${WEB}features/ds/`))
   .flatMap(({ r, src }) => strip(src).split("\n").flatMap((l, i) => [...l.matchAll(SPACE_ROLE_LITERAL)].map((m) => ({ key: `${r} ${m[1]}`, at: `${r}:${i + 1} "${m[1]}"` }))));
-const spaceRoleLiteralViolations = (fs: F[]) => spaceRoleLiteralHits(fs).filter((h) => !(h.key in SPACE_ROLE_LITERAL_ALLOWED)).map((h) => `${h.at}: use mayDo(roles, <SpaceAction>)`);
+const spaceRoleLiteralViolations = (fs: F[]) => spaceRoleLiteralHits(fs).filter((h) => !(h.key in SPACE_ROLE_LITERAL_ALLOWED)).map((h) => `${h.at}: use mayDo(can, <SpaceAction>)`);
 
 function pageGuardViolations(fs: F[]): string[] {
   return fs.filter(({ r }) => r.startsWith(`${WEB}app/(main)/`) && r.endsWith("/page.tsx")).flatMap(({ r, src }) => {
@@ -938,14 +934,14 @@ import { INTENTS } from "@starterkit/ui/ds";\nimport x from "bunyan";`),
       f(`${WEB}features/x/a.tsx`, `const canAssign = roles.some((r) => r === "space_admin" || r === 'reviewer');`),
       f(`${WEB}components/x/b.ts`, "const op = roles.includes(`operator`);"),
       f(`${WEB}app/(main)/x/page.tsx`, `const canManage = space.roles.includes("space_admin");`),
-      f(`${WEB}features/x/c.tsx`, `const ok = mayDo(roles, "assign"); const l = ROLE_LABEL[r]; // "reviewer" in a comment`),
+      f(`${WEB}features/x/c.tsx`, `const ok = mayDo(can, "assign"); const l = ROLE_LABEL[r]; // "reviewer" in a comment`),
       f(`${WEB}features/ds/d.tsx`, `const [role] = useState("viewer");`),
       f(`${WEB}features/x/e.test.ts`, `expect(mayDo(["operator"], "work")).toBe(true);`),
-      f(`${WEB}features/spaces/members-page.tsx`, `const activeAdmin = (m) => m.active && m.roles.includes("space_admin"); const x = m.roles.includes("operator");`),
+      f(`${WEB}features/approvals/levels-editor.tsx`, `const fresh = { spaceRoles: ["reviewer"] }; const x = m.roles.includes("operator");`),
     ])).toEqual([
-      `${WEB}features/x/a.tsx:1 "space_admin": use mayDo(roles, <SpaceAction>)`, `${WEB}features/x/a.tsx:1 "reviewer": use mayDo(roles, <SpaceAction>)`,
-      `${WEB}components/x/b.ts:1 "operator": use mayDo(roles, <SpaceAction>)`, `${WEB}app/(main)/x/page.tsx:1 "space_admin": use mayDo(roles, <SpaceAction>)`,
-      `${WEB}features/spaces/members-page.tsx:1 "operator": use mayDo(roles, <SpaceAction>)`,
+      `${WEB}features/x/a.tsx:1 "space_admin": use mayDo(can, <SpaceAction>)`, `${WEB}features/x/a.tsx:1 "reviewer": use mayDo(can, <SpaceAction>)`,
+      `${WEB}components/x/b.ts:1 "operator": use mayDo(can, <SpaceAction>)`, `${WEB}app/(main)/x/page.tsx:1 "space_admin": use mayDo(can, <SpaceAction>)`,
+      `${WEB}features/approvals/levels-editor.tsx:1 "operator": use mayDo(can, <SpaceAction>)`,
     ]);
   });
 

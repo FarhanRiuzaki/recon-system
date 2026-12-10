@@ -18,7 +18,7 @@ import { withCounts } from "@/lib/shared/table-state";
 import { FILE_LEGEND, fileColumns, MAKE_REASON as GENERATE_REASON } from "./report-columns";
 import { STATUS_LABEL } from "./report-text";
 import { ReportsTabs } from "./reports-tabs";
-import { useReportActions, useSpaceRoles } from "./use-reports";
+import { useReportActions, useSpaceCan } from "./use-reports";
 
 const GenerateDialog = dynamic(() => import("./generate-dialog").then((m) => m.GenerateDialog), { ssr: false });
 const FILTER_DEFAULTS: ReportFileFilters = { final: "", status: "", madeBy: "", recon: "", template: "", run: "" };
@@ -31,8 +31,8 @@ const pollWhileMaking = (rows: readonly ReportFileDto[]) => (rows.some((f) => f.
 export function ReportsPage({ spaceId }: { spaceId: string }) {
   const t = useTableQuery<ReportFileDto, ReportFileFilters>(useMemo(() => REPORT_FILES(spaceId), [spaceId]), true, pollWhileMaking);
   const { retry } = useReportActions(spaceId);
-  const roles = useSpaceRoles(spaceId);
-  const can = mayDo(roles, "generateReports"), full = mayDo(roles, "downloadFullReports");
+  const held = useSpaceCan(spaceId);
+  const can = mayDo(held, "generateReports"), full = mayDo(held, "downloadFullReports");
   const columns = useMemo(() => fileColumns(spaceId, (id) => void retry(id).then(() => toast("Making the report again.")).catch((e) => toast.error(errorText(e))), { full, generate: can }), [spaceId, retry, full, can]);
   const [open, setOpen] = useState(false);
   const filtered = !!(t.state.final || t.state.status || t.state.madeBy || t.state.recon || t.state.template || t.state.run);

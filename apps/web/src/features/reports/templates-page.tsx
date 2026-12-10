@@ -16,7 +16,7 @@ import { REPORT_TEMPLATES, type ReportTemplateFilters } from "@/lib/shared/queri
 import { templateColumns } from "./report-columns";
 import { NEW_TEMPLATE_REASON } from "./report-text";
 import { ReportsTabs } from "./reports-tabs";
-import { reportsHref, useSpaceRoles } from "./use-reports";
+import { reportsHref, useSpaceCan } from "./use-reports";
 
 const DEFAULTS: ReportTemplateFilters = { q: "", recon: "" };
 const FIELDS = [{ key: "q", label: "Search" }] as const;
@@ -25,7 +25,7 @@ const FIELDS = [{ key: "q", label: "Search" }] as const;
 export function TemplatesPage({ spaceId }: { spaceId: string }) {
   const t = useTableQuery<ReportTemplateDto, ReportTemplateFilters>(useMemo(() => REPORT_TEMPLATES(spaceId), [spaceId]));
   const columns = useMemo(() => templateColumns(spaceId), [spaceId]);
-  const can = mayDo(useSpaceRoles(spaceId), "editReports");
+  const can = mayDo(useSpaceCan(spaceId), "editReports");
   return (
     <div className="grid gap-section">
       <PageHeader title="Reports" description="Report templates: what each file holds, its format, and when it is made."

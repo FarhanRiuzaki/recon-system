@@ -36,7 +36,7 @@ import {
 } from "./steps/model";
 import { discardConfirm } from "./discard-dialog";
 import {
-  EDIT_REASON, NEW_SOURCE_REASON, sourceApi, sourceHref, sourcesHref, useSource, useSpaceRoles, useStartVersion, newVersionHref, versionHref,
+  EDIT_REASON, NEW_SOURCE_REASON, sourceApi, sourceHref, sourcesHref, useSource, useSpaceCan, useStartVersion, newVersionHref, versionHref,
 } from "./use-sources";
 
 const STEPS = ["Connection", "Fields and mapping", "Lookups", "Review and submit"] as const;
@@ -72,9 +72,9 @@ const step0 = (n: number | null, admin: boolean) => Math.min(REVIEW, Math.max(ad
 
 /** /spaces/[spaceId]/sources/new: a source admin's three steps; the source and its draft are made at the first test. */
 export function NewSourceWizard({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const initial = useMemo<Draft>(() => ({ name: "", code: "", kind: "db_watermark", conn: EMPTY_CONN, from: "table", spec: emptySpec("db_watermark") }), []);
-  if (!mayDo(roles, "connectSource")) return <Refused title="New source" reason={NEW_SOURCE_REASON} back={{ href: sourcesHref(spaceId), label: "Go to sources" }} />;
+  if (!mayDo(can, "connectSource")) return <Refused title="New source" reason={NEW_SOURCE_REASON} back={{ href: sourcesHref(spaceId), label: "Go to sources" }} />;
   // a new source always starts at step 1: nothing typed in a later step survives a reload
   return <SourceWizard spaceId={spaceId} spaceName={spaceName} initial={initial} start={0} admin source={null} />;
 }
@@ -86,7 +86,7 @@ export function NewSourceWizard({ spaceId, spaceName }: { spaceId: string; space
  */
 export function EditSourceWizard({ spaceId, spaceName, id, step }: { spaceId: string; spaceName: string; id: string; step: number | null }) {
   const q = useSource(spaceId, id);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const start = useStartVersion(spaceId, id);
   const skeleton = useDelayedFlag(!q.data && !q.error);
   if (isNotFound(q.error)) return <DetailNotFound title="Edit source" noun="source" list={{ href: sourcesHref(spaceId), label: "Sources" }} />;
@@ -95,9 +95,9 @@ export function EditSourceWizard({ spaceId, spaceName, id, step }: { spaceId: st
   if (!s || skeleton) return <LoadingShape sections={WIZARD_SHAPE} shown={skeleton} />;
   const back = { href: sourceHref(spaceId, id), label: `Go to ${s.name}` };
   const trail = [{ label: s.name, href: sourceHref(spaceId, id) }];
-  const admin = mayDo(roles, "connectSource");
+  const admin = mayDo(can, "connectSource");
   if (s.owner) return <Refused title="Edit source" trail={trail} reason={`${s.owner.name} owns this source; only its source admins and config makers change it.`} back={back} />;
-  if (!mayDo(roles, "editSource")) return <Refused title="Edit source" trail={trail} reason={EDIT_REASON} back={back} />;
+  if (!mayDo(can, "editSource")) return <Refused title="Edit source" trail={trail} reason={EDIT_REASON} back={back} />;
   const v = s.draft;
   if (!v) {
     return (

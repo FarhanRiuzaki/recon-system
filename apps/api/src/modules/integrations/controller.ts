@@ -4,7 +4,7 @@ import { Elysia } from "elysia";
 import { CallListQuery, ConnectorListQuery, CreateConnectorBody, DisableConnectorBody, PostingGroupListQuery, ReplaceSecretsBody, SaveConnectorBody, TokenCheckBody, TryBody } from "@starterkit/shared/contracts/integrations";
 import { ReviewWorkflowBody } from "@starterkit/shared/contracts/workflows";
 import { ActionRunListQuery } from "@starterkit/shared/contracts/breaks";
-import { SPACE_ROLES } from "@starterkit/shared/spaces";
+import { ANY_MEMBER } from "@starterkit/shared/spaces";
 import { csvFileName } from "@starterkit/ui/lib/csv";
 import { actionRunCsv, actionRunPage } from "./actions";
 import { callDetail, callFacets, callPage, revealCall } from "./call-log";
@@ -31,11 +31,11 @@ const body = <T>(c: { request: Request }, schema: ZodType<T>): Promise<T> => par
 export const integrationsController = () => new Elysia().use(guard)
   // the space's approval action runs (stage 4): any role of the space reads them
   // what a recon's action may pick: the connectors' published versions and operations (no settings, no secrets)
-  .get("/v1/spaces/:spaceId/connector-operations", () => connectorOperations(), { guard: { space: SPACE_ROLES } })
+  .get("/v1/spaces/:spaceId/connector-operations", () => connectorOperations(), { guard: { space: ANY_MEMBER } })
   // a recon's posting groups (stage 5): any role of the space reads them
-  .get("/v1/spaces/:spaceId/recons/:configId/posting-groups", ({ ctx, params, query }) => groupPage(ctx, idParam(params.configId, "recon"), query), { query: PostingGroupListQuery, guard: { space: SPACE_ROLES } })
-  .get("/v1/spaces/:spaceId/recons/:configId/posting-groups/:groupId", ({ ctx, params }) => groupOf(ctx, idParam(params.configId, "recon"), idParam(params.groupId, "posting group")), { guard: { space: SPACE_ROLES } })
-  .get("/v1/spaces/:spaceId/action-runs", async ({ ctx, query }) => (query.format === "csv" ? csvResponse("posting", await actionRunCsv(ctx, query)) : actionRunPage(ctx, query)), { query: ActionRunListQuery, guard: { space: SPACE_ROLES } })
+  .get("/v1/spaces/:spaceId/recons/:configId/posting-groups", ({ ctx, params, query }) => groupPage(ctx, idParam(params.configId, "recon"), query), { query: PostingGroupListQuery, guard: { space: ANY_MEMBER } })
+  .get("/v1/spaces/:spaceId/recons/:configId/posting-groups/:groupId", ({ ctx, params }) => groupOf(ctx, idParam(params.configId, "recon"), idParam(params.groupId, "posting group")), { guard: { space: ANY_MEMBER } })
+  .get("/v1/spaces/:spaceId/action-runs", async ({ ctx, query }) => (query.format === "csv" ? csvResponse("posting", await actionRunCsv(ctx, query)) : actionRunPage(ctx, query)), { query: ActionRunListQuery, guard: { space: ANY_MEMBER } })
   // the call log: integration.view reads it masked; integration.debug reads one call in full (an activity entry each time)
   .get("/v1/integrations/calls", ({ query }) => callPage(query), { query: CallListQuery, guard: "integration.view" })
   .get("/v1/integrations/calls/facets", ({ query }) => callFacets(query), { query: CallListQuery, guard: "integration.view" })

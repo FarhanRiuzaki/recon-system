@@ -1,7 +1,7 @@
 // An unmatch item's words and choices, pure (no React), for its page and Operation result's Explain (DEC-056): the
 // comparison with its counterpart, how long it is checked again, where a request goes, and the ways to settle it in the
 // page's order with one primary (audit B1–B6).
-import { mayDo } from "@starterkit/shared/spaces";
+import { mayDo, type SpaceCan } from "@starterkit/shared/spaces";
 import { appDayStart, formatDate, formatMinor } from "@starterkit/ui/lib/format";
 import type { RequestKind } from "@starterkit/shared/approvals";
 import type { BreakDetailDto, BreakItemDto } from "@starterkit/shared/contracts/breaks";
@@ -212,17 +212,17 @@ export function settleActions(o: { recon: BreakDetailDto["recon"]; access: Acces
 
 /**
  * What one person can do with an unmatch item, the same wherever it is worked (its page, Operation result's Explain,
- * DEC-056): who works it (workAccess; a lead = Superadmin, or space admin or reviewer in `roles`, the user's roles in
+ * DEC-056): who works it (workAccess; a lead = Superadmin, or a member whose roles let them assign: `can`, what the user's roles hold in
  * the space), whether they may ask to undo its match, the proposed pair still free, what Match and Force match act on
  * (the `picked` items, else that pair), and the ways to settle it (only while it is open, no request waits and they
  * work breaks).
  */
-export function workView(b: BreakDetailDto, o: { user: { id: string; roles: readonly string[] }; roles: readonly string[]; picked: ReadonlyMap<string, BreakItemDto> }) {
+export function workView(b: BreakDetailDto, o: { user: { id: string; roles: readonly string[] }; can: readonly SpaceCan[]; picked: ReadonlyMap<string, BreakItemDto> }) {
   const open = b.state !== "resolved";
-  const lead = isSuperadmin(o.user.roles) || mayDo(o.roles, "assign");
+  const lead = isSuperadmin(o.user.roles) || mayDo(o.can, "assign");
   const mine = b.assignee?.id === o.user.id;
   const pending = b.state === "pending_approval";
-  const access = workAccess({ lead, operator: mayDo(o.roles, "work"), mine, assignee: b.assignee ? b.assignee.name ?? "A removed user" : null, open, pending });
+  const access = workAccess({ lead, operator: mayDo(o.can, "work"), mine, assignee: b.assignee ? b.assignee.name ?? "A removed user" : null, open, pending });
   const asks = b.request?.status !== "pending" && (lead || mine);
   const proposedFree = open && b.proposed?.available ? b.proposed : null;
   const target = o.picked.size ? [...o.picked.keys()] : proposedFree ? [proposedFree.item.id] : [];

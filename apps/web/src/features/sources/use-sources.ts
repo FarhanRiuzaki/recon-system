@@ -79,9 +79,9 @@ export function useInboxFolderOptions(spaceId: string) {
   return useQuery({ queryKey: key, queryFn: () => api<InboxFolderListDto>(url), retry: false }).data;
 }
 
-export function useSpaceRoles(spaceId: string) {
+export function useSpaceCan(spaceId: string) {
   const { key, url } = spaceDetail(spaceId);
-  return useQuery({ queryKey: key, queryFn: () => api<SpaceRowDto>(url) }).data?.roles ?? [];
+  return useQuery({ queryKey: key, queryFn: () => api<SpaceRowDto>(url) }).data?.can ?? [];
 }
 
 /**

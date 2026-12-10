@@ -33,7 +33,7 @@ const SpecView = dynamic(() => import("./spec-view").then((m) => m.SpecView), { 
 const ResultColumnsPanel = dynamic(() => import("./result-columns-panel").then((m) => m.ResultColumnsPanel), { ssr: false });
 const VersionsTable = dynamic(() => import("./recon-tables").then((m) => m.VersionsTable), { ssr: false, loading: () => <LoadingShape sections={GROUPS_TAB_SHAPE} shown /> });
 const ActivityTable = dynamic(() => import("./recon-tables").then((m) => m.ActivityTable), { ssr: false });
-import { MAKER_REASON, reconEditHref, reconHref, reconsHref, reconVersionHref, useRecon, useReconVersion, useSpaceRoles, useStartVersion } from "./use-recons";
+import { MAKER_REASON, reconEditHref, reconHref, reconsHref, reconVersionHref, useRecon, useReconVersion, useSpaceCan, useStartVersion } from "./use-recons";
 
 const TAB_LABEL: Record<ReconTab, string> = { overview: "Overview", configuration: "Configuration", posting: "Posting groups", reports: "Reports", history: "History" };
 
@@ -66,9 +66,9 @@ function editAction(r: ReconDto, spaceId: string, maker: boolean, start: { busy:
  */
 export function ReconDetail({ spaceId, id, tab }: { spaceId: string; id: string; tab: ReconTab }) {
   const q = useRecon(spaceId, id);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const start = useStartVersion(spaceId, id);
-  const endings = useDraftEndings(spaceId, q.data, roles);
+  const endings = useDraftEndings(spaceId, q.data, can);
   const skeleton = useDelayedFlag(!q.data && !q.error);
   const { user } = useAuth();
   const draftId = q.data?.draft?.id ?? "";
@@ -79,9 +79,9 @@ export function ReconDetail({ spaceId, id, tab }: { spaceId: string; id: string;
   const r = q.data;
   if (!r || skeleton) return <LoadingShape sections={RECON_SHAPE} shown={skeleton} />;
 
-  const maker = mayDo(roles, "editRecon");
+  const maker = mayDo(can, "editRecon");
   // who may start a run of the published version (POST …/runs)
-  const runner = mayDo(roles, "runRecon");
+  const runner = mayDo(can, "runRecon");
   const st = reconStatus(r);
   const edit = editAction(r, spaceId, maker, { busy: start.isPending, run: () => start.mutate() });
   const more: HeaderAction[] = [...(edit ? [edit] : []), ...endings];
@@ -121,7 +121,7 @@ export function ReconDetail({ spaceId, id, tab }: { spaceId: string; id: string;
             {r.draft?.status === "in_review" && <Notice>Version {r.draft.version} is waiting for a config checker; it can&apos;t be edited meanwhile.</Notice>}
             <CategoryPanel spaceId={spaceId} recon={r} canEdit={maker} />
             {shown && <SpecView spaceId={spaceId} spec={shown.spec} />}
-            {r.published && <ResultColumnsPanel spaceId={spaceId} configId={id} spec={r.published.spec} canEdit={mayDo(roles, "resultColumns")} />}
+            {r.published && <ResultColumnsPanel spaceId={spaceId} configId={id} spec={r.published.spec} canEdit={mayDo(can, "resultColumns")} />}
           </>
         )}
     </div>

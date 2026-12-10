@@ -5,7 +5,7 @@ import { TooltipProvider } from "@starterkit/ui/ui/tooltip";
 import type { SpaceMemberDto } from "@starterkit/shared/contracts/spaces";
 import { MEMBER_COLUMNS } from "./member-columns";
 
-const M: SpaceMemberDto = { userId: "u1", name: "Rina Hapsari", username: "rina.h", roles: ["config_checker", "reviewer"], active: true, lastSignInAt: null };
+const M: SpaceMemberDto = { userId: "u1", name: "Rina Hapsari", username: "rina.h", roles: ["config_checker", "reviewer"], roleNames: ["Config checker", "Reviewer"], active: true, lastSignInAt: null };
 const cell = (key: string, m: SpaceMemberDto = M) =>
   renderToStaticMarkup(h(TooltipProvider, null, h(Fragment, null, MEMBER_COLUMNS.find((c) => c.key === key)!.cell(m))));
 

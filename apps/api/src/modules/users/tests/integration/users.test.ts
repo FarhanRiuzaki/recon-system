@@ -148,7 +148,7 @@ describe("GET /v1/users", () => {
     const rows = ((await (await get("?pageSize=100", admin)).json()) as Page<UserRowDto>).items;
     const perms = (u: string) => rows.find((r) => r.username === u)!.permissions;
     expect(perms("superadmin")).toEqual([...PERMISSIONS]);
-    expect(perms("viewer")).toEqual(["user.view", "audit.view"]);
+    expect(perms("viewer")).toEqual(["user.view", "audit.view", "inbox.view", "report.view"]); // Viewer is the built-in space role too (DEC-071)
     for (const sort of ["lastLoginAt", "-lastLoginAt"]) {
       const items = ((await (await get(`?pageSize=100&sort=${sort}`, admin)).json()) as Page<UserRowDto>).items;
       const firstNull = items.findIndex((u) => u.lastLoginAt === null);
@@ -160,14 +160,17 @@ describe("GET /v1/users", () => {
   });
 });
 
+/** Every role after the seeds, name A–Z: the app's and the seven built-in space roles (DEC-071). */
+const ALL_ROLES = ["Admin", "Approver", "Config checker", "Config maker", "Maker", "Open API admin", "Open API operator", "Operator", "Reviewer", "Source admin", "Space admin", "Superadmin", "Viewer"];
+
 describe("GET /v1/users/roles", () => {
   const options = (qs = "", token?: string) => call("GET", `/v1/users/roles?${qs}`, { token });
   it("pages role options { id, name } by name with user.view and needs a session", async () => {
     expect((await options()).status).toBe(401);
     const viewer = await signIn("viewer");
     expect(await (await options("", viewer)).json()).toEqual({
-      items: await Promise.all(["Admin", "Approver", "Maker", "Open API admin", "Open API operator", "Superadmin", "Viewer"].map(async (name) => ({ id: await roleIdOf(name), name }))),
-      total: 7, page: 1, pageSize: 15,
+      items: await Promise.all(ALL_ROLES.map(async (name) => ({ id: await roleIdOf(name), name }))),
+      total: ALL_ROLES.length, page: 1, pageSize: 15,
     });
     await setPerms("Viewer", []);
     expect((await options("", viewer)).status).toBe(403);
@@ -178,7 +181,7 @@ describe("GET /v1/users/roles", () => {
     await db.insert(roles).values(Array.from({ length: 120 }, (_, i) => ({ id: Bun.randomUUIDv7(), name: `Team ${String(i).padStart(3, "0")}` })));
     const page = (await (await options("pageSize=100", viewer)).json()) as Page<{ name: string }>;
     expect(page.items).toHaveLength(100);
-    expect(page.total).toBe(127);
+    expect(page.total).toBe(120 + ALL_ROLES.length);
     expect(((await (await options("q=team 11", viewer)).json()) as Page<{ name: string }>).items.map((r) => r.name)).toEqual(Array.from({ length: 10 }, (_, i) => `Team 11${i}`));
     expect(((await (await options("sort=-name&pageSize=15", viewer)).json()) as Page<{ name: string }>).items[0]!.name).toBe("Viewer");
   });
@@ -190,7 +193,7 @@ describe("GET /v1/users/roles", () => {
   it("GET /v1/users/roles is role options, not a user 404", async () => {
     const r = await options("", await signIn("viewer"));
     expect(r.status).toBe(200);
-    expect(((await r.json()) as Page<{ name: string }>).items.map((x) => x.name)).toEqual(["Admin", "Approver", "Maker", "Open API admin", "Open API operator", "Superadmin", "Viewer"]);
+    expect(((await r.json()) as Page<{ name: string }>).items.map((x) => x.name)).toEqual(ALL_ROLES);
   });
 });
 
@@ -627,7 +630,7 @@ describe("the last active space_admin of a space", () => {
     const [v, g] = [await idOf("viewer"), await idOf("google")];
     const S = await spaceWith("viewer");
     const r = await del(v, admin);
-    const named = `This user is the only active space admin of Treasury (s${S.slice(-8)}). Make another member a space admin first.`;
+    const named = `This user is the only active member who manages the members of Treasury (s${S.slice(-8)}). Give another member a role that manages members first.`;
     expect([r.status, await r.json()]).toEqual([409, { error: { code: "last_space_admin", message: named } }]);
     expect(await userRow(v)).toBeDefined();
     expect(await adminsOf(S)).toBe(1);

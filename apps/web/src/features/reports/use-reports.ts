@@ -14,9 +14,9 @@ import { REPORTS_KEY, reportTemplate, reportVersions, spaceDetail } from "@/lib/
 export const reportsApi = (spaceId: string, rest = "") => `/api/spaces/${encodeURIComponent(spaceId)}/reports${rest}`;
 export const reportsHref = (spaceId: string, rest = "") => `/spaces/${encodeURIComponent(spaceId)}/reports${rest}`;
 
-export function useSpaceRoles(spaceId: string) {
+export function useSpaceCan(spaceId: string) {
   const { key, url } = spaceDetail(spaceId);
-  return useQuery({ queryKey: key, queryFn: () => api<SpaceRowDto>(url) }).data?.roles ?? [];
+  return useQuery({ queryKey: key, queryFn: () => api<SpaceRowDto>(url) }).data?.can ?? [];
 }
 
 /** The space's active templates made on request (the Generate dialog's choices), a recon's when `recon`. */

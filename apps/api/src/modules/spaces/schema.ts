@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import { check, foreignKey, index, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { roles } from "../rbac/schema";
 import { users } from "../users/schema";
 
 // A space isolates one team's recon data; codes are unique ignoring letter case.
@@ -15,7 +16,10 @@ export const spaces = pgTable("spaces", {
   check("spaces_status_check", sql`${t.status} in ('active', 'archived')`),
 ]);
 
-/** One row per role a user holds in a space (several roles per user allowed). The role list is SPACE_ROLES (@starterkit/shared/spaces). */
+/**
+ * One row per role a user holds in a space (several roles per user allowed). `role` is a role's key (roles.key,
+ * DEC-071): any role of the Roles page; a role some member holds can't be deleted.
+ */
 export const spaceMembers = pgTable("space_members", {
   spaceId: uuid("space_id").notNull(),
   userId: uuid("user_id").notNull(),
@@ -26,5 +30,6 @@ export const spaceMembers = pgTable("space_members", {
   foreignKey({ name: "space_members_space_id_fkey", columns: [t.spaceId], foreignColumns: [spaces.id] }).onDelete("cascade"),
   foreignKey({ name: "space_members_user_id_fkey", columns: [t.userId], foreignColumns: [users.id] }).onDelete("cascade"),
   index("space_members_user_id").on(t.userId),
-  check("space_members_role_check", sql`${t.role} in ('space_admin', 'source_admin', 'config_maker', 'config_checker', 'operator', 'reviewer', 'viewer')`),
+  foreignKey({ name: "space_members_role_fkey", columns: [t.role], foreignColumns: [roles.key] }).onUpdate("cascade").onDelete("restrict"),
+  index("space_members_role").on(t.role),
 ]);

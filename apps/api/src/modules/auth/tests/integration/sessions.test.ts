@@ -32,7 +32,7 @@ describe("sessions", () => {
     const token = await signIn("viewer");
     const a = await resolveSession(token);
     expect(a?.user).toMatchObject({ username: "viewer", email: "viewer@example.com", roles: ["Viewer"], isActive: true, connected: [] });
-    expect([...a!.perms].sort()).toEqual(["audit.view", "user.view"]);
+    expect([...a!.perms].sort()).toEqual(["audit.view", "inbox.view", "report.view", "user.view"]); // Viewer: the demo's app rights and the built-in role's space rights
     const row = await rowOf(token);
     expect(a?.sid).toBe(row.id);
     expect(row).toMatchObject({ device: "Unknown device", ip: "127.0.0.1", method: "password" });

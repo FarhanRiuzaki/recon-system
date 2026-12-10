@@ -9,6 +9,7 @@ import type {
 import { ChainSpec as ChainSchema } from "@starterkit/shared/contracts/workflows";
 import type { ReconApprovalSpec } from "@starterkit/shared/contracts/recon";
 import { groupNeeds, type Level, TRIGGER_LABEL, type Trigger, TRIGGERS } from "@starterkit/shared/workflows";
+import { mayDo } from "@starterkit/shared/spaces";
 import { and, eq, ilike, inArray, isNull, max, sql } from "drizzle-orm";
 import type { InTx } from "../../kernel/db";
 import { ApiError, isUniqueViolation, notFound } from "../../kernel/errors";
@@ -25,7 +26,7 @@ import { reviewRule, userNames, type VersionRow, versionDto, versionPeople } fro
 type Row = typeof workflowVersions.$inferSelect;
 const EDITORS = "a space admin or a workflow manager";
 /** A space admin of this space, or a workflow.manage holder. */
-export const canEdit = (ctx: Ctx) => ctx.perms.has("workflow.manage") || !!ctx.space?.roles.includes("space_admin");
+export const canEdit = (ctx: Ctx) => ctx.perms.has("workflow.manage") || (!!ctx.space && mayDo(ctx.space.can, "editWorkflows"));
 const mustEdit = (ctx: Ctx) => { if (!canEdit(ctx)) throw new ApiError("forbidden", "Only a space admin or a workflow manager edits workflows."); };
 const target = (id: string, name: string) => ({ type: "workflow", id, label: name });
 const DUPLICATE = "A workflow with this name exists in this space. Pick another name.";

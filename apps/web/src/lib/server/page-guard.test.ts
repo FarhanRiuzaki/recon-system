@@ -1,3 +1,4 @@
+import { builtInCan } from "@starterkit/shared/spaces";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.hoisted(() => {
@@ -82,7 +83,7 @@ describe("spaceDataPage", () => {
 });
 
 describe("workflows without a role in the space (the API's or: workflow.view / workflow.manage)", () => {
-  const member = { roles: ["viewer"] }, admin = { roles: ["space_admin"] }, outsider = { roles: [] }; // outsider: a space.view holder
+  const member = { roles: ["viewer"], can: builtInCan("viewer") }, admin = { roles: ["space_admin"], can: builtInCan("space_admin") }, outsider = { roles: [], can: [] }; // outsider: a space.view holder
   it("the frame lets a workflow.view holder into a space's workflows they can't open, nothing else of it", () => {
     for (const p of ["/spaces/s-1/workflows", "/spaces/s-1/workflows/w-1", "/spaces/s-1/workflows?page=2"]) {
       expect(spacePageRefused(p, null, ["workflow.view"]), p).toBe(false);
@@ -94,7 +95,7 @@ describe("workflows without a role in the space (the API's or: workflow.view / w
     expect(spacePageRefused("/spaces/s-1/sources", member, [])).toBe(false);
     expect(spacePageRefused("/spaces/s-1/members", outsider, [])).toBe(false);
   });
-  it("reads: any member or workflow.view; edits: a space admin (SPACE_ACTION.editWorkflows) or workflow.manage, who also reads", () => {
+  it("reads: any member or workflow.view; edits: a member whose roles hold SPACE_ACTION.editWorkflows or workflow.manage, who also reads", () => {
     expect(workflowAccess(null, [])).toEqual({ read: false, manage: false });
     expect(workflowAccess(outsider, [])).toEqual({ read: false, manage: false });
     expect(workflowAccess(null, ["workflow.view"])).toEqual({ read: true, manage: false });

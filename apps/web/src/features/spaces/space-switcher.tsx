@@ -15,7 +15,7 @@ import { useAuth } from "@/lib/client/auth-context";
 import { usePrefs } from "@/lib/client/prefs-context";
 import { SPACE_PAGES, type SpacePage } from "@/lib/shared/nav";
 import { leaveHeld } from "@/lib/client/use-leave-guard";
-import { ROLE_LABEL, spaceHref, useSpaces } from "./use-spaces";
+import { spaceHref, useSpaces } from "./use-spaces";
 
 // The menu's body loads on the first open (space-menu.tsx), like the account menu's.
 const SpaceMenuItems = dynamic(() => import("./space-menu").then((m) => m.SpaceMenuItems, () => SpaceMenuFailure), {
@@ -47,7 +47,7 @@ export function currentSpace<S extends { id: string; roles?: readonly string[] }
   return items.find((s) => s.id === inUrl) ?? items.find((s) => s.id === remembered) ?? items.find((s) => s.roles?.length) ?? items[0];
 }
 
-export const rolesText = (s: SpaceRowDto) => s.roles.map((r) => ROLE_LABEL[r]).join(", ") || "Not a member";
+export const rolesText = (s: SpaceRowDto) => s.roleNames.join(", ") || "Not a member";
 
 export function Mark({ name }: { name: string }) {
   return <span aria-hidden="true" className="grid size-7 shrink-0 place-items-center rounded-sm bg-action text-body-sm font-medium text-action-fg">{name.trim().charAt(0).toUpperCase()}</span>;

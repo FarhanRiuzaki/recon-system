@@ -18,7 +18,7 @@ import { Builder, type SaveState, type WizardStep } from "./builder";
 import { useDraftEndings } from "./draft-actions";
 import { at } from "./recon-text";
 import { RECON_SETUP_SHAPE } from "./shapes";
-import { reconHref, reconsHref, reconVersionHref, useRecon, useSpaceRoles, useStartVersion } from "./use-recons";
+import { reconHref, reconsHref, reconVersionHref, useRecon, useSpaceCan, useStartVersion } from "./use-recons";
 
 const asStep = (n: number | null): WizardStep | null => (n && n >= 1 && n <= 6 ? (n as WizardStep) : null);
 
@@ -29,9 +29,9 @@ const asStep = (n: number | null): WizardStep | null => (n && n >= 1 && n <= 6 ?
  */
 export function ReconSetup({ spaceId, id, step: urlStep }: { spaceId: string; id: string; step: number | null }) {
   const q = useRecon(spaceId, id);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const start = useStartVersion(spaceId, id);
-  const endings = useDraftEndings(spaceId, q.data, roles);
+  const endings = useDraftEndings(spaceId, q.data, can);
   const router = useRouter();
   const skeleton = useDelayedFlag(!q.data && !q.error);
   const [save, setSave] = useState<SaveState | null>(null);
@@ -57,7 +57,7 @@ export function ReconSetup({ spaceId, id, step: urlStep }: { spaceId: string; id
   if (q.error && !r) return <div className="grid gap-section"><PageHeader title="Edit recon" /><Panel><Failure title="Couldn't load this recon" error={q.error} source={BRAND.name} onRetry={() => void q.refetch()} /></Panel></div>;
   if (!r || skeleton) return <LoadingShape sections={RECON_SETUP_SHAPE} shown={skeleton} />;
 
-  const maker = mayDo(roles, "editRecon");
+  const maker = mayDo(can, "editRecon");
   const title = r.published ? "Edit recon" : "New recon";
   const trail = [{ label: r.name, href: reconHref(spaceId, id) }];
   const back = <Button asChild variant="secondary"><Link href={reconHref(spaceId, id)}>Go to {r.name}</Link></Button>;

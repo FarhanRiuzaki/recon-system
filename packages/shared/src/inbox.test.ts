@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { isInboxUpload } from "./body-limit";
 import { INBOX_FOLDER_NAME, INBOX_FOLDERS_MAX, isInboxFileName } from "./inbox";
-import { mayDo } from "./spaces";
+import { builtInCan, mayDo } from "./spaces";
 
 describe("inbox names", () => {
   it("a file name is a plain name: no folder, no leading dot, no control character, at most 255 bytes", () => {
@@ -28,15 +28,15 @@ describe("the upload path", () => {
   });
 });
 
-describe("inbox space actions (owner, 25 Nov)", () => {
+describe("inbox space actions (owner, 25 Nov): what the built-in roles are seeded with", () => {
   it("operators and source admins upload; source admins manage; every role views", () => {
-    expect(mayDo(["operator"], "uploadInbox")).toBe(true);
-    expect(mayDo(["source_admin"], "uploadInbox")).toBe(true);
-    expect(mayDo(["space_admin"], "uploadInbox")).toBe(false);
-    expect(mayDo(["operator"], "manageInbox")).toBe(false);
-    expect(mayDo(["source_admin"], "manageInbox")).toBe(true);
-    expect(mayDo(["viewer"], "viewInbox")).toBe(true);
-    expect(mayDo(["reviewer"], "viewInbox")).toBe(true);
+    expect(mayDo(builtInCan("operator"), "uploadInbox")).toBe(true);
+    expect(mayDo(builtInCan("source_admin"), "uploadInbox")).toBe(true);
+    expect(mayDo(builtInCan("space_admin"), "uploadInbox")).toBe(false);
+    expect(mayDo(builtInCan("operator"), "manageInbox")).toBe(false);
+    expect(mayDo(builtInCan("source_admin"), "manageInbox")).toBe(true);
+    expect(mayDo(builtInCan("viewer"), "viewInbox")).toBe(true);
+    expect(mayDo(builtInCan("reviewer"), "viewInbox")).toBe(true);
   });
 });
 

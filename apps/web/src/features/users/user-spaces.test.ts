@@ -3,7 +3,7 @@ import type { Page } from "@starterkit/shared/contracts/common";
 import type { UserSpaceDto } from "@starterkit/shared/contracts/spaces";
 import { joinedSpaces } from "./user-spaces";
 
-const row = (spaceId: string): UserSpaceDto => ({ spaceId, code: spaceId, name: spaceId, status: "active", roles: ["viewer"] });
+const row = (spaceId: string): UserSpaceDto => ({ spaceId, code: spaceId, name: spaceId, status: "active", roles: ["viewer"], roleNames: ["Viewer"] });
 const page = (items: UserSpaceDto[], total = items.length, totalCapped?: boolean): Page<UserSpaceDto> =>
   ({ items, total, page: 1, pageSize: 100, ...(totalCapped ? { totalCapped } : {}) });
 

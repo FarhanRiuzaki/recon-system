@@ -10,10 +10,11 @@ import { Icon } from "@starterkit/ui/ui/icon";
 import { SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { Page } from "@starterkit/shared/contracts/common";
-import type { SpaceCandidateDto, SpaceMemberDto, SpaceRole } from "@starterkit/shared/contracts/spaces";
+import type { SpaceCandidateDto, SpaceMemberDto } from "@starterkit/shared/contracts/spaces";
 import { RoleChecklist } from "@/components/role-checklist";
 import { api, ApiError, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
+import { useSpaceRoleOptions } from "@/lib/client/use-space-role-options";
 import { spaceCandidates, spaceOptions } from "@/lib/shared/queries";
 import { membershipProblems } from "@/lib/shared/membership";
 import { SPACES_KEY } from "./use-spaces";
@@ -22,7 +23,7 @@ type Space = { id: string; name: string };
 const memberUrl = (spaceId: string, userId: string) => `/api/spaces/${encodeURIComponent(spaceId)}/members/${encodeURIComponent(userId)}`;
 const ERROR = "text-body-sm text-down-ink";
 const lastAdminText = (name: string) =>
-  `Space admin can't be removed: ${name} is the only space admin, and a space needs at least one. Make someone else a space admin first.`;
+  `${name} is the only active member who manages this space's members, and a space needs at least one. Give someone else a role that manages members first.`;
 /** The dialog's failure line: the final copy for a 409 last_space_admin (the table could not tell beforehand), else the server's text. */
 export const memberError = (err: unknown, name: string): string =>
   err instanceof ApiError && err.code === "last_space_admin" ? lastAdminText(name) : errorText(err);
@@ -30,7 +31,7 @@ export const memberError = (err: unknown, name: string): string =>
 /** PUT the member's whole role set, then refresh everything under "spaces" (the members table, candidates, the caller's own roles). */
 function useSetRoles(space: Space) {
   const qc = useQueryClient();
-  return async (userId: string, roles: SpaceRole[]) => {
+  return async (userId: string, roles: string[]) => {
     await api(memberUrl(space.id, userId), { method: "PUT", body: JSON.stringify({ roles }) });
     await qc.invalidateQueries({ queryKey: SPACES_KEY });
   };
@@ -91,22 +92,24 @@ function useRun(onDone: () => void, name = "") {
 }
 
 /**
- * Change roles (Figma 01 Dialog/Change roles): Save roles is off until the set changes; no role picked → the inline
- * reason, and Save stays off; `lockedSpaceAdmin` → the full "only space admin" line under the roles.
+ * Change roles (Figma 01 Dialog/Change roles): which roles of the Roles page the member holds in this space. Save
+ * roles is off until the set changes; no role picked → the inline reason, and Save stays off; `lockedSpaceAdmin` → the
+ * full "only manager" line under the roles.
  */
 export function ChangeRolesDialog({ space, member, canSourceAdmin, lockedSpaceAdmin, onClose, returnFocus }: {
   space: Space; member: SpaceMemberDto; canSourceAdmin: boolean; lockedSpaceAdmin: boolean; onClose: () => void; returnFocus: () => void;
 }) {
-  const [roles, setRoles] = useState<SpaceRole[]>(member.roles);
+  const [roles, setRoles] = useState<string[]>(member.roles);
+  const options = useSpaceRoleOptions(space.id).data;
   const setMember = useSetRoles(space);
   const { busy, error, run } = useRun(onClose, member.name);
   const none = roles.length === 0;
-  const changed = roles.join() !== member.roles.join(); // both in SPACE_ROLES order
+  const changed = [...roles].sort().join() !== [...member.roles].sort().join();
   return (
-    <RolesDialog title={`Change roles for ${member.name}`} description={`Roles apply to the ${space.name} space only.`} busy={busy} error={error}
+    <RolesDialog title={`Change roles for ${member.name}`} description={`The roles ${member.name} holds in the ${space.name} space.`} busy={busy} error={error}
       submitLabel="Save roles" canSubmit={changed && !none} onClose={onClose} returnFocus={returnFocus} focusRole
       onSubmit={() => void run(async () => { await setMember(member.userId, roles); toast(`Changed the roles of ${member.name} (${member.username}).`); })}>
-      <RoleChecklist legend={`Roles in ${space.name}`} value={roles} onChange={setRoles} canSourceAdmin={canSourceAdmin} lockedSpaceAdmin={lockedSpaceAdmin} />
+      <RoleChecklist legend={`Roles in ${space.name}`} options={options} value={roles} onChange={setRoles} canSourceAdmin={canSourceAdmin} lockedSpaceAdmin={lockedSpaceAdmin} />
       {lockedSpaceAdmin && (
         <p className="text-body-sm text-fg-2">{lastAdminText(member.name)}</p>
       )}
@@ -123,7 +126,8 @@ export function ChangeRolesDialog({ space, member, canSourceAdmin, lockedSpaceAd
 export function AddMemberDialog({ space, canSourceAdmin, onClose, returnFocus }: { space: Space; canSourceAdmin: boolean; onClose: () => void; returnFocus: () => void }) {
   const qc = useQueryClient();
   const [person, setPerson] = useState<ComboOption | null>(null);
-  const [roles, setRoles] = useState<SpaceRole[]>([]);
+  const [roles, setRoles] = useState<string[]>([]);
+  const options = useSpaceRoleOptions(space.id).data;
   const [tried, setTried] = useState(false);
   const setMember = useSetRoles(space);
   const { busy, error, run } = useRun(onClose);
@@ -146,7 +150,7 @@ export function AddMemberDialog({ space, canSourceAdmin, onClose, returnFocus }:
         <Combobox id="add-member-person" label="Person" placeholder="Name or username" value={person} onChange={setPerson} loadOptions={loadOptions}
           emptyText="No one matches. Try another name or username." />
       </Field>
-      <RoleChecklist legend={`Roles in ${space.name}`} value={roles} onChange={setRoles} canSourceAdmin={canSourceAdmin} lockedSpaceAdmin={false} />
+      <RoleChecklist legend={`Roles in ${space.name}`} options={options} value={roles} onChange={setRoles} canSourceAdmin={canSourceAdmin} lockedSpaceAdmin={false} />
       {problems?.roles && <p role="alert" className={ERROR}>{problems.roles}</p>}
     </RolesDialog>
   );

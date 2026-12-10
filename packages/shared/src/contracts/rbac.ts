@@ -10,11 +10,19 @@ export const CATALOG_MAX = 500;
 
 export const RoleDto = z.object({
   id: z.string(),
+  /** What a space member's role names (DEC-071): a built-in space role's slug, else the id. Never changes. */
+  key: z.string(),
   name: z.string(),
   locked: z.boolean(),
-  /** Catalog names: the app's PermissionNames and any added through POST /api/permissions. */
+  /**
+   * Catalog names: the app's PermissionNames and any added through POST /api/permissions. The app's own apply through
+   * the roles a user holds (Users); a space module's (`isSpacePermission`) apply where a user is a member with the role.
+   */
   permissions: z.array(z.string()),
+  /** The users who hold the role (Users page). */
   userCount: z.number().int(),
+  /** The people who hold the role in at least one space (Members). A role with users or members can't be deleted. */
+  memberCount: z.number().int(),
 });
 export type RoleDto = z.infer<typeof RoleDto>;
 

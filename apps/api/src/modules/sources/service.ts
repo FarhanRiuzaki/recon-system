@@ -18,6 +18,7 @@ import type { LookupEngine } from "@starterkit/shared/lookups";
 import { SourceSpec as SourceSpecSchema } from "@starterkit/shared/contracts/sources";
 import type { LiveSourceDto } from "@starterkit/shared/contracts/recon";
 import { amountUnit, type DbEngine, isLocalHost, type SourceKind, type SourceStateFilter, type SourceStatus, type VersionStatus } from "@starterkit/shared/sources";
+import { mayDo } from "@starterkit/shared/spaces";
 import { and, asc, count, eq, exists, ilike, inArray, max, ne, not, or, type SQL, sql } from "drizzle-orm";
 import { config } from "../../kernel/config";
 import { decryptSecret, encryptSecret } from "../../kernel/crypto";
@@ -128,7 +129,7 @@ const versionDto = (v: VersionRow): SourceVersionDto => ({
 const connectionColumns = { engine: sourceConnections.engine, options: sourceConnections.options, updatedAt: sourceConnections.updatedAt };
 const connectionDto = (c: { engine: string; options: unknown; updatedAt: Date }): SourceConnectionDto =>
   ({ engine: c.engine, options: c.options, updatedAt: c.updatedAt.toISOString() }) as SourceConnectionDto;
-const isSourceAdmin = (ctx: Ctx) => !!ctx.space?.roles.includes("source_admin");
+const isSourceAdmin = (ctx: Ctx) => !!ctx.space && mayDo(ctx.space.can, "connectSource");
 const target = (s: SourceRow) => ({ type: "source", id: s.id, label: s.name });
 
 /** Sources `spaceId` may read: its own, and those shared to it (the same rule as the RLS policies). */
@@ -480,7 +481,7 @@ const lookupConnectionDto = (c: LookupConnRow, seesServer: boolean): LookupConne
   return { ...base, server: { host, port, database, user } };
 };
 /** Who sees where a lookup asks (host, port, database, user): its source admins, and the config checkers who approve it. */
-const seesLookupServers = (ctx: Ctx) => !!ctx.space?.roles.some((r) => r === "source_admin" || r === "config_checker") || isSuperadmin(ctx.user.roles);
+const seesLookupServers = (ctx: Ctx) => (!!ctx.space && mayDo(ctx.space.can, "viewLookupServers")) || isSuperadmin(ctx.user.roles);
 
 /**
  * The connection `b` names as typed, its password left out only for a `from` connection of this source with the same
@@ -635,7 +636,7 @@ const inputOf = (spec: unknown): unknown => {
  * (spec §7 step 3a); a config maker sends it as saved: the version's own, else the published version's. 400 otherwise.
  */
 export async function sameReading(tx: InTx, ctx: Ctx, s: SourceRow, v: VersionRow, next: SourceSpec): Promise<void> {
-  if (ctx.space!.roles.includes("source_admin")) return;
+  if (mayDo(ctx.space!.can, "connectSource")) return;
   let saved = v.spec ? inputOf(v.spec) : null;
   if (saved === null) {
     const [p] = await tx.select({ spec: sourceVersions.spec }).from(sourceVersions).where(and(ofSource(s), eq(sourceVersions.status, "published")));
@@ -964,7 +965,7 @@ export async function previewVersion(ctx: Ctx, id: string, versionId: string, b:
     const v = await versionOf(tx, s, versionId);
     if (b.spec) {
       // a config checker previews the version as saved; unsaved edits are a maker's or a source admin's
-      if (!ctx.space!.roles.some((r) => r === "source_admin" || r === "config_maker")) throw new ApiError("forbidden");
+      if (!mayDo(ctx.space!.can, "editSource")) throw new ApiError("forbidden");
       await checkSpec(tx, s, b.spec);
       await sameReading(tx, ctx, s, v, b.spec);
     }

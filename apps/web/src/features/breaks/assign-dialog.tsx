@@ -11,6 +11,7 @@ import { SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { Select } from "@starterkit/ui/ui/select";
 import type { Page } from "@starterkit/shared/contracts/common";
 import type { SpaceMemberDto } from "@starterkit/shared/contracts/spaces";
+import { useSpaceRoleOptions } from "@/lib/client/use-space-role-options";
 import { api, errorText } from "@/lib/client/api";
 import { SPACES_KEY } from "@/lib/shared/queries";
 
@@ -18,14 +19,17 @@ const NOBODY = "";
 
 /**
  * Assign the selected breaks (loaded on demand: next/dynamic): to an active member of the space who works breaks
- * (operator, reviewer, space admin), or back to Unassigned. The space's members are read when it opens.
+ * (a role that holds Unmatch work), or back to Unassigned. The space's members are read when it opens.
  */
 export default function AssignDialog({ spaceId, count, onAssign, onClose }: {
   spaceId: string; count: number; onAssign: (assigneeId: string | null) => Promise<void>; onClose: () => void;
 }) {
   const url = `/api/spaces/${encodeURIComponent(spaceId)}/members?pageSize=100`;
   const q = useQuery({ queryKey: [...SPACES_KEY, "members-for-breaks", spaceId], queryFn: () => api<Page<SpaceMemberDto>>(url) });
-  const people = (q.data?.items ?? []).filter((m) => m.active && mayDo(m.roles, "work"));
+  // who works breaks: an active member with a role that holds it now (the Roles page decides, DEC-071)
+  const roles = useSpaceRoleOptions(spaceId).data;
+  const working = new Set((roles ?? []).filter((r) => mayDo(r.can, "work")).map((r) => r.key));
+  const people = (q.data?.items ?? []).filter((m) => m.active && m.roles.some((r) => working.has(r)));
   const [who, setWho] = useState(NOBODY);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -32,7 +32,7 @@ import { at } from "./source-text";
 import { changes, lookupServers, reviewReason, sampleHead, specDiff } from "./spec-draft";
 import { PreviewResult } from "./steps/fields";
 import type { Preview } from "./steps/model";
-import { EDIT_REASON, newVersionHref, sourceApi, sourceHref, sourcesHref, useSource, useSpaceRoles, useVersion } from "./use-sources";
+import { EDIT_REASON, newVersionHref, sourceApi, sourceHref, sourcesHref, useSource, useSpaceCan, useVersion } from "./use-sources";
 
 const nameOf = (v: SourceVersionDetailDto, id: string | null) => (id ? (v.people.find((p) => p.id === id)?.name ?? "a removed user") : null);
 
@@ -60,7 +60,7 @@ function lineOf(v: SourceVersionDetailDto, published: number | null): string {
 export function VersionReview({ spaceId, id, versionId }: { spaceId: string; id: string; versionId: string }) {
   const sq = useSource(spaceId, id);
   const vq = useVersion(spaceId, id, versionId);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const { user } = useAuth();
   const qc = useQueryClient();
   const router = useRouter();
@@ -78,7 +78,7 @@ export function VersionReview({ spaceId, id, versionId }: { spaceId: string; id:
   const s = sq.data, v = vq.data;
   if (!s || !v || skeleton) return <LoadingShape sections={VERSION_SHAPE} shown={skeleton} />;
 
-  const checker = mayDo(roles, "approveVersion");
+  const checker = mayDo(can, "approveVersion");
   const approveWhy = reviewReason(v, user.id, checker, "approve", isSuperadmin(user.roles));
   const rejectWhy = reviewReason(v, user.id, checker, "reject", isSuperadmin(user.roles));
   const published = s.published;
@@ -87,10 +87,10 @@ export function VersionReview({ spaceId, id, versionId }: { spaceId: string; id:
   const rows = v.spec ? specDiff(isPublished ? null : (published?.spec ?? null), v.spec, s.engine, lookupServers(s.lookupConnections)) : [];
   const sentBack = v.status === "draft" && !!v.reviewComment;
   const st = versionChip(v);
-  const maker = mayDo(roles, "editSource");
+  const maker = mayDo(can, "editSource");
   // the open draft opens in the wizard (a sent-back one included); a role that can't change sources gets the reason
   const edit = v.status === "draft" && s.draft?.id === v.id && (maker
-    ? <Button asChild variant="edit"><Link href={newVersionHref(spaceId, id, mayDo(roles, "connectSource") ? 1 : 2)}><Icon icon={EditIcon} />Edit version {v.version}</Link></Button>
+    ? <Button asChild variant="edit"><Link href={newVersionHref(spaceId, id, mayDo(can, "connectSource") ? 1 : 2)}><Icon icon={EditIcon} />Edit version {v.version}</Link></Button>
     : <BlockedButton variant="edit" reason={EDIT_REASON}><Icon icon={EditIcon} />Edit version {v.version}</BlockedButton>);
 
   async function decide(act: "approve" | "reject", comment: string) {
@@ -142,7 +142,7 @@ export function VersionReview({ spaceId, id, versionId }: { spaceId: string; id:
       )}
       changes={comparing && table}
       settings={!comparing && table}
-      preview={v.spec && <VersionPreview spaceId={spaceId} id={id} v={v} canPreview={mayDo(roles, "previewSource")} />} />
+      preview={v.spec && <VersionPreview spaceId={spaceId} id={id} v={v} canPreview={mayDo(can, "previewSource")} />} />
   );
 }
 

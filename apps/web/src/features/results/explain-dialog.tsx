@@ -117,7 +117,7 @@ export default function ExplainDialog({ spaceId, configId, reconName, row, sides
   const rolesQ = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) });
   const b = workId ? wq.data : undefined;
   const u = useUnmatchWork(spaceId, workId ?? "", b);
-  const v = b && rolesQ.data ? workView(b, { user, roles: rolesQ.data.roles, picked: u.picked }) : null;
+  const v = b && rolesQ.data ? workView(b, { user, can: rolesQ.data.can, picked: u.picked }) : null;
   const other = b ? b.recon.sides[b.item.side === "a" ? 1 : 0] : "";
   const wide = !!v && (v.settle.length > 0 || b?.request?.status === "pending");
   return (

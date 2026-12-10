@@ -124,6 +124,11 @@ export const SPACE_MEMBERS = (id: string): TableDef<{ q: string }> => ({ key: SP
 export const userSpaces = (userId: string) => ({
   key: [...SPACES_KEY, "user", userId] as const, url: `/api/users/${encodeURIComponent(userId)}/spaces?pageSize=100`,
 });
+/**
+ * The roles a member can hold in a space (every role of the Roles page, name A–Z; a fleet keeps far fewer than 100),
+ * each with the space permissions it holds: the role pickers of Members and Users, the assignee and approver pickers.
+ */
+export const spaceRoleOptions = (id: string) => ({ key: [...SPACES_KEY, "roles", id] as const, url: `/api/spaces/${encodeURIComponent(id)}/roles?pageSize=100` });
 /** Add-member picker: one page of 100 users (name A–Z), or those matching `q`, each flagged when already a member. */
 export const spaceCandidates = (id: string, q = "") => ({
   key: [...SPACES_KEY, "candidates", id, q] as const,

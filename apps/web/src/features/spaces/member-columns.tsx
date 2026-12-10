@@ -10,7 +10,7 @@ import { statusTone } from "@/lib/shared/categories";
  */
 export const MEMBER_COLUMNS: Column<SpaceMemberDto>[] = [
   { key: "name", header: "Member", sortable: true, mobile: "title", className: "min-w-48", cell: (m) => <Truncate title={m.name}><span className="font-medium text-fg">{m.name}</span></Truncate> },
-  { key: "roles", header: "Roles in this space", cell: (m) => <SpaceRoleChips roles={m.roles} /> },
+  { key: "roles", header: "Roles in this space", cell: (m) => <SpaceRoleChips roles={m.roles} names={m.roleNames} /> },
   { key: "status", header: "Status", cell: (m) => (m.active ? <StatusChip health={statusTone("active")} label="Active" /> : <StatusChip health={statusTone("inactive")} label="Inactive" />) },
   { key: "lastSignInAt", header: "Last sign-in", className: "md:max-xl:hidden", cell: (m): ReactNode =>
     (m.lastSignInAt ? <RelativeTime at={Date.parse(m.lastSignInAt)} /> : <span className="text-fg-3">Never</span>) },

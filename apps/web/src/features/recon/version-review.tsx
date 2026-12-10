@@ -24,7 +24,7 @@ import { at, reviewReason } from "./recon-text";
 import { RECON_VERSION_SHAPE } from "./shapes";
 import { SimChanges } from "./sim-changes";
 import { SpecView } from "./spec-view";
-import { MAKER_REASON, reconApi, reconEditHref, reconHref, reconsHref, useRecon, useReconVersion, useSpaceRoles } from "./use-recons";
+import { MAKER_REASON, reconApi, reconEditHref, reconHref, reconsHref, useRecon, useReconVersion, useSpaceCan } from "./use-recons";
 import { EditIcon } from "@starterkit/ui/ui/icons";
 import { Icon } from "@starterkit/ui/ui/icon";
 
@@ -52,7 +52,7 @@ function lineOf(v: ReconVersionDetailDto, published: number | null): string {
 export function ReconVersionReview({ spaceId, id, versionId }: { spaceId: string; id: string; versionId: string }) {
   const rq = useRecon(spaceId, id);
   const vq = useReconVersion(spaceId, id, versionId);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const { user } = useAuth();
   const qc = useQueryClient();
   const router = useRouter();
@@ -69,8 +69,8 @@ export function ReconVersionReview({ spaceId, id, versionId }: { spaceId: string
   const r = rq.data, v = vq.data;
   if (!r || !v || skeleton) return <LoadingShape sections={RECON_VERSION_SHAPE} shown={skeleton} />;
 
-  const checker = mayDo(roles, "approveVersion");
-  const maker = mayDo(roles, "editRecon");
+  const checker = mayDo(can, "approveVersion");
+  const maker = mayDo(can, "editRecon");
   const approveWhy = reviewReason(v, user.id, checker, "approve", isSuperadmin(user.roles));
   const rejectWhy = reviewReason(v, user.id, checker, "reject", isSuperadmin(user.roles));
   const published = r.published && r.published.id !== v.id && v.status !== "retired" ? r.published.version : null;

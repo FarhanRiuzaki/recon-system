@@ -26,7 +26,7 @@ import { categoryFilterOptions, groupByCategory } from "@/lib/shared/recon-categ
 import { SOURCES, type SourceFilters } from "@/lib/shared/queries";
 import { SOURCE_LEGEND } from "@/lib/shared/source-status";
 import { sourceColumns } from "./source-columns";
-import { NEW_SOURCE_REASON, newSourceHref, useSourceSummary, useSpaceRoles } from "./use-sources";
+import { NEW_SOURCE_REASON, newSourceHref, useSourceSummary, useSpaceCan } from "./use-sources";
 
 /** The summary tiles (Figma 02 Sources v1.0.6), in order; each filters the list to its state. */
 const TILES: { state: SourceStateFilter; label: string; caption: string; icon: typeof CheckIcon }[] = [
@@ -51,7 +51,7 @@ export function SourcesPage({ spaceId }: { spaceId: string }) {
   const columns = useMemo(() => sourceColumns(spaceId), [spaceId]);
   const t = useTableQuery<SourceRowDto, SourceFilters>(def);
   const summary = useSourceSummary(spaceId).data;
-  const admin = mayDo(useSpaceRoles(spaceId), "connectSource");
+  const admin = mayDo(useSpaceCan(spaceId), "connectSource");
   const categories = useReconCategories().data?.items;
   const category = useMemo(() => menuChoice(t.state.category, categoryFilterOptions(categories ?? []), "All categories", "categories"), [t.state.category, categories]);
   // the space's recons by name (a space keeps far fewer than 100); only a published recon reads sources

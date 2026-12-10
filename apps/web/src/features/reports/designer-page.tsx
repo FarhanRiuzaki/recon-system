@@ -36,7 +36,7 @@ import { serialSaver } from "./saver";
 import {
   addColumn, addGroup, columnOfField, draftProblem, history, type History, keyAction, moveColumn, removeColumn, replaceField, sendProblem, setFormat, specialColumn,
 } from "./spec-model";
-import { reportsApi, reportsHref, useFields, usePreview, useSampleState, useSpaceRoles, useTemplate, useTemplateActions } from "./use-reports";
+import { reportsApi, reportsHref, useFields, usePreview, useSampleState, useSpaceCan, useTemplate, useTemplateActions } from "./use-reports";
 
 const SAVE_DELAY_MS = 800;
 const yesterday = () => appDate(Date.now() - 86_400_000);
@@ -68,7 +68,7 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
   const router = useRouter();
   const { template, versions } = useTemplate(spaceId, templateId);
   const act = useTemplateActions(spaceId, templateId);
-  const canEdit = mayDo(useSpaceRoles(spaceId), "editReports");
+  const canEdit = mayDo(useSpaceCan(spaceId), "editReports");
   const v = versions.data?.items.find((x) => (asked ? x.id === asked : x.status === "draft" || x.status === "waiting"));
   const versionId = v?.id ?? "";
   const readOnly = !v || v.status !== "draft" || !canEdit;

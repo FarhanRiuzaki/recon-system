@@ -3,6 +3,7 @@
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
+import Link from "next/link";
 import { ActionMenu, activeElement, ColumnsMenu, DataTable, FilterLayout, FilterSearch, FilterSurface, focusBack, Notice, Panel, StatusChip, Toolbar } from "@starterkit/ui/ds";
 import { HEALTH } from "@starterkit/ui/lib/status";
 import { Button } from "@starterkit/ui/ui/button";
@@ -16,13 +17,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { SpaceDto } from "@starterkit/shared/contracts/spaces";
 import { spaceMore } from "./space-settings";
 import { useAuth } from "@/lib/client/auth-context";
+import { useSpaceRoleOptions } from "@/lib/client/use-space-role-options";
 import { useTableQuery } from "@/lib/client/use-table-query";
 import type { SpaceMemberDto } from "@starterkit/shared/contracts/spaces";
 import { mayDo, LAST_SPACE_ADMIN, SOURCE_ADMIN_REASON } from "@starterkit/shared/spaces";
 import { activityInvestigationHref } from "@/lib/shared/activity-links";
 import { SPACE_MEMBERS } from "@/lib/shared/queries";
 import { MEMBER_COLUMNS } from "./member-columns";
-import { RoleMatrix } from "./role-matrix";
 import { SPACES_KEY, useSpace } from "./use-spaces";
 import { statusTone } from "@/lib/shared/categories";
 
@@ -39,9 +40,11 @@ const FILTER_FIELDS = [{ key: "q", label: "Search" }] as const;
 const LEGEND = [{ health: statusTone("active"), label: "Active", description: "Can sign in." }, { health: statusTone("inactive"), label: "Inactive", description: HEALTH.stopped.description }];
 
 /**
- * A space's members (page.tsx has checked the viewer may open the space and prefetched it with the first page) and
- * the read-only role matrix. A space admin of this space, or a holder of space.manage, also sees Add member and the row
- * actions Change roles and Remove from space; only a space.manage holder may grant or remove Source admin.
+ * A space's members (page.tsx has checked the viewer may open the space and prefetched it with the first page): who is
+ * in the space and which roles of the Roles page each holds here. What a role may do is set on the Roles page only
+ * (owner, 10 Dec, DEC-071), the same in every space; this page says so and links there. A member whose roles manage
+ * members, or a holder of space.manage, also sees Add member and the row actions Change roles and Remove from space;
+ * only a space.manage holder may grant or remove a role that connects sources.
  */
 export function MembersPage({ id }: { id: string }) {
   const { can } = useAuth();
@@ -50,7 +53,11 @@ export function MembersPage({ id }: { id: string }) {
   const t = useTableQuery<SpaceMemberDto, { q: string }>(SPACE_MEMBERS(id));
   const name = space?.name ?? "";
   const canSourceAdmin = can("space.manage");
-  const manage = canSourceAdmin || mayDo(space?.roles ?? [], "manageMembers");
+  const manage = canSourceAdmin || mayDo(space?.can ?? [], "manageMembers");
+  const roleOptions = useSpaceRoleOptions(id).data;
+  /** The keys of the roles that hold `action` now (none while the roles load: nothing is locked then, the API still refuses). */
+  const rolesThat = (action: "manageMembers" | "connectSource") => new Set((roleOptions ?? []).filter((r) => mayDo(r.can, action)).map((r) => r.key));
+  const managing = rolesThat("manageMembers"), connecting = rolesThat("connectSource");
   type Open = { kind: "add" } | { kind: "roles" | "remove"; member: SpaceMemberDto };
   const [dialog, setDialog] = useState<Open | null>(null);
   const [settings, setSettings] = useState(false);
@@ -79,10 +86,10 @@ export function MembersPage({ id }: { id: string }) {
   // otherwise nothing is locked here and the API's 409 last_space_admin shows in the dialog. A role filter on the
   // members API would lift that ceiling.
   const complete = !t.state.q && !t.totalCapped && t.rows.length === t.total;
-  const activeAdmin = (m: SpaceMemberDto) => m.active && m.roles.includes("space_admin");
+  const activeAdmin = (m: SpaceMemberDto) => m.active && m.roles.some((r) => managing.has(r));
   const lastAdmin = (m: SpaceMemberDto) => complete && activeAdmin(m) && !t.rows.some((o) => o.userId !== m.userId && activeAdmin(o));
   /** Why "Remove from space" is off for `m`, or null. */
-  const removeBlocked = (m: SpaceMemberDto) => (lastAdmin(m) ? LAST_SPACE_ADMIN : !canSourceAdmin && m.roles.includes("source_admin") ? SOURCE_ADMIN_REASON : null);
+  const removeBlocked = (m: SpaceMemberDto) => (lastAdmin(m) ? LAST_SPACE_ADMIN : !canSourceAdmin && m.roles.some((r) => connecting.has(r)) ? SOURCE_ADMIN_REASON : null);
 
   const setStatus = async (status: SpaceDto["status"]) => {
     await api<SpaceDto>(`/api/spaces/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ status }) });
@@ -115,7 +122,7 @@ export function MembersPage({ id }: { id: string }) {
           error={t.loadError ? { title: "Couldn't load members", cause: errorText(t.loadError), onRetry: () => void t.query.refetch() } : null}
           empty={t.state.q
             ? { icon: UsersIcon, title: "No members match", description: "Change the search, or clear it to see every member." }
-            : { icon: UsersIcon, title: "No members yet", description: "Members appear here after a space admin adds them." }}
+            : { icon: UsersIcon, title: "No members yet", description: "Members appear here once someone who manages this space adds them." }}
           rowActions={can("audit.view") || manage ? (m) => {
             const blocked = removeBlocked(m);
             return (
@@ -130,7 +137,10 @@ export function MembersPage({ id }: { id: string }) {
           } : undefined} />
       </Panel>}
       </FilterLayout>
-      <RoleMatrix />{/* in the surface: the same column as the list, ending at the Filters rail */}
+      <Notice>
+        What each role can do is set on the Roles page and is the same in every space. Here a person is given the roles they hold in this space.
+        {can("role.view") && <>{" "}<Link href="/roles" className="underline underline-offset-4">Open Roles</Link></>}
+      </Notice>
       </FilterSurface>
       {space && dialog?.kind === "add" && <AddMemberDialog space={space} canSourceAdmin={canSourceAdmin} onClose={close} returnFocus={returnFocus} />}
       {space && dialog?.kind === "roles" && (

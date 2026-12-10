@@ -28,15 +28,13 @@
             "type": "array",
             "items": {
               "type": "string",
-              "enum": [
-                "space_admin",
-                "source_admin",
-                "config_maker",
-                "config_checker",
-                "operator",
-                "reviewer",
-                "viewer"
-              ]
+              "pattern": "^[a-z0-9_-]{2,40}$"
+            }
+          },
+          "roleNames": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           }
         },
@@ -45,7 +43,8 @@
           "code",
           "name",
           "status",
-          "roles"
+          "roles",
+          "roleNames"
         ],
         "additionalProperties": false
       }

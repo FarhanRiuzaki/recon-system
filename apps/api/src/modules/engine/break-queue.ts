@@ -307,7 +307,7 @@ export function takeBreaks(ctx: Ctx, b: TakeBreaksBody): Promise<BulkResult> {
  */
 export function setBreakState(ctx: Ctx, b: BreakStateBody): Promise<BulkResult> {
   // who may move anyone's break: the roles that assign (SPACE_ACTION.assign), as the screen offers it
-  const lead = isSuperadmin(ctx.user.roles) || mayDo(ctx.space!.roles, "assign");
+  const lead = isSuperadmin(ctx.user.roles) || mayDo(ctx.space!.can, "assign");
   return change(ctx, b.ids, "break.state", (x) => {
     if (!x.assigneeId || (x.state && !WORKING.has(x.state))) return "invalid_state";
     if (x.assigneeId !== ctx.user.id && !lead) return "forbidden";

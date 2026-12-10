@@ -18,6 +18,7 @@
 import type { SourceCountBody, SourceCountDto, SourceCountStateDto, SourceFunnelDto, SourceSpec } from "@starterkit/shared/contracts/sources";
 import { COUNT_KEEP_HOURS, COUNT_MAX_HOURS, COUNT_ROWS_MAX, COUNT_STARTS_PER_HOUR, type LookupEngine } from "@starterkit/shared/lookups";
 import type { DbEngine } from "@starterkit/shared/sources";
+import { mayDo } from "@starterkit/shared/spaces";
 import { and, desc, eq, inArray, lt, sql } from "drizzle-orm";
 import type { InTx, Tx } from "../../kernel/db";
 import { ApiError, errorDetail, isUniqueViolation } from "../../kernel/errors";
@@ -76,7 +77,7 @@ export async function startCount(ctx: Ctx, id: string, versionId: string, b: Sou
     const v = await versionOf(tx, s, versionId);
     if (b.spec) {
       // as the preview: a config checker counts the version as saved; unsaved edits are a maker's or a source admin's
-      if (!ctx.space!.roles.some((r) => r === "source_admin" || r === "config_maker")) throw new ApiError("forbidden");
+      if (!mayDo(ctx.space!.can, "editSource")) throw new ApiError("forbidden");
       await checkSpec(tx, s, b.spec);
       await sameReading(tx, ctx, s, v, b.spec);
     }

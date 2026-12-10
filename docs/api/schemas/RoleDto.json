@@ -6,6 +6,9 @@
     "id": {
       "type": "string"
     },
+    "key": {
+      "type": "string"
+    },
     "name": {
       "type": "string"
     },
@@ -22,14 +25,21 @@
       "type": "integer",
       "minimum": -9007199254740991,
       "maximum": 9007199254740991
+    },
+    "memberCount": {
+      "type": "integer",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
     }
   },
   "required": [
     "id",
+    "key",
     "name",
     "locked",
     "permissions",
-    "userCount"
+    "userCount",
+    "memberCount"
   ],
   "additionalProperties": false
 }

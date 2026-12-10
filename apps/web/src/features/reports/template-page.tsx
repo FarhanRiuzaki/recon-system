@@ -18,7 +18,7 @@ import { errorText, isNotFound } from "@/lib/client/api";
 import { statusTone } from "@/lib/shared/categories";
 import { EDIT_DRAFT_REASON, TEMPLATE_STATUS_LABEL, VERSION_STATUS_LABEL } from "./report-text";
 import { DesignView } from "./designer-page";
-import { reportsHref, useSpaceRoles, useTemplate, useTemplateActions } from "./use-reports";
+import { reportsHref, useSpaceCan, useTemplate, useTemplateActions } from "./use-reports";
 
 const GenerateDialog = dynamic(() => import("./generate-dialog").then((m) => m.GenerateDialog), { ssr: false });
 
@@ -26,7 +26,7 @@ export function TemplatePage({ spaceId, templateId }: { spaceId: string; templat
   const router = useRouter();
   const { template, versions } = useTemplate(spaceId, templateId);
   const act = useTemplateActions(spaceId, templateId);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const [generate, setGenerate] = useState(false);
   const t = template.data;
   if (template.error && isNotFound(template.error)) return <DetailNotFound title="Report template not found" noun="report template" list={{ href: reportsHref(spaceId, "/templates"), label: "Report templates" }} />;
@@ -41,14 +41,14 @@ export function TemplatePage({ spaceId, templateId }: { spaceId: string; templat
       router.push(reportsHref(spaceId, `/templates/${encodeURIComponent(templateId)}/draft?version=${encodeURIComponent(v.id)}`));
     } catch (e) { toast.error(errorText(e)); }
   };
-  const editor = mayDo(roles, "editReports");
+  const editor = mayDo(can, "editReports");
   return (
     <div className="grid gap-section">
       <PageHeader title={t.name} trail={[{ label: "Reports", href: reportsHref(spaceId, "/templates") }]}
         status={<StatusChip health={statusTone(t.status === "active" ? "active" : t.status === "retired" ? "retired" : t.status === "waiting" ? "waiting" : "draft")} label={`${TEMPLATE_STATUS_LABEL[t.status]}${t.activeVersion ? ` · v${t.activeVersion}` : ""}`} />}
         description={`${t.recon.name}${open ? ` · draft v${vs.find((v) => v.id === open.id)?.version} ${open.status === "waiting" ? "waiting for approval" : "open"}` : ""}`}
         actions={<>
-          {mayDo(roles, "generateReports") && t.status === "active" && <Button variant="create" onClick={() => setGenerate(true)}><Icon icon={AddIcon} />Generate report</Button>}
+          {mayDo(can, "generateReports") && t.status === "active" && <Button variant="create" onClick={() => setGenerate(true)}><Icon icon={AddIcon} />Generate report</Button>}
           {t.status === "retired" ? null : editor ? <Button variant="edit" onClick={() => void edit()}><Icon icon={EditIcon} />{open?.status === "waiting" ? "View draft" : "Edit draft"}</Button> : <BlockedButton variant="edit" reason={EDIT_DRAFT_REASON}><Icon icon={EditIcon} />Edit draft</BlockedButton>}
         </>}
         more={editor && t.status !== "retired" ? [{ label: "Retire report template", destructive: true, confirm: {

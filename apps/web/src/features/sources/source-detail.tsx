@@ -1,6 +1,6 @@
 "use client";
 
-import { mayDo } from "@starterkit/shared/spaces";
+import { mayDo, type SpaceCan } from "@starterkit/shared/spaces";
 import { useQueryClient } from "@tanstack/react-query";
 import dynamic from "next/dynamic";
 import Link from "next/link";
@@ -31,7 +31,7 @@ import { SourceStatusChip } from "./source-status-chip";
 import { SOURCE_DETAIL_SHAPE } from "./shapes";
 import { SOURCE_TABS, type SourceTab } from "./source-text";
 import { at, CONNECT_TIMEOUT_LABEL, connectTimeoutText, day, errorSentence, KIND_LABEL, lagText, missingText, scheduleText } from "./source-text";
-import { EDIT_REASON, NEW_SOURCE_REASON, RENAME_REASON, newVersionHref, RUN_REASON, sourceApi, sourceHref, sourcesHref, useRunSource, useSpaceRoles, useStartVersion, useWatchedSource, versionHref } from "./use-sources";
+import { EDIT_REASON, NEW_SOURCE_REASON, RENAME_REASON, newVersionHref, RUN_REASON, sourceApi, sourceHref, sourcesHref, useRunSource, useSpaceCan, useStartVersion, useWatchedSource, versionHref } from "./use-sources";
 
 const DuplicateSourceDialog = dynamic(() => import("./duplicate-dialog").then((m) => m.DuplicateSourceDialog), { ssr: false });
 const RenameSourceDialog = dynamic(() => import("./rename-dialog").then((m) => m.RenameSourceDialog), { ssr: false });
@@ -44,14 +44,14 @@ const TAB_LABEL: Record<SourceTab, string> = { overview: "Overview", records: "R
  * from the published version; a role that may not change sources gets the reason.
  */
 /** A source nobody submitted or shared (DELETE …/sources/{id} takes it), for a source admin (designer review 03). */
-export const discardable = (s: SourceDto, roles: readonly string[]) =>
-  mayDo(roles, "connectSource") && !s.owner && s.publishedVersion === null && !s.draft?.submitterId && !s.draft?.reviewComment && !s.shares.length;
+export const discardable = (s: SourceDto, can: readonly SpaceCan[]) =>
+  mayDo(can, "connectSource") && !s.owner && s.publishedVersion === null && !s.draft?.submitterId && !s.draft?.reviewComment && !s.shares.length;
 
-export function editAction(s: SourceDto, spaceId: string, roles: readonly string[], start: { busy: boolean; run: () => void }): PlainAction {
-  const may = mayDo(roles, "editSource");
+export function editAction(s: SourceDto, spaceId: string, can: readonly SpaceCan[], start: { busy: boolean; run: () => void }): PlainAction {
+  const may = mayDo(can, "editSource");
   if (!may) return { label: "Edit source", reason: EDIT_REASON };
   if (s.draft?.status === "in_review") return { label: `Open version ${s.draft.version}`, href: versionHref(spaceId, s.id, s.draft.id) };
-  if (s.draft) return { label: "Edit source", href: newVersionHref(spaceId, s.id, mayDo(roles, "connectSource") ? 1 : 2) };
+  if (s.draft) return { label: "Edit source", href: newVersionHref(spaceId, s.id, mayDo(can, "connectSource") ? 1 : 2) };
   return { label: "Edit source", onSelect: start.run, busy: start.busy };
 }
 const PAUSED_REASON = "This source is paused. Pulls start again once a new source version is approved.";
@@ -149,7 +149,7 @@ function Volume({ s }: { s: SourceDto }) {
 export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string; tab: SourceTab }) {
   // a read asked for here (Pull now, a rollback) is watched to its end: the page updates without a reload
   const { q, watching, watch } = useWatchedSource(spaceId, id);
-  const roles = useSpaceRoles(spaceId);
+  const can = useSpaceCan(spaceId);
   const run = useRunSource(spaceId, id, q.data?.kind, watch);
   const reading = run.isPending || watching;
   const start = useStartVersion(spaceId, id);
@@ -167,7 +167,7 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   const own = !s.owner;
   const h = s.health;
   /** Why the viewer can't pull now, or null. */
-  const blocked = !mayDo(roles, "connectSource") ? RUN_REASON : s.status === "paused" ? PAUSED_REASON : null;
+  const blocked = !mayDo(can, "connectSource") ? RUN_REASON : s.status === "paused" ? PAUSED_REASON : null;
   const date = s.kind === "db_snapshot" ? h?.businessDate : undefined;
   // Never published: nothing can be pulled (the API answers 400), so the page offers no Pull now at all.
   const pull = own && !!s.publishedVersion && (
@@ -177,11 +177,11 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   );
   const shown: SourceTab = own ? tab : "overview";
   const missing = !!h?.missingDate;
-  const edit = editAction(s, spaceId, roles, { busy: start.isPending, run: () => start.mutate() });
+  const edit = editAction(s, spaceId, can, { busy: start.isPending, run: () => start.mutate() });
   // a copy to change only its query or lookups (owner, 7 Dec): a source admin's, as adding a source is
-  const duplicate: PlainAction = mayDo(roles, "connectSource") ? { label: "Duplicate source", onSelect: () => setDuplicating(true) } : { label: "Duplicate source", reason: NEW_SOURCE_REASON };
+  const duplicate: PlainAction = mayDo(can, "connectSource") ? { label: "Duplicate source", onSelect: () => setDuplicating(true) } : { label: "Duplicate source", reason: NEW_SOURCE_REASON };
   // tidy its name and code before the recons are made (owner, 8 Dec): a source admin's, as its settings are
-  const rename: PlainAction = mayDo(roles, "connectSource") ? { label: "Rename source", onSelect: () => setRenaming(true) } : { label: "Rename source", reason: RENAME_REASON };
+  const rename: PlainAction = mayDo(can, "connectSource") ? { label: "Rename source", onSelect: () => setRenaming(true) } : { label: "Rename source", reason: RENAME_REASON };
   /** DELETE …/sources/{id}: the source goes (a draft one, or one with everything it took in), and the list opens. */
   const remove = async (what: string) => {
     await api(sourceApi(spaceId, id), { method: "DELETE" });
@@ -194,8 +194,8 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
   return (
     <div className="grid gap-section">
       <PageHeader title={s.name} status={<SourceStatusChip s={s} />} description={summary(s)} actions={pull || undefined}
-        more={own ? [edit, rename, duplicate, ...(discardable(s, roles) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, () => remove("the draft source")) }]
-          : mayDo(roles, "connectSource") ? [{ label: "Delete source", destructive: true as const, reason: deleteBlocked(s), confirm: deleteConfirm(s.name, () => remove("the source")) }] : [])] : undefined} />
+        more={own ? [edit, rename, duplicate, ...(discardable(s, can) ? [{ label: "Delete draft source", destructive: true as const, confirm: discardConfirm(s.name, () => remove("the draft source")) }]
+          : mayDo(can, "connectSource") ? [{ label: "Delete source", destructive: true as const, reason: deleteBlocked(s), confirm: deleteConfirm(s.name, () => remove("the source")) }] : [])] : undefined} />
       {duplicating && <DuplicateSourceDialog spaceId={spaceId} source={s} onClose={() => setDuplicating(false)} />}
       {renaming && <RenameSourceDialog spaceId={spaceId} source={s} onClose={() => setRenaming(false)} />}
       {s.owner && (
@@ -244,7 +244,7 @@ export function SourceDetail({ spaceId, id, tab }: { spaceId: string; id: string
                 { label: "Grace", value: h.graceMinutes ? `${h.graceMinutes} min: degraded past half, down past it` : "Not set: the lag isn't judged. The source's own health settings set one." },
               ]} />
             </Panel>
-            {own && <PullHistory spaceId={spaceId} id={id} onQueued={watch} rollback={mayDo(roles, "connectSource") ? { blocked: s.status === "paused" ? PAUSED_REASON : null } : null} />}
+            {own && <PullHistory spaceId={spaceId} id={id} onQueued={watch} rollback={mayDo(can, "connectSource") ? { blocked: s.status === "paused" ? PAUSED_REASON : null } : null} />}
             </div>
           )}
           {s.connection && !s.connection.options.tls && (

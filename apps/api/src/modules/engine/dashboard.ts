@@ -125,7 +125,7 @@ export async function reconDashboard(ctx: Ctx, q: ReconDashboardQuery, now = new
   const live: { s: (typeof scope)[number]; summary: Awaited<ReturnType<typeof breakSummary>>; groups: Awaited<ReturnType<typeof openBreakdown>> }[] = [];
   for (let i = 0; i < scope.length; i += LIVE_SPACES) {
     live.push(...await Promise.all(scope.slice(i, i + LIVE_SPACES).map(async (s) => {
-      const c = { ...ctx, space: { id: s.id, roles: s.roles } };
+      const c = { ...ctx, space: { id: s.id, roles: s.roles, can: s.can } };
       const [summary, groups] = await Promise.all([breakSummary(c, filter, now), openBreakdown(c, filter, now)]);
       return { s, summary, groups };
     })));

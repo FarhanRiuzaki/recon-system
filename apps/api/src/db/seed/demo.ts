@@ -10,7 +10,7 @@ import { hashPassword, LDAP_PASSWORD } from "../../modules/auth";
 import { userIdentities } from "../../modules/oauth";
 import { importFeeds } from "../../modules/imports";
 import { projects as projectsTable } from "../../modules/projects";
-import { roles, userRoles } from "../../modules/rbac";
+import { rolePermissions, roles, userRoles } from "../../modules/rbac";
 import { type SpaceRole, spaceMembers, spaces as spacesTable } from "../../modules/spaces";
 import { recoveryCodes, users as usersTable } from "../../modules/users";
 import { seedDemoSources } from "./demo-sources";
@@ -103,7 +103,13 @@ export async function seedDemo(db: Tx, env: Record<string, string | undefined> =
   if (!(await db.select({ id: roles.id }).from(roles).where(eq(roles.name, "Superadmin")).limit(1)).length) throw new Error("Run the system seed first (bun run db:seed).");
   // the demo's own roles (the system seed makes only Superadmin, Maker, Approver): Admin = every permission but roles
   // and permissions, Viewer = users and the activity log
-  await db.transaction((tx) => ensureRoles(tx, DEMO_ROLES));
+  await db.transaction(async (tx) => {
+    await ensureRoles(tx, DEMO_ROLES);
+    // "Viewer" is also a built-in space role (the system seed made it): the demo's global rights are added to that one role
+    const [viewer] = await tx.select({ id: roles.id }).from(roles).where(eq(roles.name, "Viewer"));
+    const perms = DEMO_ROLES.find((r) => r.name === "Viewer")!.perms;
+    if (viewer) await tx.insert(rolePermissions).values(perms.map((permission) => ({ roleId: viewer.id, permission }))).onConflictDoNothing();
+  });
   const roleIds = new Map((await db.select({ name: roles.name, id: roles.id }).from(roles)).map((r) => [r.name, r.id]));
   const { password, codes } = await (hashes ??= Promise.all([hashPassword(SEED_PASSWORD), Promise.all(RECOVERY_CODES.map(hashPassword))])
     .then(([password, codes]) => ({ password, codes })));

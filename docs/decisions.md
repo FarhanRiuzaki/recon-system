@@ -1016,3 +1016,45 @@ don't need the panel. Lists with many filters (Unmatch's other filters, Operatio
 **Consequences.** Filter counts are no longer shown for the category on Sources and Recons (a dropdown has none). The
 standard (`AGENTS.md` §7, §13) names both patterns.
 
+
+## DEC-071 — Roles are global: one Roles page decides what a role may do, in the app and in every space
+
+**Date:** 10 Dec 2026 · **Owner:** the owner (request of 10 Dec, choice B)
+
+**Context.** Access was set in two places. The Roles page held the app's permissions (users, roles, audit, Open API,
+…); a space's Members page held seven fixed space roles whose rights were written in code (`SPACE_ACTION` role lists)
+and shown as a read-only matrix. The owner could not change what an Operator may do, the Roles page did not show the
+space modules, and the same word "role" meant two things.
+
+**Decision.** One set of roles, managed on the Roles page, the same in every space.
+
+- The catalog gains the space permissions (`MODULES` entries with `scope: "space"`): `unmatch.{work,assign,posting_payload}`,
+  `recon.{edit,simulate,delete,run,rollback,columns,sign_off,preview_posting}`, `version.approve`,
+  `source.{edit,preview,connect,share,lookup_servers}`, `inbox.{view,upload,manage}`,
+  `report.{view,edit,generate,download_full}`, `member.manage`, `approval_rule.manage`. A role's page shows them under
+  "In a space", each in words, beside the app matrix ("In the app").
+- A space's Members page only says who is in the space and which roles each holds there (the owner's choice B: the
+  role is picked per space, so one person can be Operator in one space and Reviewer in another). It sets no rights and
+  shows no matrix. A user sees exactly the spaces they are a member of; one user can be in several.
+- A space permission applies only through a role held as a member of that space; an app permission only through a role
+  held on the Users page. So a role given on the Users page never opens a space's data, and a membership never grants
+  an app permission. A Superadmin has everything everywhere, as before (DEC-051).
+- The seven former space roles are ordinary roles now (Space admin, Source admin, Config maker, Config checker,
+  Operator, Reviewer, Viewer), seeded with exactly what they could do before (`BUILT_IN_ROLE_ACTIONS`); the owner can
+  change them, rename them, or make new ones. Every member of a space reads it; the permissions are the changes.
+- `roles.key` names a role for memberships and approval groups and never changes: the former slug for those seven,
+  else the role's id. `space_members.role` references it (`drizzle/0108_space_member_roles.sql`), so existing
+  memberships and workflow levels keep working without a data rewrite.
+
+**Rules kept.** Maker-checker (no one approves their own request). Granting or removing a role that holds
+`source.connect` needs the app's `space.manage`. A space keeps at least one active member whose role holds
+`member.manage` (409 `last_space_admin`). No one grants a permission they lack. A role held by a user or by a member
+can't be deleted.
+
+**How it is enforced.** A guard names `ANY_MEMBER` or `SPACE_ACTION.<action>`, which is a permission name now; the
+guard reads the caller's roles in the space and what those roles hold on every request (`spaceAccessOf`), so a change
+on the Roles page applies on the next request. The web asks `mayDo(space.can, <action>)` with the permissions the API
+answers (`SpaceRowDto.can`); `SpaceCan` is its own type, so a list of role names can't be passed by mistake.
+
+**Not done yet.** A workflow level's approver group still names roles by key and its editor offers the seven built-in
+ones; picking a role made on the Roles page there is the next step.

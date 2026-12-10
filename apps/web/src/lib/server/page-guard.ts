@@ -9,7 +9,7 @@ import type { UserDto } from "@starterkit/shared/contracts/users";
 import { pagePerm } from "@/lib/shared/nav";
 import { spaceDetail } from "@/lib/shared/queries";
 import type { PermissionName } from "@starterkit/shared/permissions";
-import { mayDo } from "@starterkit/shared/spaces";
+import { mayDo, type SpaceCan } from "@starterkit/shared/spaces";
 import { backendJson, v1Path } from "./backend";
 import { authContext, getSession } from "./session";
 
@@ -55,13 +55,13 @@ const workflowsPage = (pathname: string): boolean => /^\/spaces\/[^/?#]+\/workfl
 
 /**
  * What the caller may do with a space's workflows, as the API's guards let them: any member or a `workflow.view`
- * holder reads (`{ space: SPACE_ROLES, or: "workflow.view" }`); a space admin (SPACE_ACTION.editWorkflows) or a
+ * holder reads (`{ space: ANY_MEMBER, or: "workflow.view" }`); a member whose roles hold SPACE_ACTION.editWorkflows or a
  * `workflow.manage` holder edits, once they read. `space` is openSpace's answer (null: not a member, no space.view).
  */
-export function workflowAccess(space: { roles: readonly string[] } | null, perms: readonly string[]): { read: boolean; manage: boolean } {
-  const roles = space?.roles ?? [];
-  const read = roles.length > 0 || perms.includes("workflow.view");
-  return { read, manage: read && (mayDo(roles, "editWorkflows") || perms.includes("workflow.manage")) };
+export function workflowAccess(space: { roles: readonly string[]; can: readonly SpaceCan[] } | null, perms: readonly string[]): { read: boolean; manage: boolean } {
+  const can = space?.can ?? [];
+  const read = (space?.roles.length ?? 0) > 0 || perms.includes("workflow.view");
+  return { read, manage: read && (mayDo(can, "editWorkflows") || perms.includes("workflow.manage")) };
 }
 
 /**

@@ -15,14 +15,14 @@ import { VersionLayout } from "@/components/version-layout";
 import { errorText } from "@/lib/client/api";
 import { DesignView } from "./designer-page";
 import { VERSION_STATUS_LABEL } from "./report-text";
-import { reportsHref, useSpaceRoles, useTemplate, useTemplateActions } from "./use-reports";
+import { reportsHref, useSpaceCan, useTemplate, useTemplateActions } from "./use-reports";
 
 
 export function VersionPage({ spaceId, templateId, versionId }: { spaceId: string; templateId: string; versionId: string }) {
   const router = useRouter();
   const { template, versions } = useTemplate(spaceId, templateId);
   const act = useTemplateActions(spaceId, templateId);
-  const checker = mayDo(useSpaceRoles(spaceId), "approveVersion");
+  const checker = mayDo(useSpaceCan(spaceId), "approveVersion");
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState<"approve" | "reject" | null>(null);
   const v = versions.data?.items.find((x) => x.id === versionId);

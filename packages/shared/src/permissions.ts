@@ -1,6 +1,19 @@
-export type Action = "view" | "create" | "edit" | "delete" | "manage" | "debug";
+export type Action = "view" | "create" | "edit" | "delete" | "manage" | "debug"
+  // actions of the space modules
+  | "work" | "assign" | "posting_payload" | "simulate" | "run" | "rollback" | "columns" | "sign_off" | "preview_posting"
+  | "approve" | "connect" | "preview" | "share" | "lookup_servers" | "upload" | "generate" | "download_full";
 
-export const MODULES: { key: "user" | "role" | "permission" | "audit" | "project" | "space" | "workflow" | "integration" | "import" | "recon_category"; actions: Action[] }[] = [
+/**
+ * `scope: "space"` (owner, 10 Dec 2026, DEC-071): a permission of work inside a space. A role holds it like any other,
+ * set on the Roles page; it applies in the spaces where a user is a member with that role (Members), never through a
+ * role given on the Users page. The other modules are the app's own (users, roles, the logs, Import …): they apply
+ * through the roles a user holds on the Users page.
+ */
+export const MODULES: {
+  key: "user" | "role" | "permission" | "audit" | "project" | "space" | "workflow" | "integration" | "import" | "recon_category"
+    | "unmatch" | "recon" | "version" | "source" | "inbox" | "report" | "member" | "approval_rule";
+  actions: Action[]; scope?: "space";
+}[] = [
   { key: "user", actions: ["view", "create", "edit", "delete"] },
   { key: "role", actions: ["view", "create", "edit", "delete"] },
   { key: "permission", actions: ["view", "create"] },
@@ -25,6 +38,19 @@ export const MODULES: { key: "user" | "role" | "permission" | "audit" | "project
    * every session reads the catalog, so a view permission would gate nothing.
    */
   { key: "recon_category", actions: ["manage"] },
+  // In a space. Every member reads the space's recons, sources, unmatch items and operation result; these are the changes.
+  /** Take, set state, match, close and request postings (`work`); assign items and lead the queue (`assign`); see a posting's full payload. */
+  { key: "unmatch", actions: ["work", "assign", "posting_payload"], scope: "space" },
+  { key: "recon", actions: ["edit", "simulate", "delete", "run", "rollback", "columns", "sign_off", "preview_posting"], scope: "space" },
+  /** Approve or reject a recon, source or report template version someone else made. */
+  { key: "version", actions: ["approve"], scope: "space" },
+  { key: "source", actions: ["edit", "preview", "connect", "share", "lookup_servers"], scope: "space" },
+  { key: "inbox", actions: ["view", "upload", "manage"], scope: "space" },
+  { key: "report", actions: ["view", "edit", "generate", "download_full"], scope: "space" },
+  /** The space's name, its members and their roles. */
+  { key: "member", actions: ["manage"], scope: "space" },
+  /** The space's approval workflows. */
+  { key: "approval_rule", actions: ["manage"], scope: "space" },
 ];
 
 export type PermissionName =
@@ -37,7 +63,15 @@ export type PermissionName =
   | "workflow.view" | "workflow.manage"
   | "integration.view" | "integration.manage" | "integration.debug"
   | "import.view" | "import.manage"
-  | "recon_category.manage";
+  | "recon_category.manage"
+  | "unmatch.work" | "unmatch.assign" | "unmatch.posting_payload"
+  | "recon.edit" | "recon.simulate" | "recon.delete" | "recon.run" | "recon.rollback" | "recon.columns" | "recon.sign_off" | "recon.preview_posting"
+  | "version.approve"
+  | "source.edit" | "source.preview" | "source.connect" | "source.share" | "source.lookup_servers"
+  | "inbox.view" | "inbox.upload" | "inbox.manage"
+  | "report.view" | "report.edit" | "report.generate" | "report.download_full"
+  | "member.manage"
+  | "approval_rule.manage";
 
 /**
  * A permission name: `<module>.<action>`, a module of lowercase letters and underscores (`recon_category`), an action of
@@ -51,6 +85,13 @@ export const permissionLabel = (part: string): string => (part.charAt(0).toUpper
 export const PERMISSIONS: readonly PermissionName[] = MODULES.flatMap((m) =>
   m.actions.map((a) => `${m.key}.${a}` as PermissionName),
 );
+
+/** The permissions of work inside a space (`scope: "space"`), and the app's own. */
+export const SPACE_PERMISSIONS: readonly PermissionName[] = MODULES.filter((m) => m.scope === "space").flatMap((m) => m.actions.map((a) => `${m.key}.${a}` as PermissionName));
+export const APP_PERMISSIONS: readonly PermissionName[] = PERMISSIONS.filter((p) => !SPACE_PERMISSIONS.includes(p));
+const SPACE_MODULE_KEYS: readonly string[] = MODULES.filter((m) => m.scope === "space").map((m) => m.key);
+/** Whether a catalog name (the app's, or one added on the Permissions page) belongs to a space module. */
+export const isSpacePermission = (name: string): boolean => SPACE_MODULE_KEYS.includes(name.split(".")[0]!);
 
 /**
  * `perms` plus the module's `view` for any other action of that module (`user.edit` → `user.view`): a screen that

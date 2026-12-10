@@ -1,8 +1,8 @@
 // /v1/spaces*: the per-space guard ({ space, or }), check order, membership, the last space_admin, activity entries.
 import { beforeEach, describe, expect, it } from "bun:test";
 import type { Page } from "@starterkit/shared/contracts/common";
-import type { SpaceCandidateDto, SpaceMemberDto, SpaceRowDto, UserSpaceDto } from "@starterkit/shared/contracts/spaces";
-import { SPACE_ROLES, type SpaceRole } from "@starterkit/shared/spaces";
+import type { SpaceCandidateDto, SpaceMemberDto, SpaceRoleDto, SpaceRowDto, UserSpaceDto } from "@starterkit/shared/contracts/spaces";
+import { ANY_MEMBER, SPACE_ACTION, SPACE_ROLES, type SpaceRole } from "@starterkit/shared/spaces";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { api, call, platformAdmin, request, resetData, signIn } from "../../../../../test/helpers/app";
 import { holdTx, lockWaiters } from "../../../../../test/helpers/db";
@@ -251,7 +251,7 @@ describe("members", () => {
       state.ran = true;
       state.ctx = ctx;
       return { ok: true };
-    }, { guard: { space: SPACE_ROLES } });
+    }, { guard: { space: ANY_MEMBER } });
     const go = (token: string) => request(app, `/v1/spaces/${A}/data`, { headers: { "X-Internal-Token": process.env.INTERNAL_API_TOKEN!, Authorization: `Bearer ${token}` } });
     const r = await go(sa);
     expect([r.status, await code(r)]).toEqual([403, "forbidden"]);
@@ -303,7 +303,7 @@ describe("space detail, member status, candidates", () => {
     await db.update(users).set({ lastLoginAt: new Date("2026-01-02T08:00:00.000Z") }).where(eq(users.id, apple));
     expect(await page()).toEqual([["Apple User", true, "2026-01-02T08:00:00.000Z"], ["Viewer User", false, null]]);
     const set = (await (await put(A, viewer, { roles: ["operator"] }, sa)).json()) as SpaceMemberDto;
-    expect(set).toEqual({ userId: viewer, name: "Viewer User", username: "viewer", roles: ["operator"], active: false, lastSignInAt: null });
+    expect(set).toEqual({ userId: viewer, name: "Viewer User", username: "viewer", roles: ["operator"], roleNames: ["Operator"], active: false, lastSignInAt: null });
   });
 
   it("candidates: space_admin sees app users with member flags; operator 403; q matches name and username", async () => {
@@ -367,7 +367,7 @@ describe("GET /v1/users/:id/spaces", () => {
     expect(r.status).toBe(200);
     expect(((await r.clone().json()) as Page<UserSpaceDto>).total).toBe(2);
     expect(await rows(r)).toEqual([["ctop", "CTOP", "active", ["reviewer"]], ["treasury", "Treasury", "active", ["operator", "viewer"]]]);
-    expect(((await (await spacesOf(viewer, sa)).json()) as Page<UserSpaceDto>).items[0]).toEqual({ spaceId: B, code: "ctop", name: "CTOP", status: "active", roles: ["reviewer"] });
+    expect(((await (await spacesOf(viewer, sa)).json()) as Page<UserSpaceDto>).items[0]).toEqual({ spaceId: B, code: "ctop", name: "CTOP", status: "active", roles: ["reviewer"], roleNames: ["Reviewer"] });
     expect(await rows(await spacesOf(viewer, sa, "?sort=-name"))).toEqual([["treasury", "Treasury", "active", ["operator", "viewer"]], ["ctop", "CTOP", "active", ["reviewer"]]]);
     const none = (await (await spacesOf(google, sa)).json()) as Page<UserSpaceDto>;
     expect([none.items, none.total]).toEqual([[], 0]);
@@ -390,8 +390,8 @@ describe("the space guard: roles without a row lock, archived spaces", () => {
   const dataRoutes = () => {
     const ran: string[] = [];
     const app = api().use(guard)
-      .get("/v1/spaces/:spaceId/data", () => (ran.push("GET"), { ok: true }), { guard: { space: SPACE_ROLES } })
-      .post("/v1/spaces/:spaceId/data", () => (ran.push("POST"), { ok: true }), { guard: { space: ["operator"] } });
+      .get("/v1/spaces/:spaceId/data", () => (ran.push("GET"), { ok: true }), { guard: { space: ANY_MEMBER } })
+      .post("/v1/spaces/:spaceId/data", () => (ran.push("POST"), { ok: true }), { guard: { space: SPACE_ACTION.work } });
     const go = (method: string, token: string, s = A) =>
       request(app, `/v1/spaces/${s}/data`, { method, headers: { "X-Internal-Token": process.env.INTERNAL_API_TOKEN!, Authorization: `Bearer ${token}` } });
     return { ran, go };
@@ -429,6 +429,104 @@ describe("the space guard: roles without a row lock, archived spaces", () => {
     expect((await put(A, await idOf("google"), { roles: ["viewer"] }, t)).status).toBe(200);
     expect((await call("PATCH", `/v1/spaces/${A}`, { token: t, body: { status: "active" } })).status).toBe(200);
     expect((await go("POST", t)).status).toBe(200);
+  });
+});
+
+describe("roles are global (DEC-071): the Roles page decides what a role may do, in every space alike", () => {
+  /** A role made on the Roles page (its key is its id) holding `perms`. */
+  const role = async (name: string, ...perms: string[]) => {
+    const id = Bun.randomUUIDv7();
+    await db.insert(roles).values({ id, key: id, name });
+    if (perms.length) await db.insert(rolePermissions).values(perms.map((permission) => ({ roleId: id, permission })));
+    return id;
+  };
+  /** A data route guarded by one space permission (unmatch.work), noting whether it ran. */
+  const work = () => {
+    const app = api().use(guard).post("/v1/spaces/:spaceId/data", ({ ctx }) => ({ roles: ctx.space!.roles, can: [...ctx.space!.can].sort() }), { guard: { space: SPACE_ACTION.work } });
+    return (token: string, s = A) => request(app, `/v1/spaces/${s}/data`, { method: "POST", headers: { "X-Internal-Token": process.env.INTERNAL_API_TOKEN!, Authorization: `Bearer ${token}` } });
+  };
+
+  it("GET …/roles lists every role but the locked Superadmin, name A–Z, each with the space permissions it holds; any member or space.view reads it", async () => {
+    const lead = await role("Settlement lead", "unmatch.work", "user.view");
+    await member(A, await idOf("viewer"), "viewer");
+    const page = (await (await get(`/v1/spaces/${A}/roles?pageSize=100`, await signIn("viewer"))).json()) as Page<SpaceRoleDto>;
+    expect(page.items.map((r) => r.name)).not.toContain("Superadmin");
+    expect(page.items.map((r) => r.name)).toEqual([...page.items.map((r) => r.name)].sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase())));
+    // an app permission the role also holds is not a space permission
+    expect(page.items.find((r) => r.key === lead) as unknown).toEqual({ key: lead, name: "Settlement lead", can: ["unmatch.work"] });
+    expect(page.items.find((r) => r.key === "operator")!.can as string[]).toContain("unmatch.work");
+    expect(((await (await get(`/v1/spaces/${A}/roles?q=settle`, sa)).json()) as Page<SpaceRoleDto>).items.map((r) => r.name)).toEqual(["Settlement lead"]);
+    expect((await get(`/v1/spaces/${A}/roles`, await signIn("google"))).status).toBe(403);
+    expect((await get(`/v1/spaces/${A}/roles?sort=key`)).status).toBe(400);
+    expect((await get(`/v1/spaces/${A}/roles`)).status).toBe(401);
+  });
+
+  it("a role made on the Roles page is given in a space by its key; the member does what it holds there, and only there", async () => {
+    const lead = await role("Settlement lead", "unmatch.work");
+    const viewer = await idOf("viewer");
+    const set = (await (await put(A, viewer, { roles: [lead, "viewer"] }, sa)).json()) as SpaceMemberDto;
+    expect([set.roles, set.roleNames]).toEqual([["viewer", lead], ["Viewer", "Settlement lead"]]);
+    const t = await signIn("viewer");
+    const go = work();
+    const r = await go(t);
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ roles: ["viewer", lead], can: ["inbox.view", "report.view", "unmatch.work"] });
+    // the same person is no member of CTOP: the role opens nothing there
+    expect((await go(t, B)).status).toBe(403);
+    const row = ((await (await get("/v1/spaces", t)).json()) as Page<SpaceRowDto>).items;
+    expect(row.map((x) => [x.code, x.roleNames, x.can])).toEqual([["treasury", ["Viewer", "Settlement lead"], ["inbox.view", "report.view", "unmatch.work"]]]);
+  });
+
+  it("a permission taken from a role, or given to it, applies to every member on the next request", async () => {
+    const lead = await role("Settlement lead");
+    await member(A, await idOf("viewer"), lead as SpaceRole);
+    const t = await signIn("viewer");
+    const go = work();
+    expect((await go(t)).status).toBe(403);
+    await db.insert(rolePermissions).values({ roleId: lead, permission: "unmatch.work" });
+    expect((await go(t)).status).toBe(200);
+    await db.delete(rolePermissions).where(eq(rolePermissions.roleId, lead));
+    expect((await go(t)).status).toBe(403);
+    // still a member: reads stay
+    expect((await get(`/v1/spaces/${A}`, t)).status).toBe(200);
+  });
+
+  it("a role held on the Users page opens no space: its space permissions act only through a membership", async () => {
+    const lead = await role("Settlement lead", "unmatch.work", "member.manage");
+    const google = await idOf("google");
+    await db.insert(userRoles).values({ userId: google, roleId: lead });
+    const t = await signIn("google");
+    expect((await work()(t)).status).toBe(403);
+    expect((await get(`/v1/spaces/${A}`, t)).status).toBe(403);
+    expect((await put(A, await idOf("apple"), { roles: ["viewer"] }, t)).status).toBe(403);
+    expect(await listCodes(t)).toEqual([]);
+  });
+
+  it("a key that is no role is 400 and nothing changes; the locked Superadmin can't be given in a space", async () => {
+    const viewer = await idOf("viewer");
+    const [locked] = await db.select({ key: roles.key }).from(roles).where(eq(roles.locked, true));
+    for (const keys of [["nope"], ["viewer", Bun.randomUUIDv7()], [locked!.key]]) {
+      const r = await put(A, viewer, { roles: keys }, sa);
+      expect([r.status, await code(r)]).toEqual([400, "bad_request"]);
+    }
+    expect(await rolesIn(A, viewer)).toEqual([]);
+  });
+
+  it("member.manage on any role manages members; source.connect on any role needs space.manage to grant or remove", async () => {
+    const lead = await role("Settlement lead", "member.manage");
+    const feeder = await role("Feeder", "source.connect");
+    const [viewer, apple] = [await idOf("viewer"), await idOf("apple")];
+    await member(A, viewer, lead as SpaceRole);
+    const t = await signIn("viewer");
+    expect((await put(A, apple, { roles: ["operator"] }, t)).status).toBe(200);
+    const r = await put(A, apple, { roles: ["operator", feeder] }, t);
+    expect([r.status, await code(r)]).toEqual([403, "forbidden"]);
+    expect((await put(A, apple, { roles: ["operator", feeder] }, sa)).status).toBe(200);
+    expect([(await del(A, apple, t)).status, (await put(A, apple, { roles: ["operator"] }, t)).status]).toEqual([403, 403]);
+    // the space's only manager can't drop the role that manages, whatever its name
+    const last = await put(A, viewer, { roles: ["viewer"] }, t);
+    expect([last.status, await code(last)]).toEqual([409, "last_space_admin"]);
+    expect(await rolesIn(A, viewer)).toEqual([lead]);
   });
 });
 

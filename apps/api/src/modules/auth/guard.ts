@@ -1,26 +1,27 @@
 import { Elysia } from "elysia";
 import { isSuperadmin, type PermissionName } from "@starterkit/shared/permissions";
-import { SPACE_ROLES, type SpaceRole } from "@starterkit/shared/spaces";
+import { ANY_MEMBER, type SpaceCan, type SpacePermission } from "@starterkit/shared/spaces";
 import { db } from "../../kernel/db";
 import { ApiError } from "../../kernel/errors";
 import { idParam } from "../../kernel/parse";
 import { type Client, context } from "../../kernel/plugins/context";
-import { isSpaceArchived, spaceExists, spaceRolesOf } from "../spaces";
+import { fullSpaceAccess, isSpaceArchived, spaceAccessOf, spaceExists } from "../spaces";
 import { type AuthUser, resolveSession } from "./sessions";
 
 /**
- * A route of `/v1/spaces/:spaceId/…`: the user holds one of `space` in that space, or, when `or` is given, that global
- * permission. Only a route that names `or` lets a non-member in (spec §11: a platform admin has no data access), so a
+ * A route of `/v1/spaces/:spaceId/…`: one of the user's roles in that space holds the space permission `space`
+ * (ANY_MEMBER: they hold a role there, whatever it holds), or, when `or` is given, they hold that global permission. Only a route that names `or` lets a non-member in (spec §11: a platform admin has no data access), so a
  * route with `or` is space management and never reads data through withSpace (conformance.test.ts). In an archived
  * space every other route answers a change (not GET/HEAD) 409 `space_archived`; reads and management still work.
  */
-export type SpaceGuard = { space: readonly SpaceRole[]; or?: PermissionName };
+export type SpaceGuard = { space: SpacePermission | typeof ANY_MEMBER; or?: PermissionName };
 
 /**
  * What a guarded handler knows about its request: the user, session, permissions, client and request id; with a
- * SpaceGuard also the space and the user's roles in it ([] when let in through `or`).
+ * SpaceGuard also the space, the keys of the user's roles in it and the space permissions those roles hold (`can`;
+ * both empty when let in through `or`). A handler asks `mayDo(ctx.space.can, action)`, never a role's name.
  */
-export type Ctx = AuthUser & { client: Client; requestId: string; space?: { id: string; roles: SpaceRole[] } };
+export type Ctx = AuthUser & { client: Client; requestId: string; space?: { id: string; roles: string[]; can: ReadonlySet<SpaceCan> } };
 
 /** The session token of an `Authorization: Bearer <token>` header value, if any. */
 export const bearer = (header: string | null | undefined): string | undefined => /^Bearer (\S+)$/i.exec(header ?? "")?.[1];
@@ -48,18 +49,20 @@ export async function authenticate(token: string | undefined, perm: PermissionNa
 const READS = new Set(["GET", "HEAD"]);
 
 /**
- * 401 without a live session; `params.spaceId` not a UUID → 404 before any space query; then 403 unless the user holds
- * one of `g.space` in that space or `g.or`; then, for a change on a route without `or`, 409 when the space is archived.
- * The roles are read per request, so a removed member is out on the next one. A Superadmin holds every space role in
- * every space that exists (owner rule, 22 Nov: isSuperadmin); a space that doesn't is 403 as for anyone.
+ * 401 without a live session; `params.spaceId` not a UUID → 404 before any space query; then 403 unless a role the user
+ * holds in that space holds `g.space` (or they hold `g.or`); then, for a change on a route without `or`, 409 when the
+ * space is archived. The roles and what they hold are read per request, so a removed member or an edited role applies
+ * on the next one. A Superadmin has full access in every space that exists (owner rule, 22 Nov: isSuperadmin); a space
+ * that doesn't is 403 as for anyone.
  */
 async function authenticateInSpace(token: string | undefined, g: SpaceGuard, spaceId: string | undefined, method: string, route: string): Promise<Pick<Ctx, keyof AuthUser | "space">> {
   const auth = await authenticate(token, null, route);
   const id = idParam(spaceId, "space");
-  const roles = isSuperadmin(auth.user.roles) ? (await spaceExists(db, id) ? [...SPACE_ROLES] : []) : await spaceRolesOf(db, auth.user.id, id);
-  if (!roles.some((r) => g.space.includes(r)) && !(g.or && auth.perms.has(g.or))) throw new ApiError("forbidden");
+  const access = isSuperadmin(auth.user.roles) ? (await spaceExists(db, id) ? await fullSpaceAccess(db) : { roles: [], can: new Set<SpaceCan>() }) : await spaceAccessOf(db, auth.user.id, id);
+  const allowed = g.space === ANY_MEMBER ? access.roles.length > 0 : (access.can as ReadonlySet<string>).has(g.space);
+  if (!allowed && !(g.or && auth.perms.has(g.or))) throw new ApiError("forbidden");
   if (!g.or && !READS.has(method) && await isSpaceArchived(db, id)) throw new ApiError("space_archived");
-  return { ...auth, space: { id, roles } };
+  return { ...auth, space: { id, ...access } };
 }
 
 /**

@@ -30,7 +30,7 @@ import { directionText, type Fields, settingsFacts } from "./spec-model";
 import { recordFields } from "@starterkit/shared/recon";
 import { rangeText, rateText, rollbackCover, runChip, runRowChips } from "./run-model";
 import { at } from "./recon-text";
-import { reconApi, reconRunHref, useReconTrend, useRollbackRun, useSideSource, useSpaceRoles } from "./use-recons";
+import { reconApi, reconRunHref, useReconTrend, useRollbackRun, useSideSource, useSpaceCan } from "./use-recons";
 
 const day = (d: string) => formatDate(Date.parse(`${d}T00:00:00+07:00`));
 
@@ -95,7 +95,7 @@ const HISTORY_ROWS = 5;
 function RunHistory({ spaceId, id }: { spaceId: string; id: string }) {
   const [all, setAll] = useState(false);
   // a space admin rolls back from a run (owner, 26 Nov): it and every live run after it, then their dates run again
-  const admin = mayDo(useSpaceRoles(spaceId), "rollbackRun");
+  const admin = mayDo(useSpaceCan(spaceId), "rollbackRun");
   const undo = useRollbackRun(spaceId, id);
   const [asking, setAsking] = useState<ReconRunDto | null>(null);
   const firstQ = reconRunsFirst(spaceId, id);

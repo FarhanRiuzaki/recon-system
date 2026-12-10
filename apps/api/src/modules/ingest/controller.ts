@@ -4,7 +4,7 @@
 // activity (the last four in service.ts).
 import { Elysia } from "elysia";
 import { IngestListQuery, RecordListQuery, RunSourceBody } from "@starterkit/shared/contracts/sources";
-import { SPACE_ACTION, SPACE_ROLES } from "@starterkit/shared/spaces";
+import { ANY_MEMBER, SPACE_ACTION } from "@starterkit/shared/spaces";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { filePage, pullPage, quarantinePage, recordPage, rollbackPull, runSourceNow, snapshotPage } from "./service";
@@ -14,19 +14,19 @@ export const ingestController = () =>
     .use(guard)
     /** Files the inbox picked up, newest first. */
     .get("/v1/spaces/:spaceId/sources/:sourceId/files", ({ ctx, params, query }) =>
-      filePage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: SPACE_ROLES } })
+      filePage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: ANY_MEMBER } })
     /** Snapshots per business date, newest date first. */
     .get("/v1/spaces/:spaceId/sources/:sourceId/snapshots", ({ ctx, params, query }) =>
-      snapshotPage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: SPACE_ROLES } })
+      snapshotPage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: ANY_MEMBER } })
     /** A watermark source's pulls, newest first (the space's own sources). */
     .get("/v1/spaces/:spaceId/sources/:sourceId/pulls", ({ ctx, params, query }) =>
-      pullPage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: SPACE_ROLES } })
+      pullPage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: ANY_MEMBER } })
     /** Current records, newest business date first; `q` the start of a reference or account. */
     .get("/v1/spaces/:spaceId/sources/:sourceId/records", ({ ctx, params, query }) =>
-      recordPage(ctx, idParam(params.sourceId, "source"), query), { query: RecordListQuery, guard: { space: SPACE_ROLES } })
+      recordPage(ctx, idParam(params.sourceId, "source"), query), { query: RecordListQuery, guard: { space: ANY_MEMBER } })
     /** Quarantined lines, newest first. */
     .get("/v1/spaces/:spaceId/sources/:sourceId/quarantine", ({ ctx, params, query }) =>
-      quarantinePage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: SPACE_ROLES } })
+      quarantinePage(ctx, idParam(params.sourceId, "source"), query), { query: IngestListQuery, guard: { space: ANY_MEMBER } })
     .post("/v1/spaces/:spaceId/sources/:sourceId/run", async (c) => {
       const b = await body(c, RunSourceBody);
       return runSourceNow(c.ctx, idParam(c.params.sourceId, "source"), b);

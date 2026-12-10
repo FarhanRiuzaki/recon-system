@@ -24,7 +24,7 @@ import { useReconCategories } from "@/lib/client/use-recon-categories";
 import { RECON_KEY, sourceDetail } from "@/lib/shared/queries";
 import { blankSpec, createdSpec, type Fields, type Place, placeOf, SETUP_STEPS, withSource } from "./spec-model";
 import { SidesStep } from "./sides-step";
-import { NEW_RECON_REASON, reconApi, reconEditHref, reconsHref, useSideSource, useSourceOptions, useSpaceRoles } from "./use-recons";
+import { NEW_RECON_REASON, reconApi, reconEditHref, reconsHref, useSideSource, useSourceOptions, useSpaceCan } from "./use-recons";
 
 // Create category opens on click only: its dialog loads then, outside the route's first load (AGENTS.md §9)
 const CategoryDialog = dynamic(() => import("./category-dialog").then((m) => m.CategoryDialog), { ssr: false });
@@ -69,8 +69,8 @@ const BLANK = JSON.stringify(blankSpec());
 export function NewRecon({ spaceId, spaceName }: { spaceId: string; spaceName: string }) {
   const router = useRouter();
   const qc = useQueryClient();
-  const roles = useSpaceRoles(spaceId);
-  const maker = mayDo(roles, "editRecon");
+  const can = useSpaceCan(spaceId);
+  const maker = mayDo(can, "editRecon");
   const sources = useSourceOptions(spaceId);
   const manage = useAuth().can("recon_category.manage");
   const categories = useReconCategories();
@@ -197,7 +197,7 @@ export function NewRecon({ spaceId, spaceName }: { spaceId: string; spaceName: s
         <Panel>
           <div className="grid justify-items-center gap-3 py-8 text-center">
             <p className="text-body text-fg">No published source in {spaceName} yet.</p>
-            {mayDo(roles, "connectSource")
+            {mayDo(can, "connectSource")
               ? <Button variant="create-solid" asChild><Link href={newSourceHref(spaceId)}><Icon icon={AddIcon} />Create source</Link></Button>
               : <BlockedButton variant="create-solid" reason={NEW_SOURCE_REASON}><Icon icon={AddIcon} />Create source</BlockedButton>}
           </div>

@@ -1,7 +1,7 @@
 import type { ErrorCode } from "@starterkit/shared/contracts/common";
 import { PERMISSIONS, withViews } from "@starterkit/shared/permissions";
 
-/** A role may not be changed when locked (Superadmin), nor deleted while `holders` users still have it. */
+/** A role may not be changed when locked (Superadmin), nor deleted while `holders` still have it (users, and members of a space). */
 export function checkRoleChange(role: { name: string; locked: boolean }, change: "edit" | "delete", holders: number): ErrorCode | null {
   if (role.locked) return "superadmin_locked";
   return change === "delete" && holders > 0 ? "role_in_use" : null;

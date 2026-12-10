@@ -47,9 +47,9 @@ export function useRollbackRun(spaceId: string, id: string) {
   });
 }
 
-export function useSpaceRoles(spaceId: string) {
+export function useSpaceCan(spaceId: string) {
   const { key, url } = spaceDetail(spaceId);
-  return useQuery({ queryKey: key, queryFn: () => api<SpaceRowDto>(url) }).data?.roles ?? [];
+  return useQuery({ queryKey: key, queryFn: () => api<SpaceRowDto>(url) }).data?.can ?? [];
 }
 
 /**

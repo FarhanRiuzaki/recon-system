@@ -73,8 +73,8 @@ export function ResultsPage({ spaceId }: { spaceId: string }) {
   const recon = useQuery({ queryKey: rq.key, queryFn: () => api<ReconDto>(rq.url), enabled: !!configId }).data;
   const sideLabels = recon?.published?.spec.sides;
   // config makers and space admins set the columns on the recon page (Configuration, Operation result columns)
-  const roles = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) }).data?.roles ?? [];
-  const setupHref = configId && mayDo(roles, "resultColumns")
+  const can = useQuery({ queryKey: spaceDetail(spaceId).key, queryFn: () => api<SpaceRowDto>(spaceDetail(spaceId).url) }).data?.can ?? [];
+  const setupHref = configId && mayDo(can, "resultColumns")
     ? `/spaces/${encodeURIComponent(spaceId)}/recons/${encodeURIComponent(configId)}?tab=configuration#result-columns` : null;
   const sides = useMemo<[string, string]>(() => [sideLabels?.[0].label ?? "Side A", sideLabels?.[1].label ?? "Side B"], [sideLabels]);
   const cq = columnsQuery(spaceId, configId ?? "");

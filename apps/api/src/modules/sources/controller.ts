@@ -11,7 +11,7 @@ import {
   CreateSourceBody, DetectBody, DuplicateSourceBody, LookupConnectionBody, NewSourceTestBody, PreviewSourceBody, QueryColumnsBody, RejectSourceVersionBody, RenameSourceBody, SetConnectionBody, SourceCatalogBody, SourceColumnsQuery, SourceCountBody,
   SourceListQuery, SourceVersionListQuery, TestConnectionBody, UpdateSourceVersionBody,
 } from "@starterkit/shared/contracts/sources";
-import { SPACE_ACTION, SPACE_ROLES } from "@starterkit/shared/spaces";
+import { ANY_MEMBER, SPACE_ACTION } from "@starterkit/shared/spaces";
 import { body, idParam } from "../../kernel/parse";
 import { guard } from "../auth";
 import { countState, startCount } from "./count";
@@ -26,11 +26,11 @@ export const sourcesController = () =>
   new Elysia()
     .use(guard)
     /** The space's sources and those shared to it. */
-    .get("/v1/spaces/:spaceId/sources", ({ ctx, query }) => sourcePage(ctx, query), { query: SourceListQuery, guard: { space: SPACE_ROLES } })
+    .get("/v1/spaces/:spaceId/sources", ({ ctx, query }) => sourcePage(ctx, query), { query: SourceListQuery, guard: { space: ANY_MEMBER } })
     /** Per Recon category, how many of the sources the list's other filters keep the space's published recons of it read. */
-    .get("/v1/spaces/:spaceId/sources/facets", ({ ctx, query }) => sourceFacets(ctx, query), { query: SourceListQuery, guard: { space: SPACE_ROLES } })
+    .get("/v1/spaces/:spaceId/sources/facets", ({ ctx, query }) => sourceFacets(ctx, query), { query: SourceListQuery, guard: { space: ANY_MEMBER } })
     /** How many of them are healthy, need attention, are paused or are drafts (the list's summary tiles). */
-    .get("/v1/spaces/:spaceId/sources/summary", ({ ctx }) => sourceSummary(ctx), { guard: { space: SPACE_ROLES } })
+    .get("/v1/spaces/:spaceId/sources/summary", ({ ctx }) => sourceSummary(ctx), { guard: { space: ANY_MEMBER } })
     .post("/v1/spaces/:spaceId/sources", async (c) => {
       const s = await createSource(c.ctx, await body(c, CreateSourceBody));
       c.set.status = 201;
@@ -47,7 +47,7 @@ export const sourcesController = () =>
     .post("/v1/spaces/:spaceId/sources/connection-test", async (c) => testNewSource(c.ctx, await body(c, NewSourceTestBody)), { guard: { space: SPACE_ACTION.connectSource } })
     /** What a new source's typed connection can read (databases, tables, a table's columns); nothing is stored. */
     .post("/v1/spaces/:spaceId/sources/catalog", async (c) => sourceCatalog(c.ctx, null, await body(c, SourceCatalogBody)), { guard: { space: SPACE_ACTION.connectSource } })
-    .get("/v1/spaces/:spaceId/sources/:sourceId", ({ ctx, params }) => sourceDetail(ctx, idParam(params.sourceId, "source")), { guard: { space: SPACE_ROLES } })
+    .get("/v1/spaces/:spaceId/sources/:sourceId", ({ ctx, params }) => sourceDetail(ctx, idParam(params.sourceId, "source")), { guard: { space: ANY_MEMBER } })
     /** A source with all its data, unless it is shared, a recon reads it or it is taking in data (removeSource). */
     /** A new name and/or code: the code only while no recon reads the source and it isn't shared (renameSource). */
     .patch("/v1/spaces/:spaceId/sources/:sourceId", async (c) => {
@@ -101,11 +101,11 @@ export const sourcesController = () =>
     }, { guard: { space: SPACE_ACTION.connectSource } })
     /** The source's own activity: its creation, connection, every version step and share. */
     .get("/v1/spaces/:spaceId/sources/:sourceId/activity", ({ ctx, params, query }) =>
-      sourceActivity(ctx, idParam(params.sourceId, "source"), query), { query: TargetActivityQuery, guard: { space: SPACE_ROLES } })
+      sourceActivity(ctx, idParam(params.sourceId, "source"), query), { query: TargetActivityQuery, guard: { space: ANY_MEMBER } })
     .get("/v1/spaces/:spaceId/sources/:sourceId/versions", ({ ctx, params, query }) =>
-      versionPage(ctx, idParam(params.sourceId, "source"), query), { query: SourceVersionListQuery, guard: { space: SPACE_ROLES } })
+      versionPage(ctx, idParam(params.sourceId, "source"), query), { query: SourceVersionListQuery, guard: { space: ANY_MEMBER } })
     .get("/v1/spaces/:spaceId/sources/:sourceId/versions/:versionId", ({ ctx, params }) =>
-      versionDetail(ctx, idParam(params.sourceId, "source"), idParam(params.versionId, "version")), { guard: { space: SPACE_ROLES } })
+      versionDetail(ctx, idParam(params.sourceId, "source"), idParam(params.versionId, "version")), { guard: { space: ANY_MEMBER } })
     .post("/v1/spaces/:spaceId/sources/:sourceId/versions", async (c) => {
       const v = await createDraft(c.ctx, idParam(c.params.sourceId, "source"));
       c.set.status = 201;

@@ -6,7 +6,6 @@ import type { SpacePage } from "@/lib/shared/nav";
 import { spaceDetail, spaceOptions, SPACES_KEY } from "@/lib/shared/queries";
 
 export { SPACES_KEY };
-export { ROLE_DESCRIPTION, ROLE_LABEL } from "@starterkit/shared/spaces";
 
 export const spaceHref = (id: string, page: SpacePage) => `/spaces/${encodeURIComponent(id)}/${page}`;
 

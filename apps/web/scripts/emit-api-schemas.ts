@@ -71,6 +71,7 @@ const COMPOSED = {
   UsedByPage: pageOf(workflows.UsedByRowDto),
   SpacePage: pageOf(spaces.SpaceRowDto),
   SpaceMemberPage: pageOf(spaces.SpaceMemberDto),
+  SpaceRolePage: pageOf(spaces.SpaceRoleDto),
   SpaceCandidatePage: pageOf(spaces.SpaceCandidateDto),
   UserSpacePage: pageOf(spaces.UserSpaceDto),
   SourcePage: pageOf(sources.SourceRowDto),

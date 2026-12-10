@@ -5,19 +5,11 @@
   "properties": {
     "roles": {
       "minItems": 1,
-      "maxItems": 7,
+      "maxItems": 20,
       "type": "array",
       "items": {
         "type": "string",
-        "enum": [
-          "space_admin",
-          "source_admin",
-          "config_maker",
-          "config_checker",
-          "operator",
-          "reviewer",
-          "viewer"
-        ]
+        "pattern": "^[a-z0-9_-]{2,40}$"
       }
     }
   },

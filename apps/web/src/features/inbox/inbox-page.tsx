@@ -40,10 +40,10 @@ const NOT_SET_UP = "File inbox isn't set up on this server. Ask IT to set INBOX_
 export function InboxPage({ spaceId }: { spaceId: string }) {
   const folder = useSearchParams().get("folder");
   const space = useInboxSpace(spaceId);
-  const roles = space?.roles ?? [];
+  const can = space?.can ?? [];
   const [dialog, setDialog] = useState<"folder" | "upload" | null>(null);
   const [dropped, setDropped] = useState<readonly File[] | undefined>(undefined);
-  const upload = mayDo(roles, "uploadInbox"), manage = mayDo(roles, "manageInbox");
+  const upload = mayDo(can, "uploadInbox"), manage = mayDo(can, "manageInbox");
   const name = space?.name ?? "";
   const trail = folder ? [{ label: "Inbox files", href: folderHref(spaceId, null) }] : [];
   return (

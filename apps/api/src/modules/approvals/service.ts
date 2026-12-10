@@ -2,6 +2,7 @@ import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type { ApprovalListQuery, ApprovalRowDto } from "@starterkit/shared/contracts/approvals";
 import { type ApprovalKind, approvalBlocked, isRequestKind } from "@starterkit/shared/approvals";
 import { isSuperadmin } from "@starterkit/shared/permissions";
+import { mayDo } from "@starterkit/shared/spaces";
 import { and, eq, ilike, inArray, or, type SQL, sql } from "drizzle-orm";
 import { unionAll } from "drizzle-orm/pg-core";
 import { countN, facetOf, likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
@@ -29,7 +30,7 @@ async function inbox(tx: InTx, ctx: Ctx, q: Omit<ApprovalListQuery, "page" | "pa
     const kinds: readonly string[] = q.kind ?? [];
     const reqKinds = kinds.filter(isRequestKind);
     const like = q.q?.trim() ? `%${likeEscape(q.q.trim())}%` : null;
-    const checker = ctx.space!.roles.includes("config_checker");
+    const checker = mayDo(ctx.space!.can, "approveVersion");
     const superadmin = isSuperadmin(ctx.user.roles);
     const me = ctx.user.id;
     // mine: what approvalBlocked lets the caller decide, as SQL (not its maker, not among its contributors); nothing
@@ -59,7 +60,7 @@ async function inbox(tx: InTx, ctx: Ctx, q: Omit<ApprovalListQuery, "page" | "pa
     // a break's request (DEC-052): who may decide it follows its chain's current level, so "mine" is read request by
     // request in code, over the INBOX_REQUESTS_MAX oldest pending ones (`capped` when there are more).
     // ponytail: a space with more than that waiting needs the level check in SQL
-    const lead = superadmin || ctx.space!.roles.some((r) => r === "space_admin" || r === "reviewer");
+    const lead = superadmin || mayDo(ctx.space!.can, "assign");
     let reqMine: SQL | undefined;
     let capped = false;
     if (q.mine) {

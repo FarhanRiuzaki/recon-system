@@ -20,7 +20,7 @@ import { menuChoice, menuPick } from "@/lib/shared/menu-choice";
 import { categoryFilterOptions, noCategoryReason } from "@/lib/shared/recon-categories";
 import { RECON_LEGEND } from "@/lib/shared/recon-status";
 import { type LiveIndex, reconColumns } from "./recon-columns";
-import { NEW_RECON_REASON, newReconHref, useSpaceRoles, useToday } from "./use-recons";
+import { NEW_RECON_REASON, newReconHref, useSpaceCan, useToday } from "./use-recons";
 
 /** The card's search (owner, 10 Dec: a list's search and filters sit at the top of its card, the filters as dropdowns). */
 const SEARCH = "min-w-0 w-full md:w-72";
@@ -41,7 +41,7 @@ export function ReconsPage({ spaceId }: { spaceId: string }) {
   const live = useMemo((): LiveIndex | null => today ? { recons: new Map(today.recons.map((r) => [r.id, r])), sources: new Map(today.sources.map((s) => [s.id, s])) } : null, [today]);
   const t = useTableQuery<ReconRowDto, ReconFilters>(def);
   const f = t.state;
-  const maker = mayDo(useSpaceRoles(spaceId), "editRecon");
+  const maker = mayDo(useSpaceCan(spaceId), "editRecon");
   const manage = useAuth().can("recon_category.manage");
   const categories = useReconCategories().data?.items;
   const category = useMemo(() => menuChoice(f.category, categoryFilterOptions(categories ?? []), "All categories", "categories"), [f.category, categories]);

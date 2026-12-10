@@ -197,7 +197,7 @@ test("with no space in the app, a space.manage holder creates one: checks, a tak
   }
 });
 
-test("a member sees who is in the space and what each role may do; a viewer only reads; a non-member gets a 404 that names no space", async ({ page, browser, baseURL }) => {
+test("a member sees who is in the space and that roles are set on the Roles page; a viewer only reads; a non-member gets a 404 that names no space", async ({ page, browser, baseURL }) => {
   const ids = await spaceIds(browser, baseURL);
   await signIn(page, "viewer");
   await expect(page).toHaveURL("/");
@@ -224,30 +224,10 @@ test("a member sees who is in the space and what each role may do; a viewer only
   await expect(page).toHaveURL(/\/audit\/activity\?range=90d&actorId=[0-9a-f-]{36}$/);
   await page.goBack();
 
-  const matrix = page.getByRole("table", { name: "What each role can do" });
-  await expect(matrix.getByRole("columnheader")).toHaveText(["Action", "Space admin", "Source admin", "Config maker", "Config checker", "Operator", "Reviewer", "Viewer"]);
-  // cells from SPACE_ACTION.work (space admin, operator, reviewer), as the API's guard
-  await expect(matrix.getByRole("row").filter({ has: page.getByRole("rowheader", { name: "Force match", exact: true }) }).getByRole("cell")).toHaveText(
-    ["Does", "—Not allowed", "—Not allowed", "—Not allowed", "Does", "Does", "—Not allowed"]);
-  await expect(page.locator("#content").getByText("Source admin is granted and removed only by an app admin, not by a space admin.")).toBeVisible();
-
-  // Action column: 340 px, one line from 1280; 160 px, wrapping, below (CSS breakpoints only); sticky at every width.
-  const actionCell = matrix.getByRole("rowheader", { name: "View a source's files, pulls and records" });
-  const cellInfo = () => actionCell.evaluate((el) => ({ w: el.getBoundingClientRect().width, h: el.getBoundingClientRect().height, pos: getComputedStyle(el).position }));
-  await page.setViewportSize({ width: 1440, height: 900 });
-  expect(await cellInfo()).toEqual({ w: 340, h: 40, pos: "sticky" });
-  await page.setViewportSize({ width: 1279, height: 900 });
-  const narrow = await cellInfo();
-  expect(narrow.w).toBe(160);
-  expect(narrow.pos).toBe("sticky");
-  expect(narrow.h).toBeGreaterThan(40); // wraps
-  // Scrolled sideways (1280-1400 px still overflows), the Action column keeps its right edge: separate borders travel with a sticky cell.
-  await page.setViewportSize({ width: 1280, height: 900 });
-  const region = page.getByRole("region", { name: "What each role can do" });
-  await region.evaluate((el) => { el.scrollLeft = 80; });
-  expect(await region.evaluate((el) => el.scrollLeft)).toBeGreaterThan(0);
-  expect(await actionCell.evaluate((el) => { const s = getComputedStyle(el); return [getComputedStyle(el.closest("table")!).borderCollapse, s.borderRightWidth, s.borderRightStyle]; })).toEqual(["separate", "1px", "solid"]);
-  await page.setViewportSize({ width: 1440, height: 900 });
+  // What a role may do is set on the Roles page only (DEC-071): the page says so; a viewer (no role.view) gets no link there.
+  await expect(page.locator("#content").getByText("What each role can do is set on the Roles page and is the same in every space.")).toBeVisible();
+  await expect(page.getByRole("table", { name: "What each role can do" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open Roles" })).toHaveCount(0);
 
   // FICO: not a member. A real 404 on the document load (the layout checks membership before streaming), "Page not
   // found" inside the shell, and neither the answer nor the tab names the space.
@@ -311,8 +291,8 @@ test("a space admin adds a member, changes their roles and removes them; the las
     await expect(dialog.getByRole("combobox", { name: "Person" })).toBeFocused();
     const sourceAdmin = dialog.getByRole("checkbox", { name: "Source admin" });
     await expect(sourceAdmin).toHaveAttribute("aria-readonly", "true");
-    await expect(sourceAdmin).toHaveAccessibleDescription("Only an app admin can grant or remove Source admin.");
-    await expect(dialog.locator("label").getByText("Only an app admin can grant or remove Source admin.")).toBeVisible();
+    await expect(sourceAdmin).toHaveAccessibleDescription("Only an app admin can grant or remove a role that connects sources.");
+    await expect(dialog.locator("label").getByText("Only an app admin can grant or remove a role that connects sources.")).toBeVisible();
     const person = dialog.getByRole("combobox", { name: "Person" });
     await person.fill(other.name);
     await expect(dialog.getByRole("option").filter({ hasText: `${other.username} (already a member)` }).first()).toHaveAttribute("aria-disabled", "true");
@@ -335,7 +315,7 @@ test("a space admin adds a member, changes their roles and removes them; the las
     await expect(page.getByRole("menuitem")).toHaveText(["View activity", "Change roles", "Remove from space"]);
     await page.getByRole("menuitem", { name: "Change roles" }).click();
     dialog = page.getByRole("dialog", { name: "Change roles for Viewer User" });
-    await expect(dialog.getByText("Roles apply to the FICO space only.")).toBeVisible();
+    await expect(dialog.getByText("The roles Viewer User holds in the FICO space.")).toBeVisible();
     const save = dialog.getByRole("button", { name: "Save roles" });
     await expect(save).toBeDisabled();
     await dialog.getByRole("checkbox", { name: "Operator", exact: true }).click();
@@ -365,14 +345,14 @@ test("a space admin adds a member, changes their roles and removes them; the las
     await mine.click();
     const blocked = page.getByRole("menuitem", { name: /Remove from space/ });
     await expect(blocked).toHaveAttribute("aria-disabled", "true");
-    await expect(blocked).toContainText("A space needs at least one space admin.");
+    await expect(blocked).toContainText("A space needs at least one active member who can manage its members.");
     await page.getByRole("menuitem", { name: "Change roles" }).click();
     dialog = page.getByRole("dialog", { name: `Change roles for ${admin.name}` });
     await expect(dialog.getByRole("checkbox", { name: "Space admin" })).toHaveAttribute("aria-readonly", "true");
     await expect(dialog.getByRole("checkbox", { name: "Space admin" })).toHaveAttribute("aria-checked", "true");
-    await expect(dialog.getByText(`Space admin can't be removed: ${admin.name} is the only space admin, and a space needs at least one. Make someone else a space admin first.`)).toBeVisible();
-    // Focus starts on the first role that can change (Space admin and Source admin are locked here), so one Escape closes.
-    await expect(dialog.getByRole("checkbox", { name: "Config maker" })).toBeFocused();
+    await expect(dialog.getByText(`${admin.name} is the only active member who manages this space's members, and a space needs at least one. Give someone else a role that manages members first.`)).toBeVisible();
+    // Focus starts on the first role that can change (roles are listed by name; Admin is the first), so one Escape closes.
+    await expect(dialog.getByRole("checkbox", { name: "Admin", exact: true })).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(dialog).toHaveCount(0);
     await expect(mine).toBeFocused(); // focus back on the row's menu button
