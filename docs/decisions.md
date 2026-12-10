@@ -1068,4 +1068,5 @@ Superadmin see every feed. The seven built-in roles hold it (`drizzle/0109_monit
 
 **Addendum, 10 Dec (owner).** Pull now is its own space permission, `source.pull` (before: part of `source.connect`),
 so an operations role can pull without creating sources or touching connections. Every role that held
-`source.connect` gets it (`drizzle/0110_source_pull.sql`); rolling a pull back stays with `source.connect`.
+`source.connect` gets it (`drizzle/0110_source_pull.sql`). Rolling a pull back is `source.rollback_pull`, split the
+same way the same day (`drizzle/0111_source_rollback_pull.sql`).

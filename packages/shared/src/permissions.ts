@@ -1,7 +1,7 @@
 export type Action = "view" | "create" | "edit" | "delete" | "manage" | "debug"
   // actions of the space modules
   | "work" | "assign" | "posting_payload" | "simulate" | "run" | "rollback" | "columns" | "sign_off" | "preview_posting"
-  | "approve" | "connect" | "pull" | "preview" | "share" | "lookup_servers" | "upload" | "generate" | "download_full";
+  | "approve" | "connect" | "pull" | "rollback_pull" | "preview" | "share" | "lookup_servers" | "upload" | "generate" | "download_full";
 
 /**
  * `scope: "space"` (owner, 10 Dec 2026, DEC-071): a permission of work inside a space. A role holds it like any other,
@@ -44,7 +44,7 @@ export const MODULES: {
   { key: "recon", actions: ["edit", "simulate", "delete", "run", "rollback", "columns", "sign_off", "preview_posting"], scope: "space" },
   /** Approve or reject a recon, source or report template version someone else made. */
   { key: "version", actions: ["approve"], scope: "space" },
-  { key: "source", actions: ["edit", "preview", "connect", "pull", "share", "lookup_servers"], scope: "space" },
+  { key: "source", actions: ["edit", "preview", "connect", "pull", "rollback_pull", "share", "lookup_servers"], scope: "space" },
   { key: "inbox", actions: ["view", "upload", "manage"], scope: "space" },
   { key: "report", actions: ["view", "edit", "generate", "download_full"], scope: "space" },
   /** The space's name, its members and their roles. */
@@ -72,7 +72,7 @@ export type PermissionName =
   | "unmatch.work" | "unmatch.assign" | "unmatch.posting_payload"
   | "recon.edit" | "recon.simulate" | "recon.delete" | "recon.run" | "recon.rollback" | "recon.columns" | "recon.sign_off" | "recon.preview_posting"
   | "version.approve"
-  | "source.edit" | "source.preview" | "source.connect" | "source.pull" | "source.share" | "source.lookup_servers"
+  | "source.edit" | "source.preview" | "source.connect" | "source.pull" | "source.rollback_pull" | "source.share" | "source.lookup_servers"
   | "inbox.view" | "inbox.upload" | "inbox.manage"
   | "report.view" | "report.edit" | "report.generate" | "report.download_full"
   | "member.manage"
