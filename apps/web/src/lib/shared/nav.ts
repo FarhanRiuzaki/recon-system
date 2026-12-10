@@ -52,7 +52,7 @@ export const NAV: readonly NavItem[] = [
   { href: "/sources", label: "Sources", icon: "sources", shortcut: "G O", group: "setup", perm: null, space: "sources" },
   { href: "/inbox", label: "Inbox files", icon: "inbox", shortcut: "G B", group: "setup", perm: null, space: "inbox" },
   // The Import section (DEC-066): global, its own group under Setup; Monitoring first (late data and stuck schedulers)
-  { href: "/imports/monitoring", label: "Monitoring", icon: "monitoring", shortcut: "G G", group: "import", perm: "import.view" },
+  { href: "/imports/monitoring", label: "Monitoring", icon: "monitoring", shortcut: "G G", group: "import", perm: "monitoring.view" },
   { href: "/imports/feeds", label: "Feeds", icon: "feeds", shortcut: "G F", group: "import", perm: "import.view" },
   { href: "/projects", label: "Projects", icon: "projects", shortcut: "", group: "main", perm: "project.view", hidden: true },
   { href: "/spaces", label: "Members", icon: "members", shortcut: "G E", group: "space", perm: null, space: "members" },

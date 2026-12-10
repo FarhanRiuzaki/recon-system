@@ -11,7 +11,7 @@ export type Action = "view" | "create" | "edit" | "delete" | "manage" | "debug"
  */
 export const MODULES: {
   key: "user" | "role" | "permission" | "audit" | "project" | "space" | "workflow" | "integration" | "import" | "recon_category"
-    | "unmatch" | "recon" | "version" | "source" | "inbox" | "report" | "member" | "approval_rule";
+    | "unmatch" | "recon" | "version" | "source" | "inbox" | "report" | "member" | "approval_rule" | "monitoring";
   actions: Action[]; scope?: "space";
 }[] = [
   { key: "user", actions: ["view", "create", "edit", "delete"] },
@@ -29,7 +29,7 @@ export const MODULES: {
    */
   { key: "integration", actions: ["view", "manage", "debug"] },
   /**
-   * `import.view` opens the Import section: monitoring, feeds, history, previews; `import.manage` changes feeds, the host
+   * `import.view` opens the Import section: monitoring of every feed, feeds, history, previews (it includes `monitoring.view`); `import.manage` changes feeds, the host
    * connection and staging tables and starts runs (DEC-066).
    */
   { key: "import", actions: ["view", "manage"] },
@@ -51,6 +51,11 @@ export const MODULES: {
   { key: "member", actions: ["manage"], scope: "space" },
   /** The space's approval workflows. */
   { key: "approval_rule", actions: ["manage"], scope: "space" },
+  /**
+   * Import monitoring for a member (owner, 10 Dec): the feeds that the recons of their own spaces read, so they know
+   * when data is late or incomplete; no feed settings, no connections. `import.view` sees every feed and includes it.
+   */
+  { key: "monitoring", actions: ["view"], scope: "space" },
 ];
 
 export type PermissionName =
@@ -71,7 +76,8 @@ export type PermissionName =
   | "inbox.view" | "inbox.upload" | "inbox.manage"
   | "report.view" | "report.edit" | "report.generate" | "report.download_full"
   | "member.manage"
-  | "approval_rule.manage";
+  | "approval_rule.manage"
+  | "monitoring.view";
 
 /**
  * A permission name: `<module>.<action>`, a module of lowercase letters and underscores (`recon_category`), an action of
@@ -105,6 +111,21 @@ export function withViews<P extends string>(perms: Iterable<P>): Set<P> {
   }
   return out;
 }
+
+/**
+ * The permissions a session acts with: those of the user's roles (Users page), plus `monitoring.view` when a role they
+ * hold in any space holds it (`memberMonitoring`), or when they hold `import.view` (which sees every feed). The one
+ * space permission that opens a page outside a space, so it is settled here once and guards name it like any other.
+ */
+export function sessionPermissions<P extends string>(held: Iterable<P>, memberMonitoring: boolean): Set<P | PermissionName> {
+  const out = new Set<P | PermissionName>(held);
+  // a space permission acts only through a membership: held through a Users-page role alone it opens nothing
+  out.delete("monitoring.view");
+  if (memberMonitoring || out.has("import.view")) out.add("monitoring.view");
+  return out;
+}
+/** Whether a holder of `perms` sees every feed in Import monitoring (`import.view`; a Superadmin holds it), not only those of their spaces. */
+export const seesEveryFeed = (perms: { has: (p: PermissionName) => boolean }): boolean => perms.has("import.view");
 
 /** The locked built-in role that holds every permission. */
 export const SUPERADMIN_ROLE = "Superadmin";

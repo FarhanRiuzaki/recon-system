@@ -14,6 +14,7 @@ type File = { file: string; src: string };
 const IN_HANDLER: Record<string, string> = {
   viewPostingPayload: "engine/break-resolve.ts: a break's answer carries the posting payload only for a holder",
   viewLookupServers: "sources/service.ts: a source lookup's answer names its server only for a holder",
+  viewMonitoring: "auth/sessions.ts: Import monitoring is a page outside a space; a role in any space that holds it gives the session monitoring.view",
 };
 
 /** Each `space:` value of a guard: ANY_MEMBER or SPACE_ACTION.<a known key>; and each key used at least once (a route, or `inHandler`). */
@@ -43,7 +44,7 @@ describe("space guards read the shared space permissions (screen and API can't d
 
   it("an action decided in a handler is really checked there", () => {
     const src = [...new Bun.Glob("modules/*/*.ts").scanSync(SRC)].map((f) => readFileSync(path.join(SRC, f), "utf8")).join("\n");
-    for (const k of Object.keys(IN_HANDLER)) expect(src.includes(`"${k}")`), k).toBe(true);
+    for (const k of Object.keys(IN_HANDLER)) expect(src.includes(`"${k}")`) || src.includes(`SPACE_ACTION.${k})`), k).toBe(true);
   });
 
   it("fixture: a literal role list, a role constant, an unknown key, a spread, an unused key and a stale in-handler entry each fail", () => {

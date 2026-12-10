@@ -63,6 +63,8 @@ export const SPACE_ACTION = {
   generateReports: "report.generate",
   /** Download a file that holds full customer data (owner, 25 Nov). */
   downloadFullReports: "report.download_full",
+  /** Import monitoring of the feeds the recons of one's spaces read (a page outside a space: `sessionPermissions`). */
+  viewMonitoring: "monitoring.view",
 } as const satisfies Record<string, PermissionName>;
 export type SpaceAction = keyof typeof SPACE_ACTION;
 export type SpacePermission = (typeof SPACE_ACTION)[SpaceAction];
@@ -98,6 +100,7 @@ export const BUILT_IN_ROLE_ACTIONS = {
   editReports: ["config_maker"],
   generateReports: ["space_admin", "config_maker", "operator", "reviewer"],
   downloadFullReports: ["space_admin", "reviewer", "config_checker"],
+  viewMonitoring: ["space_admin", "source_admin", "config_maker", "config_checker", "operator", "reviewer", "viewer"],
 } as const satisfies Record<SpaceAction, readonly SpaceRole[]>;
 /** The permissions a built-in role is seeded with. */
 export const builtInPermissions = (role: SpaceRole): SpacePermission[] =>
@@ -135,7 +138,7 @@ export const ROLE_LABEL: Record<SpaceRole, string> = {
 };
 /** The space modules' names on screen (the Roles page's "In a space" list, a role's summary on Members). */
 export const SPACE_MODULE_LABEL: Record<string, string> = {
-  unmatch: "Unmatch", recon: "Recons", version: "Versions", source: "Sources", inbox: "Inbox files", report: "Reports", member: "Members", approval_rule: "Workflows",
+  unmatch: "Unmatch", recon: "Recons", version: "Versions", source: "Sources", inbox: "Inbox files", report: "Reports", member: "Members", approval_rule: "Workflows", monitoring: "Import monitoring",
 };
 /** What each space permission lets a member do, in the catalog's order: the Roles page's "In a space" list. */
 export const SPACE_PERMISSION_TEXT: Record<SpacePermission, string> = {
@@ -165,6 +168,7 @@ export const SPACE_PERMISSION_TEXT: Record<SpacePermission, string> = {
   "report.download_full": "Download a report with full customer data",
   "member.manage": "Add and remove members, change their roles, rename and archive the space",
   "approval_rule.manage": "Set up the space's workflows",
+  "monitoring.view": "See Import monitoring for the feeds their spaces' recons read",
 };
 /** A role's space rights in a few words, by module: "Unmatch, Recons, Reports"; none → "Reads the space". */
 export function spaceRightsText(can: readonly string[]): string {

@@ -36,6 +36,7 @@ const SUMMARY_STATES: readonly DateState[] = ["imported", "late", "waiting", "no
  * the top bar's refresh (refreshScope: the imports module).
  */
 export function MonitoringPage() {
+  const { can } = useAuth();
   const q = useMonitoring();
   const tables = useMonitorTables();
   const skeleton = useDelayedFlag(!q.data && !q.error);
@@ -47,7 +48,10 @@ export function MonitoringPage() {
   }
   if (!q.data && !q.error) return <LoadingShape sections={MONITORING_SHAPE} shown={skeleton} />;
   const m = q.data;
-  if (m && m.feeds === 0) return <NoFeeds />;
+  // with import.view every feed, the sections outside one's recons and the connections; a member (monitoring.view)
+  // sees the feeds their spaces' recons read
+  const every = can("import.view");
+  if (m && m.feeds === 0) return every ? <NoFeeds /> : <NoneOfMine />;
   return (
     <div className="grid gap-section">
       <PageHeader {...HEAD} />
@@ -64,7 +68,7 @@ export function MonitoringPage() {
         <MonitorRecons tables={tables} date={m?.date ?? null} />
       </FilterSurface>
       {/* the database connections last (owner, 2 Dec): the feeds come straight after the summary */}
-      {m ? <ConnectionsPanel connections={m.connections} /> : null}
+      {m && every ? <ConnectionsPanel connections={m.connections} /> : null}
       <RunWatchers />
     </div>
   );
@@ -98,6 +102,18 @@ function Summary({ m, t }: { m: ImportMonitoringDto; t: MonitorTables["shown"] }
       description={`${summaryText(m.date)} Select a state to show only the recons, or feeds, in it.`}
       parts={parts} onSelect={pick} selected={selected}
       empty={{ title: "No feed is due yet", description: "Feeds appear here once their first date has passed." }} />
+  );
+}
+
+/** A member whose spaces' recons read no feed yet. */
+function NoneOfMine() {
+  return (
+    <div className="grid gap-section">
+      <PageHeader {...HEAD} />
+      <Panel>
+        <EmptyState icon={UploadIcon} title="No feeds for your spaces yet" description="Feeds appear here once a published recon in one of your spaces reads a source that loads from an Import feed." />
+      </Panel>
+    </div>
   );
 }
 

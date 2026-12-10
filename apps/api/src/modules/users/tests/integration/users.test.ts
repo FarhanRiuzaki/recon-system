@@ -148,7 +148,7 @@ describe("GET /v1/users", () => {
     const rows = ((await (await get("?pageSize=100", admin)).json()) as Page<UserRowDto>).items;
     const perms = (u: string) => rows.find((r) => r.username === u)!.permissions;
     expect(perms("superadmin")).toEqual([...PERMISSIONS]);
-    expect(perms("viewer")).toEqual(["user.view", "audit.view", "inbox.view", "report.view"]); // Viewer is the built-in space role too (DEC-071)
+    expect(perms("viewer")).toEqual(["user.view", "audit.view", "inbox.view", "report.view", "monitoring.view"]); // Viewer is the built-in space role too (DEC-071)
     for (const sort of ["lastLoginAt", "-lastLoginAt"]) {
       const items = ((await (await get(`?pageSize=100&sort=${sort}`, admin)).json()) as Page<UserRowDto>).items;
       const firstNull = items.findIndex((u) => u.lastLoginAt === null);

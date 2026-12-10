@@ -8,12 +8,13 @@ import {
 } from "@starterkit/shared/contracts/imports";
 import type { ReconCategoryDto } from "@starterkit/shared/contracts/recon-categories";
 import { CONNECTION_FAILED } from "@starterkit/shared/imports";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { call, platformAdmin, resetData, signIn } from "../../../../../test/helpers/app";
 import { historyRow, resetStaging } from "../../../../../test/helpers/staging";
 import { encryptSecret } from "../../../../kernel/crypto";
 import { db } from "../../../../kernel/db";
 import { sourcePulls } from "../../../ingest";
+import { rolePermissions, roles } from "../../../rbac";
 import { reconConfigs, reconSourceUses } from "../../../recon";
 import { sources, sourceVersions } from "../../../sources";
 import { spaceMembers, spaces } from "../../../spaces";
@@ -36,9 +37,12 @@ const spec = (historySource: string, more: object = {}) => ({
 let A: string, B: string;
 /** Session tokens (the routes: guard, 400, 404, what a response never names) and the same users as a ctx at NOW. */
 let sa: string, inA: string, none: string;
-let as: Record<"sa" | "inA" | "none", Ctx>;
-const ctxOf = async (username: string, roles: string[] = []) =>
-  ({ user: { id: (await db.select({ id: users.id }).from(users).where(eq(users.username, username)))[0]!.id, roles } }) as unknown as Ctx;
+let as: Record<"sa" | "inA" | "none" | "member", Ctx>;
+/** `username` as a ctx; `perms` default to import.view (every feed), as the three import.view holders of these tests have. */
+const ctxOf = async (username: string, roles: string[] = [], perms: string[] = ["import.view", "monitoring.view"]) =>
+  ({ user: { id: (await db.select({ id: users.id }).from(users).where(eq(users.username, username)))[0]!.id, roles }, perms: new Set(perms) }) as unknown as Ctx;
+/** A member of A (Operator there) without import.view: Monitoring through monitoring.view, their spaces' feeds only. */
+let member: string;
 const feed: Record<"kai" | "garuda" | "indo" | "orphan" | "notable", string> = { kai: "", garuda: "", indo: "", orphan: "", notable: "" };
 let biller: string;
 const recon: Record<"kai" | "misc" | "indo", string> = { kai: "", misc: "", indo: "" };
@@ -57,7 +61,10 @@ beforeEach(async () => {
   sa = await signIn("superadmin");
   inA = await signIn("admin"); // import.view, a member of A only
   none = await platformAdmin(); // Admin's permissions (import.view), no space
-  as = { sa: await ctxOf("superadmin", ["Superadmin"]), inA: await ctxOf("admin"), none: await ctxOf("platform") };
+  const [viewer] = await db.select({ id: users.id }).from(users).where(eq(users.username, "viewer"));
+  await db.insert(spaceMembers).values({ spaceId: A, userId: viewer!.id, role: "operator" });
+  member = await signIn("viewer");
+  as = { sa: await ctxOf("superadmin", ["Superadmin"]), inA: await ctxOf("admin"), none: await ctxOf("platform"), member: await ctxOf("viewer", [], ["monitoring.view"]) };
 
   for (const k of Object.keys(feed) as (keyof typeof feed)[]) feed[k] = Bun.randomUUIDv7();
   const on = { schedulerOn: true, schedulerChangedAt: new Date("2026-11-01T00:00:00Z") };
@@ -130,7 +137,7 @@ describe("GET /v1/imports/monitoring", () => {
 
   it("the route: import.view; a viewer of space A only never sees B's recon or its name; the badge is the list's length for anyone", async () => {
     expect((await call("GET", "/v1/imports/monitoring")).status).toBe(401);
-    expect((await call("GET", "/v1/imports/monitoring", { token: await signIn("viewer") })).status).toBe(403);
+    expect((await call("GET", "/v1/imports/monitoring", { token: await signIn("google") })).status).toBe(403);
     const r = await call("GET", "/v1/imports/monitoring", { token: inA });
     expect(r.status).toBe(200);
     expect(await r.text()).not.toContain("PAYTV");
@@ -139,11 +146,11 @@ describe("GET /v1/imports/monitoring", () => {
     expect(m.attention.find((i) => i.kind === "failed")!.path).toEqual({ category: null, recon: null, moreRecons: 0, feed: "Indovision host" });
     expect(m.attention.find((i) => i.kind === "late")!.path).toEqual({ category: "Biller", recon: "KAI", moreRecons: 1, feed: "Garuda host" });
     for (const token of [sa, inA, none]) expect((await json<ImportIssuesDto>(call("GET", "/v1/imports/issues", { token }))).count).toBeGreaterThan(0);
-    expect(await issues(NOW)).toEqual({ count: 6 });
+    expect(await issues(as.sa, NOW)).toEqual({ count: 6 });
     // the next successful run clears connection failing and last run failed
     const later = new Date(SLOT.getTime() + 60_000);
     await db.insert(importRuns).values([feed.garuda, feed.indo].map((feedId) => ({ id: Bun.randomUUIDv7(), feedId, trigger: "manual", status: "done", startedAt: later, heartbeatAt: later, finishedAt: later })));
-    expect(await issues(NOW)).toEqual({ count: 4 });
+    expect(await issues(as.sa, NOW)).toEqual({ count: 4 });
   });
 });
 
@@ -176,7 +183,7 @@ describe("GET /v1/imports/monitoring/recons", () => {
     expect(await names("inA")).toEqual(["KAI", "MISC"]);
     expect(await names("none")).toEqual([]);
     expect((await call("GET", "/v1/imports/monitoring/recons")).status).toBe(401);
-    expect((await call("GET", "/v1/imports/monitoring/recons", { token: await signIn("viewer") })).status).toBe(403);
+    expect((await call("GET", "/v1/imports/monitoring/recons", { token: await signIn("google") })).status).toBe(403);
     const r = await call("GET", "/v1/imports/monitoring/recons", { token: inA });
     expect(r.status).toBe(200);
     expect(await r.text()).not.toContain("PAYTV");
@@ -230,7 +237,7 @@ describe("GET /v1/imports/monitoring/by-feed (Monitoring by feed)", () => {
     expect(p.items.find((f) => f.name === "Indovision host")).toMatchObject({ reach: "hidden", recons: [] });
     expect((await page("none")).items.map((f) => f.reach)).toEqual(["unread", "unread", "hidden", "hidden", "hidden"]);
     expect((await call("GET", "/v1/imports/monitoring/by-feed")).status).toBe(401);
-    expect((await call("GET", "/v1/imports/monitoring/by-feed", { token: await signIn("viewer") })).status).toBe(403);
+    expect((await call("GET", "/v1/imports/monitoring/by-feed", { token: await signIn("google") })).status).toBe(403);
     const r = await call("GET", "/v1/imports/monitoring/by-feed", { token: inA });
     expect(r.status).toBe(200);
     expect(await r.text()).not.toContain("PAYTV");
@@ -291,7 +298,7 @@ describe("GET /v1/imports/monitoring/feeds/{id}", () => {
     expect((await feedPage(sa, feed.kai, "month=2026-13")).status).toBe(400);
     expect((await feedPage(sa, "x")).status).toBe(404);
     expect((await feedPage(sa, Bun.randomUUIDv7())).status).toBe(404);
-    expect((await feedPage(await signIn("viewer"), feed.kai)).status).toBe(403);
+    expect((await feedPage(await signIn("google"), feed.kai)).status).toBe(403);
   });
 });
 
@@ -394,5 +401,63 @@ describe("Connections (spec §6.9): refused attempts persisted by runs and pulls
     // the runs log shows them
     const runs = await json<Page<{ refused: { staging: number; dwh: number; file: number } }>>(call("GET", `/v1/imports/feeds/${feed.kai}/runs`, { token: sa }));
     expect(runs.items.map((r) => r.refused)).toEqual([{ staging: 2, dwh: 1, file: 0 }, { staging: 0, dwh: 0, file: 0 }, { staging: 1, dwh: 0, file: 0 }, { staging: 0, dwh: 0, file: 0 }]);
+  });
+});
+
+describe("monitoring.view through a role in a space (owner, 10 Dec): only the feeds one's spaces' recons read", () => {
+  const names = (xs: { name: string }[]) => xs.map((x) => x.name).sort();
+
+  it("the member sees the feeds of A's recons and nothing else: no other feed, no section, no connection, no item about them", async () => {
+    const all = await feedListPage(as.sa, ImportMonitorFeedQuery.parse({ pageSize: "100" }), NOW);
+    const mine = all.items.filter((f) => f.recons.some((r) => r.space.id === A));
+    expect(mine.length).toBeGreaterThan(0);
+    expect(mine.length).toBeLessThan(all.items.length);
+    const seen = await feedListPage(as.member, ImportMonitorFeedQuery.parse({ pageSize: "100" }), NOW);
+    expect(names(seen.items)).toEqual(names(mine));
+    expect(seen.items.every((f) => f.reach === "recons" && f.recons.every((r) => r.space.id === A))).toBe(true);
+    const m = await monitoring(as.member, NOW);
+    expect(m.feeds).toBe(mine.length);
+    expect(m.connections).toEqual([]);
+    const feedNames = new Set(mine.map((f) => f.name));
+    expect(m.attention.every((i) => i.feed === null ? i.kind === "worker_down" : feedNames.has(i.feed.name))).toBe(true);
+    expect(await sectionsOf(as.member, ImportMonitorSectionQuery.parse({}), NOW)).toEqual({ hidden: [], unread: [] });
+    const recons = await reconPage(as.member, ImportMonitorReconQuery.parse({ pageSize: "100" }), NOW);
+    expect(recons.items.every((r) => r.space.id === A)).toBe(true);
+    // the badge counts what they see: fewer than everything
+    expect((await issues(as.member, NOW)).count).toBe(m.attention.length);
+    expect((await issues(as.member, NOW)).count).toBeLessThan((await issues(as.sa, NOW)).count);
+  });
+
+  it("a feed outside their recons is 404 like an unknown one; one of theirs opens", async () => {
+    expect((await feedMonitor(as.member, feed.kai, ImportFeedMonitorQuery.parse({}), NOW)).feed.name).toBe("KAI host");
+    for (const id of [feed.indo, feed.orphan, feed.notable]) {
+      const e = (await feedMonitor(as.member, id, ImportFeedMonitorQuery.parse({}), NOW).catch((x: unknown) => x)) as { code?: string };
+      expect(e.code, id).toBe("not_found");
+    }
+  });
+
+  it("the routes: a member's role opens Monitoring and its badge, never Feeds or the connections; no membership, no Monitoring", async () => {
+    for (const path of ["/v1/imports/monitoring", "/v1/imports/issues", "/v1/imports/monitoring/recons", "/v1/imports/monitoring/by-feed", "/v1/imports/monitoring/feeds", `/v1/imports/monitoring/feeds/${feed.kai}`]) {
+      expect((await call("GET", path, { token: member })).status, path).toBe(200);
+    }
+    expect((await call("GET", `/v1/imports/monitoring/feeds/${feed.indo}`, { token: member })).status).toBe(404);
+    // a watched feed's read-only details open; another feed's are 404
+    for (const tail of ["runs", "history", "checks", "dates/2026-11-04"]) {
+      expect((await call("GET", `/v1/imports/feeds/${feed.kai}/${tail}`, { token: member })).status, tail).toBe(200);
+      expect((await call("GET", `/v1/imports/feeds/${feed.indo}/${tail}`, { token: member })).status, tail).toBe(404);
+      expect((await call("GET", `/v1/imports/feeds/${feed.indo}/${tail}`, { token: none })).status, tail).toBe(200);
+    }
+    for (const path of ["/v1/imports/feeds", `/v1/imports/feeds/${feed.kai}`, "/v1/imports/connections/host", `/v1/imports/feeds/${feed.kai}/connection`, `/v1/imports/feeds/${feed.kai}/table/ddl`]) {
+      expect((await call("GET", path, { token: member })).status, path).toBe(403);
+    }
+    const body = await (await call("GET", "/v1/imports/monitoring", { token: member })).text();
+    expect(body).not.toContain("Indovision");
+    // the permission is the role's: taken from Operator on the Roles page, Monitoring closes on the next request
+    const [op] = await db.select({ id: roles.id }).from(roles).where(eq(roles.key, "operator"));
+    await db.delete(rolePermissions).where(and(eq(rolePermissions.roleId, op!.id), eq(rolePermissions.permission, "monitoring.view")));
+    expect((await call("GET", "/v1/imports/monitoring", { token: member })).status).toBe(403);
+    expect((await call("GET", "/v1/imports/monitoring", { token: await signIn("google") })).status).toBe(403);
+    // import.view still sees every feed
+    expect((await json<ImportMonitoringDto>(call("GET", "/v1/imports/monitoring", { token: none }))).feeds).toBe(5);
   });
 });

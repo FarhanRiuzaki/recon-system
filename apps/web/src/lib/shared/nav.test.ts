@@ -29,14 +29,16 @@ describe("navFor", () => {
     expect(navFor(new Set(PERMISSIONS)).map((s) => s.id)).toEqual(["main", "work", "setup", "import", "space", "access", "audit", "personal"]);
   });
 
-  it("the Import group (DEC-066): its own group under Setup, global, Monitoring first, both with import.view; adding a feed needs import.manage", () => {
-    const g = navFor(new Set(["import.view"])).find((x) => x.id === "import")!;
+  it("the Import group (DEC-066): its own group under Setup, global, Monitoring first (monitoring.view, which import.view brings), Feeds with import.view; adding a feed needs import.manage", () => {
+    const g = navFor(new Set(["import.view", "monitoring.view"])).find((x) => x.id === "import")!;
     expect([g.label, g.items.map((n) => [n.label, n.href, n.shortcut, n.space])]).toEqual(["Import", [["Monitoring", "/imports/monitoring", "G G", undefined], ["Feeds", "/imports/feeds", "G F", undefined]]]);
     expect(navFor(new Set()).some((x) => x.id === "import")).toBe(false);
-    expect([pagePerm("/imports/monitoring"), pagePerm("/imports/feeds"), pagePerm("/imports/feeds/x"), pagePerm("/imports/feeds/new")]).toEqual(["import.view", "import.view", "import.view", "import.manage"]);
+    expect([pagePerm("/imports/monitoring"), pagePerm("/imports/feeds"), pagePerm("/imports/feeds/x"), pagePerm("/imports/feeds/new")]).toEqual(["monitoring.view", "import.view", "import.view", "import.manage"]);
+    // a member with monitoring.view alone: Monitoring, no Feeds
+    expect(navFor(new Set(["monitoring.view"])).find((x) => x.id === "import")!.items.map((n) => n.label)).toEqual(["Monitoring"]);
     // a feed's page under Monitoring: its nav page's permission, the Monitoring crumb links back
-    expect(pagePerm("/imports/monitoring/x")).toBe("import.view");
-    expect(crumbs("/imports/monitoring/x", new Set(["import.view"]))).toEqual([{ label: "Monitoring", href: "/imports/monitoring", icon: "monitoring" }]);
+    expect(pagePerm("/imports/monitoring/x")).toBe("monitoring.view");
+    expect(crumbs("/imports/monitoring/x", new Set(["monitoring.view"]))).toEqual([{ label: "Monitoring", href: "/imports/monitoring", icon: "monitoring" }]);
     expect(isSubPage("/imports/monitoring/x")).toBe(true);
     expect(crumbs("/imports/feeds/x", new Set(["import.view"]))).toEqual([{ label: "Feeds", href: "/imports/feeds", icon: "feeds" }]);
     // two sibling pages: opening a feed doesn't light Monitoring too (owner 27 Nov)

@@ -44,7 +44,7 @@ async function fillCatalog(total: number) {
 /** Every role after the system and demo seeds, name A–Z: the app's, and the seven built-in space roles (DEC-071; Viewer is both). */
 const ALL_ROLES = ["Admin", "Approver", "Config checker", "Config maker", "Maker", "Open API admin", "Open API operator", "Operator", "Reviewer", "Source admin", "Space admin", "Superadmin", "Viewer"];
 /** Viewer as seeded: the demo's app rights, then the built-in role's space rights (catalog order). */
-const VIEWER = ["user.view", "audit.view", "inbox.view", "report.view"];
+const VIEWER = ["user.view", "audit.view", "inbox.view", "report.view", "monitoring.view"];
 
 let sa: string;
 it("permission modules use OR within the group, AND with search, and validate all raw selections before guard", async () => {
@@ -207,7 +207,7 @@ describe("PATCH /v1/roles/{id}", () => {
     expect(await permsOf(await idOf("Viewer"))).toEqual(VIEWER);
     const ok = await patch("Viewer", { add: ["role.view"], remove: ["user.view"] }, admin);
     expect(ok.status).toBe(200);
-    expect(((await ok.json()) as RoleDto).permissions).toEqual(["role.view", "audit.view", "inbox.view", "report.view"]);
+    expect(((await ok.json()) as RoleDto).permissions).toEqual(["role.view", "audit.view", "inbox.view", "report.view", "monitoring.view"]);
   });
 
   it("after PATCH, userCount, PermissionDto.roles and the users' own permissions agree", async () => {
@@ -266,7 +266,7 @@ describe("PATCH applies add/remove to the current set", () => {
     expect((await patch("Viewer", { remove: ["audit.view"] })).status).toBe(200);
     // the stale page only added user.create; it must not send audit.view back
     const dto = (await (await patch("Viewer", { add: ["user.create"] })).json()) as RoleDto;
-    expect(dto.permissions).toEqual(["user.view", "user.create", "inbox.view", "report.view"]);
+    expect(dto.permissions).toEqual(["user.view", "user.create", "inbox.view", "report.view", "monitoring.view"]);
     expect((await acts("role.update")).at(-1)!.after).toEqual({ name: "Viewer", added: ["user.create"], removed: [] });
   });
 
@@ -278,7 +278,7 @@ describe("PATCH applies add/remove to the current set", () => {
       call("PATCH", `/v1/roles/${id}`, { token: sa, body: { add: ["permission.create"] } }),
     ]);
     expect(rs.map((r) => r.status)).toEqual([200, 200, 200]);
-    expect(await permsOf(id)).toEqual(["user.view", "role.view", "role.delete", "permission.view", "permission.create", "inbox.view", "report.view"]);
+    expect(await permsOf(id)).toEqual(["user.view", "role.view", "role.delete", "permission.view", "permission.create", "inbox.view", "report.view", "monitoring.view"]);
     const changes = (await acts("role.update")).map((a) => a.after as { added: string[]; removed: string[] });
     expect(changes.flatMap((c) => c.removed)).toEqual(["audit.view"]);
     expect(changes.flatMap((c) => c.added).sort()).toEqual(["permission.create", "permission.view", "role.delete", "role.view"]);

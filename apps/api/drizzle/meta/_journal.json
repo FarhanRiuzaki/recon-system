@@ -764,6 +764,13 @@
       "when": 1796900103684,
       "tag": "0108_space_member_roles",
       "breakpoints": true
+    },
+    {
+      "idx": 109,
+      "version": "7",
+      "when": 1796907692373,
+      "tag": "0109_monitoring_view",
+      "breakpoints": true
     }
   ]
 }

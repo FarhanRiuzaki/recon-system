@@ -470,11 +470,11 @@ describe("roles are global (DEC-071): the Roles page decides what a role may do,
     const go = work();
     const r = await go(t);
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ roles: ["viewer", lead], can: ["inbox.view", "report.view", "unmatch.work"] });
+    expect(await r.json()).toEqual({ roles: ["viewer", lead], can: ["inbox.view", "monitoring.view", "report.view", "unmatch.work"] });
     // the same person is no member of CTOP: the role opens nothing there
     expect((await go(t, B)).status).toBe(403);
     const row = ((await (await get("/v1/spaces", t)).json()) as Page<SpaceRowDto>).items;
-    expect(row.map((x) => [x.code, x.roleNames, x.can])).toEqual([["treasury", ["Viewer", "Settlement lead"], ["inbox.view", "report.view", "unmatch.work"]]]);
+    expect(row.map((x) => [x.code, x.roleNames, x.can])).toEqual([["treasury", ["Viewer", "Settlement lead"], ["inbox.view", "monitoring.view", "report.view", "unmatch.work"]]]);
   });
 
   it("a permission taken from a role, or given to it, applies to every member on the next request", async () => {

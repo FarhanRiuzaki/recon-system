@@ -67,11 +67,13 @@ function Feed({ d, stale, busy }: { d: ImportFeedMonitorDto; stale: unknown; bus
   const parts = pathParts({ category: first ? first.category?.name ?? UNCATEGORIZED_LABEL : null, recon: first?.name ?? null, moreRecons: Math.max(0, d.recons.length - 1), feed: f.name });
   const where = first ? <PathLine parts={parts} /> : d.hidden ? "Not in a recon you can see." : "No source reads it yet.";
   const chip = schedulerChip(f.scheduler.state);
+  // a member watching their spaces' feeds (monitoring.view) has no feed settings to open
+  const settings = useAuth().can("import.view");
   return (
     <div className="grid gap-section">
       <PageHeader title={f.name} status={<StatusChip {...chip} label={`Scheduler: ${chip.label.toLowerCase()}`} description={SCHEDULER_DESCRIPTION[f.scheduler.state]} />}
         description={where}
-        more={[{ label: "Open feed settings", href: feedHref(f.id) }]} />
+        more={settings ? [{ label: "Open feed settings", href: feedHref(f.id) }] : undefined} />
       {stale ? <Notice tone="warn" live>Couldn&apos;t refresh this feed; showing what was loaded at {formatTime(Date.parse(d.now))}. {errorText(stale)}</Notice> : null}
       <FeedCalendar d={d} busy={busy} />
       <div className="grid gap-section md:grid-cols-2">

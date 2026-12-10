@@ -33,7 +33,7 @@ describe("space permissions (DEC-071): one catalog, set on the Roles page", () =
   });
   it("the built-in roles are seeded with what the fixed roles could do before: an action goes to the roles its list names", () => {
     for (const a of ACTIONS) for (const r of SPACE_ROLES) expect(mayDo(builtInCan(r), a), `${r} ${a}`).toBe((BUILT_IN_ROLE_ACTIONS[a] as readonly string[]).includes(r));
-    expect(builtInPermissions("viewer")).toEqual(["inbox.view", "report.view"]);
+    expect(builtInPermissions("viewer")).toEqual(["inbox.view", "report.view", "monitoring.view"]);
     expect(mayDo(builtInCan("viewer", "operator"), "work")).toBe(true);
   });
   it("a role's rights in a few words: the modules it changes, in catalog order; none reads", () => {

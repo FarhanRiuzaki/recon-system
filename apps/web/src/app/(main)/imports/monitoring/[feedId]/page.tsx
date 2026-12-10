@@ -7,7 +7,7 @@ export const generateMetadata = (): Promise<Metadata> => guardedTitle("Feed");
 
 /** One feed watched: its month calendar and its logs at the URL's month and log, read on the server first. */
 export default async function Page({ params, searchParams }: { params: Promise<{ feedId: string }>; searchParams: Promise<SearchParams> }) {
-  await requirePagePermission("import.view");
+  await requirePagePermission("monitoring.view");
   const { feedId } = await params;
   return <Prefetch reads={importFeedMonitorReads(feedId, toSearch(await searchParams))}><FeedMonitorPage id={feedId} /></Prefetch>;
 }

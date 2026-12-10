@@ -8,7 +8,7 @@ import { legacyFeedLogHref } from "@/lib/shared/queries-imports";
 export const generateMetadata = (): Promise<Metadata> => guardedTitle("Monitoring");
 
 export default async function Page({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  await requirePagePermission("import.view");
+  await requirePagePermission("monitoring.view");
   const sp = toSearch(await searchParams);
   // an older link or remembered view of a feed's logs (?feed=<id>&log=…) opens that feed's page, on the same log
   const legacy = legacyFeedLogHref(sp);

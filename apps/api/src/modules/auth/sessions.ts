@@ -1,14 +1,16 @@
-import { and, eq, getTableColumns, gt, gte, lt, ne, type SQL, sql, type SQLWrapper } from "drizzle-orm";
+import { and, eq, exists, getTableColumns, gt, gte, lt, ne, type SQL, sql, type SQLWrapper } from "drizzle-orm";
 import type { AuthMethod } from "@starterkit/shared/contracts/auth";
 import type { Page } from "@starterkit/shared/contracts/common";
 import type { SessionDto, SessionListQuery } from "@starterkit/shared/contracts/me";
-import type { PermissionName } from "@starterkit/shared/permissions";
+import { type PermissionName, sessionPermissions } from "@starterkit/shared/permissions";
+import { SPACE_ACTION } from "@starterkit/shared/spaces";
 import { config } from "../../kernel/config";
 import { hashToken, randomToken } from "../../kernel/crypto";
 import { db, type Tx } from "../../kernel/db";
 import { one, pageQuery, sortSql } from "../../kernel/pagination";
 import { userIdentities } from "../oauth";
 import { rolePermissions, roles, userRoles } from "../rbac";
+import { spaceMembers } from "../spaces";
 import { users } from "../users";
 import { sessions } from "./schema";
 
@@ -52,6 +54,11 @@ export const permsOf = (userId: string | SQLWrapper) =>
   sql<PermissionName[]>`array(${db.selectDistinct({ p: rolePermissions.permission }).from(userRoles)
     .innerJoin(rolePermissions, eq(rolePermissions.roleId, userRoles.roleId)).where(eq(userRoles.userId, userId))})`;
 
+/** SQL: a role the user holds in any space (Members) holds `permission`. */
+const memberHolds = (userId: SQLWrapper, permission: PermissionName) =>
+  sql<boolean>`${exists(db.select({ one: sql`1` }).from(spaceMembers).innerJoin(roles, eq(roles.key, spaceMembers.role))
+    .innerJoin(rolePermissions, eq(rolePermissions.roleId, roles.id)).where(and(eq(spaceMembers.userId, userId), eq(rolePermissions.permission, permission))))}`;
+
 /** "Chrome on macOS" from a User-Agent; "Unknown device" when neither part is known. */
 export function deviceOf(ua: string | null): string {
   if (!ua) return "Unknown device";
@@ -91,7 +98,7 @@ const MINUTE_AGO = sql`now() - interval '60 seconds'`;
 /**
  * The user behind a session token, or null: unknown token, the session expired (SESSION_TTL_HOURS) or went idle
  * (SESSION_IDLE_MINUTES; its row is deleted), or the user is inactive. One query reads the session, the user, their
- * roles and the union of the roles' permissions; a live session is marked seen at most once a minute.
+ * roles and the permissions the session acts with (`sessionPermissions`); a live session is marked seen at most once a minute.
  */
 export async function resolveSession(token: string): Promise<AuthUser | null> {
   const [r] = await db.select({
@@ -103,6 +110,7 @@ export async function resolveSession(token: string): Promise<AuthUser | null> {
     roles: rolesOf(users.id),
     connected: providersOf(users.id),
     perms: permsOf(users.id),
+    memberMonitoring: memberHolds(users.id, SPACE_ACTION.viewMonitoring),
   }).from(sessions).innerJoin(users, eq(users.id, sessions.userId)).where(eq(sessions.tokenHash, hashToken(token)));
   if (!r) return null;
   if (!r.live) {
@@ -111,7 +119,7 @@ export async function resolveSession(token: string): Promise<AuthUser | null> {
   }
   if (!r.isActive) return null;
   if (r.stale) await db.update(sessions).set({ lastSeenAt: sql`now()` }).where(and(eq(sessions.id, r.sid), lt(sessions.lastSeenAt, MINUTE_AGO)));
-  return { user: toUserRow(r), sid: r.sid, perms: new Set(r.perms), reauthFresh: r.reauthFresh };
+  return { user: toUserRow(r), sid: r.sid, perms: sessionPermissions(r.perms, r.memberMonitoring), reauthFresh: r.reauthFresh };
 }
 
 /** The session proved the user just now (POST /v1/me/reauth). */

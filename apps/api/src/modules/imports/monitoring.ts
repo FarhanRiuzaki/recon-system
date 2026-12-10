@@ -25,6 +25,7 @@ import { and, eq, gte, lte } from "drizzle-orm";
 import { db } from "../../kernel/db";
 import { type DbTarget, sameTarget } from "../../kernel/db-retry";
 import { notFound } from "../../kernel/errors";
+import { seesEveryFeed } from "@starterkit/shared/permissions";
 import type { Ctx } from "../auth";
 import { pullRefusals } from "../ingest";
 import { hostTarget } from "./connections";
@@ -183,10 +184,36 @@ export async function connectionHealth(now: Date): Promise<ImportConnectionHealt
 
 // ---- The endpoints.
 
+/**
+ * What the caller sees of Monitoring (owner, 10 Dec): with `import.view` (a Superadmin holds it) every feed, the
+ * worker and the connections; with `monitoring.view` alone only the feeds that a recon of their own spaces reads
+ * (derive.ts never widens space access), with neither the connections nor the feeds outside their recons.
+ */
+type Scope = { all: boolean; snap: Snapshot; derived: Derived };
+async function scoped(ctx: Ctx, snap: Snapshot): Promise<Scope> {
+  const derived = await derive(ctx, snap.feeds);
+  if (seesEveryFeed(ctx.perms)) return { all: true, snap, derived };
+  return { all: false, snap: { ...snap, feeds: snap.feeds.filter((f) => derived.reconsOf.get(f.id)?.length) }, derived };
+}
+
+/**
+ * Feed `id` as the caller may watch it: anyone with `import.view` (the route's own read answers an unknown id); a
+ * member with `monitoring.view` only a feed that a recon of their spaces reads, else 404 as for an unknown feed. For
+ * the read-only details of a feed's page (a date, its history, runs and checks).
+ */
+export async function watchedFeed(ctx: Ctx, id: string): Promise<string> {
+  if (seesEveryFeed(ctx.perms)) return id;
+  const [f] = await db.select({ id: importFeeds.id, spec: importFeeds.spec }).from(importFeeds).where(eq(importFeeds.id, id));
+  const table = (f?.spec as { table?: { name?: string } } | undefined)?.table?.name?.toLowerCase() ?? null;
+  if (!f || !(await derive(ctx, [{ id, table }])).reconsOf.get(id)?.length) throw notFound("import feed");
+  return id;
+}
+
 /** GET /v1/imports/monitoring. */
 export async function monitoring(ctx: Ctx, now = new Date()): Promise<ImportMonitoringDto> {
-  const snap = await snapshot(now);
-  const [derived, connections] = await Promise.all([derive(ctx, snap.feeds), connectionHealth(now)]);
+  const { all, snap, derived } = await scoped(ctx, await snapshot(now));
+  // the connections name hosts and databases: only for who sees every feed
+  const connections = all ? await connectionHealth(now) : [];
   const summary = Object.fromEntries(DATE_STATES.map((s) => [s, 0])) as Record<DateState, number>;
   for (const f of snap.feeds) {
     const d = at(f, f.latest);
@@ -202,15 +229,16 @@ export async function monitoring(ctx: Ctx, now = new Date()): Promise<ImportMoni
 
 /**
  * GET /v1/imports/issues (the Monitoring badge): how many Needs attention items there are, the same list Monitoring shows
- * (whoever asks: no item depends on the caller's spaces, only its path does). 0 when staging isn't set up.
+ * the caller (every feed's, or those of their spaces' recons). 0 when staging isn't set up.
  */
-export async function issues(now = new Date()): Promise<ImportIssuesDto> {
+export async function issues(ctx: Ctx, now = new Date()): Promise<ImportIssuesDto> {
   const snap = await snapshot(now, { days: MONITOR_DAYS }).catch((e: unknown) => {
     if ((e as { code?: string }).code === "invalid_state") return null;
     throw e;
   });
   if (!snap) return { count: 0 };
-  return { count: attention(snap, await connectionHealth(now), null).length };
+  const mine = await scoped(ctx, snap);
+  return { count: attention(mine.snap, mine.all ? await connectionHealth(now) : [], null).length };
 }
 
 type Filters = Pick<ImportMonitorReconQuery, "q" | "state" | "scheduler" | "category">;
@@ -227,8 +255,7 @@ type Row = ImportMonitorReconDto & { rank: number };
 
 /** Every recon the caller may see that reads a feed, with its feeds. */
 async function reconRows(ctx: Ctx, now: Date): Promise<Row[]> {
-  const snap = await snapshot(now);
-  const derived = await derive(ctx, snap.feeds);
+  const { snap, derived } = await scoped(ctx, await snapshot(now));
   const recons = new Map<string, { recon: FeedRecon; feeds: ImportMonitorFeedDto[] }>();
   for (const f of snap.feeds) {
     const dto = feedDto(snap, f);
@@ -298,8 +325,7 @@ type FeedFilters = Pick<ImportMonitorFeedQuery, "q" | "state" | "scheduler" | "c
 
 /** Every feed with its recons the caller may see (derive.ts) and, without one, why (`reach`). */
 async function feedListRows(ctx: Ctx, now: Date): Promise<FeedListRow[]> {
-  const snap = await snapshot(now);
-  const derived = await derive(ctx, snap.feeds);
+  const { snap, derived } = await scoped(ctx, await snapshot(now));
   return snap.feeds.map((f) => {
     const dto = feedDto(snap, f);
     const recons = derived.reconsOf.get(f.id) ?? [];
@@ -350,8 +376,8 @@ export async function feedListFacets(ctx: Ctx, q: ImportMonitorFeedQuery, now = 
 
 /** GET /v1/imports/monitoring/feeds: the feeds no recon the caller may see reads, in two sections, by name. */
 export async function sections(ctx: Ctx, q: ImportMonitorSectionQuery, now = new Date()): Promise<ImportMonitorSectionsDto> {
-  const snap = await snapshot(now);
-  const derived = await derive(ctx, snap.feeds);
+  // scoped to one's spaces: no feed is outside a recon one sees, so both sections are empty
+  const { snap, derived } = await scoped(ctx, await snapshot(now));
   const text = like(q.q);
   const out: ImportMonitorSectionsDto = { hidden: [], unread: [] };
   for (const f of snap.feeds) {
@@ -368,7 +394,8 @@ const dayDiff = (from: string, to: string) => Math.round((Date.parse(`${to}T00:0
 
 /** GET /v1/imports/monitoring/feeds/:id: the feed, the recons the caller may see that read it, its month calendar. */
 export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuery, now = new Date()): Promise<ImportFeedMonitorDto> {
-  const snap = await snapshot(now, { only: id });
+  // a feed no recon of the caller's spaces reads doesn't exist for them (404, as an unknown id)
+  const { snap, derived } = await scoped(ctx, await snapshot(now, { only: id }));
   const f = snap.feeds[0];
   if (!f) throw notFound("import feed");
   // the calendar stops at the feed's latest date (today for a feed due on its own File date)
@@ -383,7 +410,6 @@ export async function feedMonitor(ctx: Ctx, id: string, q: ImportFeedMonitorQuer
     const d = cal?.feeds[0]?.dates.find((x) => x.date === date);
     return { date, state: d?.state ?? null, rows: d?.rows ?? null, at: d?.at?.toISOString() ?? null, message: d?.message ?? null };
   });
-  const derived = await derive(ctx, [f]);
   const recons = derived.reconsOf.get(f.id) ?? [];
   return {
     now: now.toISOString(), date: f.latest, feed: feedDto(snap, f),

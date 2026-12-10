@@ -1058,3 +1058,10 @@ answers (`SpaceRowDto.can`); `SpaceCan` is its own type, so a list of role names
 
 **Not done yet.** A workflow level's approver group still names roles by key and its editor offers the seven built-in
 ones; picking a role made on the Roles page there is the next step.
+
+**Addendum, 10 Dec (owner, same day).** The role page lists permissions the way the sidebar lists the pages (Work,
+Setup, Import, Space, Access, Audit), a card per module with each permission in words; a module says whether it
+applies per space or in all spaces, replacing the two sections "In the app" / "In a space". Import monitoring gets its
+own permission, `monitoring.view`, in the Import group: a member whose role holds it sees Monitoring for the feeds that
+recons of their own spaces read (no feed settings, no connections; another feed is 404); `import.view` and a
+Superadmin see every feed. The seven built-in roles hold it (`drizzle/0109_monitoring_view.sql`).

@@ -9,7 +9,7 @@ import { release, rerunDate, retryDate, runNow, runPlan, setScheduler } from "./
 import { hostConnection, saveHostConnection, testConnection } from "./connections";
 import { detectFile, detectReportFile, feedConnection, listMembers, saveFeedConnection, testFileServer } from "./file-connections";
 import { checkPage, feedDate, historyPage, runPage } from "./monitor";
-import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections } from "./monitoring";
+import { feedListFacets, feedListPage, feedMonitor, issues, monitoring, reconFacets, reconPage, sections, watchedFeed } from "./monitoring";
 import { preview } from "./preview";
 import { detectReportUpload } from "./report-sample";
 import {
@@ -25,25 +25,28 @@ function dateParam(d: string): string {
   return d;
 }
 
-/** The routes of /v1/imports* (global: import.view reads, import.manage changes). */
+/**
+ * The routes of /v1/imports* (global: import.view reads, import.manage changes). Monitoring and its badge open with
+ * monitoring.view too, held through a role in any space: then only the feeds of one's spaces' recons (monitoring.ts).
+ */
 export const importsController = () =>
   new Elysia()
     .use(guard)
     /** The grid Monitoring showed before DEC-067 (kept until the web switches): every feed by its last MONITOR_DAYS MIS dates. */
     /** Monitoring by exception (DEC-067): D-1 at a glance, Needs attention, Connections (409 when staging isn't set up). */
-    .get("/v1/imports/monitoring", ({ ctx }) => monitoring(ctx), { guard: "import.view" })
+    .get("/v1/imports/monitoring", ({ ctx }) => monitoring(ctx), { guard: "monitoring.view" })
     /** The recons the caller may see that read a feed, grouped by Recon category, paged over recons; and their filter counts. */
-    .get("/v1/imports/monitoring/recons", ({ ctx, query }) => reconPage(ctx, query), { query: ImportMonitorReconQuery, guard: "import.view" })
-    .get("/v1/imports/monitoring/recons/facets", ({ ctx, query }) => reconFacets(ctx, query), { query: ImportMonitorReconQuery, guard: "import.view" })
+    .get("/v1/imports/monitoring/recons", ({ ctx, query }) => reconPage(ctx, query), { query: ImportMonitorReconQuery, guard: "monitoring.view" })
+    .get("/v1/imports/monitoring/recons/facets", ({ ctx, query }) => reconFacets(ctx, query), { query: ImportMonitorReconQuery, guard: "monitoring.view" })
     // every feed, flat (Monitoring "By feed")
-    .get("/v1/imports/monitoring/by-feed", ({ ctx, query }) => feedListPage(ctx, query), { query: ImportMonitorFeedQuery, guard: "import.view" })
-    .get("/v1/imports/monitoring/by-feed/facets", ({ ctx, query }) => feedListFacets(ctx, query), { query: ImportMonitorFeedQuery, guard: "import.view" })
+    .get("/v1/imports/monitoring/by-feed", ({ ctx, query }) => feedListPage(ctx, query), { query: ImportMonitorFeedQuery, guard: "monitoring.view" })
+    .get("/v1/imports/monitoring/by-feed/facets", ({ ctx, query }) => feedListFacets(ctx, query), { query: ImportMonitorFeedQuery, guard: "monitoring.view" })
     /** The feeds outside those recons: Not in a recon you can see, No source reads it yet. */
-    .get("/v1/imports/monitoring/feeds", ({ ctx, query }) => sections(ctx, query), { query: ImportMonitorSectionQuery, guard: "import.view" })
+    .get("/v1/imports/monitoring/feeds", ({ ctx, query }) => sections(ctx, query), { query: ImportMonitorSectionQuery, guard: "monitoring.view" })
     /** One feed's page: its month calendar, punctuality and recons. */
-    .get("/v1/imports/monitoring/feeds/:id", ({ ctx, params, query }) => feedMonitor(ctx, idParam(params.id, "import feed"), query), { query: ImportFeedMonitorQuery, guard: "import.view" })
+    .get("/v1/imports/monitoring/feeds/:id", ({ ctx, params, query }) => feedMonitor(ctx, idParam(params.id, "import feed"), query), { query: ImportFeedMonitorQuery, guard: "monitoring.view" })
     /** The Monitoring badge: how many Needs attention items there are. */
-    .get("/v1/imports/issues", () => issues(), { guard: "import.view" })
+    .get("/v1/imports/issues", ({ ctx }) => issues(ctx), { guard: "monitoring.view" })
     /** The host connection every host feed reads the DWH through (never its password). */
     .get("/v1/imports/connections/host", () => hostConnection(), { guard: "import.view" })
     .put("/v1/imports/connections/host", async (c) => saveHostConnection(c.ctx, await body(c, ImportConnectionBody)), { guard: "import.manage" })
@@ -166,10 +169,10 @@ export const importsController = () =>
       const b = await body(c, ImportReleaseBody);
       return release(c.ctx, idParam(c.params.id, "import feed"), b);
     }, { guard: "import.manage" })
-    .get("/v1/imports/feeds/:id/dates/:date", ({ params }) => feedDate(idParam(params.id, "import feed"), dateParam(params.date)), { guard: "import.view" })
-    .get("/v1/imports/feeds/:id/history", ({ params, query }) => historyPage(idParam(params.id, "import feed"), query), { query: ImportHistoryListQuery, guard: "import.view" })
-    .get("/v1/imports/feeds/:id/runs", ({ params, query }) => runPage(idParam(params.id, "import feed"), query), { query: ImportRunListQuery, guard: "import.view" })
-    .get("/v1/imports/feeds/:id/checks", ({ params, query }) => checkPage(idParam(params.id, "import feed"), query), { query: ImportCheckListQuery, guard: "import.view" })
+    .get("/v1/imports/feeds/:id/dates/:date", async ({ ctx, params }) => feedDate(await watchedFeed(ctx, idParam(params.id, "import feed")), dateParam(params.date)), { guard: "monitoring.view" })
+    .get("/v1/imports/feeds/:id/history", async ({ ctx, params, query }) => historyPage(await watchedFeed(ctx, idParam(params.id, "import feed")), query), { query: ImportHistoryListQuery, guard: "monitoring.view" })
+    .get("/v1/imports/feeds/:id/runs", async ({ ctx, params, query }) => runPage(await watchedFeed(ctx, idParam(params.id, "import feed")), query), { query: ImportRunListQuery, guard: "monitoring.view" })
+    .get("/v1/imports/feeds/:id/checks", async ({ ctx, params, query }) => checkPage(await watchedFeed(ctx, idParam(params.id, "import feed")), query), { query: ImportCheckListQuery, guard: "monitoring.view" })
     .patch("/v1/imports/feeds/:id", async (c) => {
       const b = await body(c, ImportFeedPatchBody);
       if (b.spec) checkSpec(b.spec);

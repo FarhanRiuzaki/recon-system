@@ -7,6 +7,7 @@ import { MONITOR_DAYS } from "@starterkit/shared/imports";
 import { eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { historyRow, resetStaging } from "../../../../../test/helpers/staging";
+import type { Ctx } from "../../../auth";
 import { db } from "../../../../kernel/db";
 import { users } from "../../../users";
 import { type Snapshot, snapshot } from "../../monitor";
@@ -40,6 +41,9 @@ beforeEach(async () => {
 /** Every feed over the last MONITOR_DAYS MIS dates (the Monitoring endpoints all read this snapshot). */
 const monitor = () => snapshot(NOW, { days: MONITOR_DAYS });
 const cells = (m: Snapshot, id: string) => Object.fromEntries(m.feeds.find((f) => f.id === id)!.dates.map((c) => [c.date, c.state]));
+
+/** A caller who sees every feed (import.view), in no space. */
+const EVERY = { user: { id: Bun.randomUUIDv7(), roles: [] }, perms: new Set(["import.view"]) } as unknown as Ctx;
 
 describe("monitor", () => {
   it("cells from history as import-host wrote it: on time, late, failed, rerun, missing, not before the start date", async () => {
@@ -95,10 +99,10 @@ describe("monitor", () => {
 
   it("the badge counts Needs attention's items: one per feed and kind (its dates together), bad schedulers, a down worker while a scheduler is on", async () => {
     // KAI: missing (31 Oct – 4 Nov, one item) + missed; Garuda: missing (3–4 Nov); worker down (KAI is on)
-    expect(await issues(NOW)).toEqual({ count: 1 + 1 + 1 + 1 });
+    expect(await issues(EVERY, NOW)).toEqual({ count: 1 + 1 + 1 + 1 });
     await historyRow({ source: "GARUDA_TLHIST", date: "2026-11-03", status: "IMPORTED", createdAt: "2026-11-03T23:00:00Z" });
     await db.update(importFeeds).set({ schedulerOn: false }).where(eq(importFeeds.id, kai));
-    expect(await issues(NOW)).toEqual({ count: 2 });
+    expect(await issues(EVERY, NOW)).toEqual({ count: 2 });
   });
 
   it("the routes: the old grid (GET /v1/imports/monitor) is gone, the badge is import.view, a feed's date opened, and a bad date is 404", async () => {

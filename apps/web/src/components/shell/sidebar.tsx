@@ -82,13 +82,13 @@ export function useNavCounts(): NavCounts | undefined {
 const IMPORT_ISSUES_POLL_MS = 60_000;
 
 /**
- * The Monitoring badge (GET /api/imports/issues, DEC-066) for a viewer with import.view, undefined until it arrives (not
+ * The Monitoring badge (GET /api/imports/issues, DEC-066) for a viewer with monitoring.view (their spaces' feeds; every feed with import.view), undefined until it arrives (not
  * prefetched: the badge fades in like the space counts); global, apart from the space counts.
  */
 export function useImportIssues(): number | undefined {
   const { perms } = useAuth();
   return useQuery({
-    queryKey: importIssues.key, queryFn: () => api<{ count: number }>(importIssues.url), enabled: perms.has("import.view"),
+    queryKey: importIssues.key, queryFn: () => api<{ count: number }>(importIssues.url), enabled: perms.has("monitoring.view"),
     refetchInterval: IMPORT_ISSUES_POLL_MS, refetchOnWindowFocus: true,
   }).data?.count;
 }
