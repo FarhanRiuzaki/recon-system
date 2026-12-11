@@ -461,6 +461,27 @@ describe("roles are global (DEC-071): the Roles page decides what a role may do,
     expect((await get(`/v1/spaces/${A}/roles`)).status).toBe(401);
   });
 
+  it("an operations role: source.pull starts a pull, source.rollback_pull rolls one back, neither needs source.connect (owner, 10 Dec)", async () => {
+    const viewer = await idOf("viewer");
+    const none = Bun.randomUUIDv7();
+    const run = (t: string) => call("POST", `/v1/spaces/${A}/sources/${none}/run`, { token: t, body: {} });
+    const back = (t: string) => call("POST", `/v1/spaces/${A}/sources/${none}/pulls/${none}/rollback`, { token: t });
+    const create = (t: string) => call("POST", `/v1/spaces/${A}/sources/connection-test`, { token: t, body: {} });
+    // past the guard an unknown source is 404; before it, 403
+    await put(A, viewer, { roles: [await role("Puller", "source.pull")] }, sa);
+    let t = await signIn("viewer");
+    expect([(await run(t)).status, (await back(t)).status, (await create(t)).status]).toEqual([404, 403, 403]);
+    await put(A, viewer, { roles: [await role("Roller", "source.rollback_pull")] }, sa);
+    t = await signIn("viewer");
+    expect([(await run(t)).status, (await back(t)).status, (await create(t)).status]).toEqual([403, 404, 403]);
+    await put(A, viewer, { roles: ["operator"] }, sa);
+    t = await signIn("viewer");
+    expect([(await run(t)).status, (await back(t)).status]).toEqual([403, 403]);
+    await put(A, viewer, { roles: ["source_admin"] }, sa);
+    t = await signIn("viewer");
+    expect([(await run(t)).status, (await back(t)).status]).toEqual([404, 404]);
+  });
+
   it("a role made on the Roles page is given in a space by its key; the member does what it holds there, and only there", async () => {
     const lead = await role("Settlement lead", "unmatch.work");
     const viewer = await idOf("viewer");
