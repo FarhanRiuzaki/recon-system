@@ -1,5 +1,6 @@
 "use client";
 
+import type { SpaceCan } from "@starterkit/shared/spaces";
 import { Kbd } from "@starterkit/ui/ds";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "@starterkit/ui/ui/dialog";
 import { Switch } from "@starterkit/ui/ui/switch";
@@ -19,11 +20,11 @@ const Row = ({ label, keys, said }: { label: string; keys: string[]; said: strin
  * Every keyboard shortcut of the console (GitHub, Linear: "?" lists them), the "Go to" ones only for the pages the
  * viewer can open, and the switch for single-key shortcuts (WCAG 2.1.4). Loaded on first open (CommandPalette).
  */
-export function ShortcutsDialog({ open, onOpenChange, noSpace }: { open: boolean; onOpenChange: (o: boolean) => void; noSpace: boolean }) {
+export function ShortcutsDialog({ open, onOpenChange, noSpace, spaceCan }: { open: boolean; onOpenChange: (o: boolean) => void; noSpace: boolean; spaceCan?: readonly SpaceCan[] }) {
   const { perms } = useAuth();
   const { prefs, update } = usePrefs();
   const on = prefs.keys !== "off";
-  const pages = pagesFor(perms, noSpace).filter((n) => n.shortcut);
+  const pages = pagesFor(perms, noSpace, spaceCan).filter((n) => n.shortcut);
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-h-[calc(100dvh-2rem)] grid-rows-[auto_minmax(0,1fr)] md:max-w-md">

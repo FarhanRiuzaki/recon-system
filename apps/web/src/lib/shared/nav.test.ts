@@ -8,6 +8,15 @@ const WORK_SETUP = ["Today", "Unmatch", "Approvals", "Posting", "Reports", "Reco
 const labels = (perms: Parameters<typeof navFor>[0]) => navFor(perms).flatMap((s) => s.items.map((i) => i.label));
 
 describe("navFor", () => {
+  it("a space page a role can't read is left out: Reports without report.view, Inbox files without inbox.view; unknown drops nothing (owner, 11 Dec)", () => {
+    const labels = (can?: string[]) => navFor(new Set(), false, can as never).flatMap((g) => g.items.map((n) => n.label));
+    expect(labels()).toEqual(expect.arrayContaining(["Reports", "Inbox files"]));
+    expect(labels(["unmatch.work", "inbox.view"])).toContain("Inbox files");
+    expect(labels(["unmatch.work", "inbox.view"])).not.toContain("Reports");
+    expect(labels([])).toEqual(expect.arrayContaining(["Today", "Unmatch", "Sources", "Recons"]));
+    expect(labels([])).not.toContain("Inbox files");
+    expect(pagesFor(new Set(), false, [] as never).map((n) => n.label)).not.toContain("Reports");
+  });
   it("user.view sees Dashboard, the coming-soon items, Members, Users, Profile only", () => {
     expect(labels(new Set(["user.view"]))).toEqual(["Dashboard", "Operation result", ...WORK_SETUP, "Members", "Workflows", "Users", "Profile"]);
   });

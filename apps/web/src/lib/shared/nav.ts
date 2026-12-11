@@ -1,6 +1,6 @@
 import type { PermissionName } from "@starterkit/shared/permissions";
 import { canonicalSelection } from "@starterkit/shared/filter-selection";
-import { NAV_COUNT_CAP } from "@starterkit/shared/spaces";
+import { mayDo, NAV_COUNT_CAP, type SpaceAction, type SpaceCan } from "@starterkit/shared/spaces";
 import { formatNumber } from "@starterkit/ui/lib/format";
 
 export type NavIcon = "dashboard" | "users" | "roles" | "permissions" | "activity" | "signin" | "ds" | "profile" | "projects" | "members"
@@ -31,6 +31,8 @@ export function soonCaption(items: readonly NavItem[]): string | null {
 export type NavItem = {
   href: string; label: string; icon: NavIcon; shortcut: string; group: NavGroup; perm: PermissionName | null; children?: readonly NavChild[]; soon?: true; hidden?: true;
   space?: SpacePage;
+  /** A space page only a member whose role holds this may read (its API guard); the others open for any member. */
+  spaceAction?: SpaceAction;
 };
 /** The pages every space has (/spaces/<id>/<page>). */
 export const SPACE_PAGES = ["members", "sources", "recons", "today", "approvals", "breaks", "workflows", "posting", "results", "inbox", "reports"] as const;
@@ -45,12 +47,12 @@ export const NAV: readonly NavItem[] = [
   { href: "/breaks", label: "Unmatch", icon: "breaks", shortcut: "G H", group: "work", perm: null, space: "breaks" },
   { href: "/approvals", label: "Approvals", icon: "approvals", shortcut: "G V", group: "work", perm: null, space: "approvals" },
   { href: "/posting", label: "Posting", icon: "posting", shortcut: "G N", group: "work", perm: null, space: "posting" },
-  { href: "/reports", label: "Reports", icon: "reports", shortcut: "", group: "work", perm: null, space: "reports" },
+  { href: "/reports", label: "Reports", icon: "reports", shortcut: "", group: "work", perm: null, space: "reports", spaceAction: "viewReports" },
   { href: "/recons", label: "Recons", icon: "recons", shortcut: "G C", group: "setup", perm: null, space: "recons" },
   // the global catalog one level above the recons (DEC-067), beside Recons; every letter of its label is taken
   { href: "/recon-categories", label: "Recon categories", icon: "categories", shortcut: "", group: "setup", perm: "recon_category.manage" },
   { href: "/sources", label: "Sources", icon: "sources", shortcut: "G O", group: "setup", perm: null, space: "sources" },
-  { href: "/inbox", label: "Inbox files", icon: "inbox", shortcut: "G B", group: "setup", perm: null, space: "inbox" },
+  { href: "/inbox", label: "Inbox files", icon: "inbox", shortcut: "G B", group: "setup", perm: null, space: "inbox", spaceAction: "viewInbox" },
   // The Import section (DEC-066): global, its own group under Setup; Monitoring first (late data and stuck schedulers)
   { href: "/imports/monitoring", label: "Monitoring", icon: "monitoring", shortcut: "G G", group: "import", perm: "monitoring.view" },
   { href: "/imports/feeds", label: "Feeds", icon: "feeds", shortcut: "G F", group: "import", perm: "import.view" },
@@ -78,18 +80,21 @@ const GROUPS: { id: NavGroup; label: string }[] = [
 /**
  * Sidebar sections for these permissions: items the user cannot open are left out, then empty groups. `noSpace` (the
  * caller is in no space) drops the Space group and every other page of a space (Sources), which all need a space,
- * unless they hold space.manage: /spaces is where they create one.
+ * unless they hold space.manage: /spaces is where they create one. `spaceCan` (what the caller's roles hold in the
+ * space the links open; unknown = undefined, nothing dropped) drops a space page their role can't read (Reports
+ * without report.view: owner, 11 Dec).
  */
-export function navFor(perms: ReadonlySet<PermissionName>, noSpace = false): NavSection[] {
+export function navFor(perms: ReadonlySet<PermissionName>, noSpace = false, spaceCan?: readonly SpaceCan[]): NavSection[] {
   const dropSpace = noSpace && !perms.has("space.manage");
+  const unread = (n: NavItem) => !!n.spaceAction && !!spaceCan && !mayDo(spaceCan, n.spaceAction);
   return GROUPS
     .filter((g) => !(dropSpace && g.id === "space"))
-    .map((g) => ({ ...g, items: NAV.filter((n) => !n.hidden && n.group === g.id && !(dropSpace && n.space) && (n.perm === null || perms.has(n.perm))) }))
+    .map((g) => ({ ...g, items: NAV.filter((n) => !n.hidden && n.group === g.id && !(dropSpace && n.space) && !unread(n) && (n.perm === null || perms.has(n.perm))) }))
     .filter((s) => s.items.length > 0);
 }
 
 /** The openable pages (palette, "G" shortcuts, shortcut list): the sidebar's items (`noSpace` as in navFor) without the `soon` ones. */
-export const pagesFor = (perms: ReadonlySet<PermissionName>, noSpace = false): NavItem[] => navFor(perms, noSpace).flatMap((s) => s.items).filter((n) => !n.soon);
+export const pagesFor = (perms: ReadonlySet<PermissionName>, noSpace = false, spaceCan?: readonly SpaceCan[]): NavItem[] => navFor(perms, noSpace, spaceCan).flatMap((s) => s.items).filter((n) => !n.soon);
 
 /** `exact`: active only on its own path. "/" is always exact. */
 export function isActive(pathname: string, href: string, exact = false): boolean {

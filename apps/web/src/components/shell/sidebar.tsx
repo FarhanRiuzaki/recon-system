@@ -15,6 +15,7 @@ import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect
 import { DUR, usePrefersReducedMotion } from "@starterkit/ui/motion";
 import type { Page } from "@starterkit/shared/contracts/common";
 import type { SpaceRowDto } from "@starterkit/shared/contracts/spaces";
+import type { SpaceCan } from "@starterkit/shared/spaces";
 import { api } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { usePrefs } from "@/lib/client/prefs-context";
@@ -34,6 +35,19 @@ import { SoonCaption, SoonItem } from "./soon-item";
 export function useNoSpace(): boolean {
   const { key, url } = spaceOptions();
   return useQuery({ queryKey: key, queryFn: () => api<Page<unknown>>(url) }).data?.total === 0;
+}
+
+/**
+ * What the caller's roles hold in the space the navigation's space pages open (navSpaceId), undefined while the list
+ * is unknown or they are a member of none: navFor then drops nothing.
+ */
+export function useNavSpaceCan(): readonly SpaceCan[] | undefined {
+  const { prefs } = usePrefs();
+  const { key, url } = spaceOptions();
+  const spaces = useQuery({ queryKey: key, queryFn: () => api<Page<SpaceRowDto>>(url) }).data?.items;
+  const current = /^\/spaces\/([^/]+)/.exec(usePathname())?.[1] ?? null;
+  const id = spaces ? navSpaceId(spaces, prefs.space, current && decodeURIComponent(current)) : null;
+  return spaces?.find((s) => s.id === id)?.can as readonly SpaceCan[] | undefined;
 }
 
 /**
@@ -143,7 +157,7 @@ export function Sidebar({ mark, wordmark, space }: { mark: ReactNode; wordmark: 
   const { perms } = useAuth();
   const { prefs, update } = usePrefs();
   const navHref = useNavHref();
-  const sections = navFor(perms, useNoSpace());
+  const sections = navFor(perms, useNoSpace(), useNavSpaceCan());
   const counts = useNavCounts();
   const issues = useImportIssues();
   const scrollRef = useRef<HTMLDivElement>(null);
