@@ -33,6 +33,8 @@ function OptionalWidthInput({ id, value, placeholder, onWidth }: { id: string; v
   return <Input id={id} type="number" min={1} max={200} placeholder={placeholder} value={draft ?? (value === undefined ? "" : String(value))} onBlur={() => setDraft(null)}
     onChange={(e) => { setDraft(e.target.value); const w = widthOf(e.target.value); if (w !== null) onWidth(w); else if (!e.target.value.trim()) onWidth(undefined); }} />;
 }
+/** The number fields a formula offers to insert: a Daily recap's nine all fit (Breaks amount was cut at 8; owner, 11 Dec). */
+const FORMULA_FIELDS_MAX = 12;
 const TOKENS = "{recon}, {template}, {date}, {from}, {to}, {made_at}";
 
 function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, select }: {
@@ -76,7 +78,7 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
           )}
           {c.content.kind === "formula" && numericFields.length > 0 && (
             <div role="group" className="flex flex-wrap gap-2" aria-label="Insert a field">
-              {numericFields.slice(0, 8).map((x) => <Button key={x.ref} type="button" variant="secondary" size="sm" aria-label={`Insert ${x.label} into the formula`} onClick={() => set({ content: { kind: "formula", cel: `${(c.content as { cel: string }).cel} ${x.ref.replace(":", ".")}`.trim() } })}><Icon icon={AddIcon} />{x.label}</Button>)}
+              {numericFields.slice(0, FORMULA_FIELDS_MAX).map((x) => <Button key={x.ref} type="button" variant="secondary" size="sm" aria-label={`Insert ${x.label} into the formula`} onClick={() => set({ content: { kind: "formula", cel: `${(c.content as { cel: string }).cel} ${x.ref.replace(":", ".")}`.trim() } })}><Icon icon={AddIcon} />{x.label}</Button>)}
             </div>
           )}
           {c.content.kind === "text" && <Input aria-label="Text in every row" value={c.content.text} onChange={(e) => set({ content: { kind: "text", text: e.target.value } }, undefined, `${c.id}:text`)} />}

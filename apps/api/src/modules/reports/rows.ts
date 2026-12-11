@@ -135,7 +135,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
         const d = resultRow(r, refs);
         const ccy = r.cells["a:amount_minor"]?.currency ?? r.cells["b:amount_minor"]?.currency ?? "";
         const k = `${r.businessDate}|${ccy}`;
-        const s = recap.get(k) ?? { "recap:date": r.businessDate, "recap:currency": ccy, "recap:results": 0, "recap:matched": 0, "recap:breaks": 0, "recap:count_a": 0, "recap:amount_a": 0, "recap:count_b": 0, "recap:amount_b": 0, "recap:amount_unmatch_a": 0, "recap:amount_unmatch_b": 0 };
+        const s = recap.get(k) ?? { "recap:date": r.businessDate, "recap:currency": ccy, "recap:results": 0, "recap:matched": 0, "recap:breaks": 0, "recap:count_a": 0, "recap:amount_a": 0, "recap:count_b": 0, "recap:amount_b": 0, "recap:amount_breaks": 0 };
         const add = (key: string, n: number) => { s[key] = (s[key] as number) + n; };
         add("recap:results", 1);
         if (MATCHED.includes(r.status)) add("recap:matched", 1);
@@ -146,7 +146,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
           const amount = d.values[`${k}:amount_minor`];
           const n = typeof amount === "number" ? amount : 0;
           add(`recap:count_${k}`, 1); add(`recap:amount_${k}`, n);
-          if (broke) add(`recap:amount_unmatch_${k}`, n);
+          if (broke) add("recap:amount_breaks", n);
         }
         recap.set(k, s);
       }

@@ -15,7 +15,7 @@ export type DatePattern = (typeof DATE_PATTERNS)[number];
 export const FILTER_OPS = ["is", "is_not", "any_of", "contains", "empty", "not_empty", "gt", "lt"] as const;
 export type FilterOp = (typeof FILTER_OPS)[number];
 /** The recap dataset's fields (one row per business date and currency). */
-export const RECAP_FIELDS = ["date", "currency", "results", "matched", "breaks", "match_rate", "count_a", "amount_a", "count_b", "amount_b", "amount_unmatch_a", "amount_unmatch_b"] as const;
+export const RECAP_FIELDS = ["date", "currency", "results", "matched", "breaks", "match_rate", "count_a", "amount_a", "count_b", "amount_b", "amount_breaks"] as const;
 export const REPORT_FILE_STATUSES = ["queued", "making", "ready", "failed", "removed"] as const;
 export type ReportFileStatus = (typeof REPORT_FILE_STATUSES)[number];
 /** A design's version: a draft is edited, sent it is active at once (no approval, owner 11 Dec), the next one supersedes it. */
