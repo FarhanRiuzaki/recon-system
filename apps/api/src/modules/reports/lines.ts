@@ -3,7 +3,7 @@
 // tokens filled. Every writer (CSV, Text, Excel, PDF) writes the same lines, so one design looks alike in each.
 import type { ColumnLayout, ReportSpec } from "@starterkit/shared/contracts/reports";
 import { formatCell } from "@starterkit/shared/report-format";
-import { type DataRow, type Rendered, sumValue } from "./cells";
+import type { DataRow, Rendered } from "./cells";
 
 export type Mark = "red" | "bold" | null;
 /** `values[i]`: the cell as a number when it is one (Excel writes it as a number), else its text. */
@@ -67,7 +67,7 @@ export function totaller(spec: ReportSpec, hidden: Set<string> = new Set()) {
   const sums = spec.columns.map(() => 0);
   let n = 0;
   return {
-    add(r: Rendered) { n++; r.raw.forEach((v, i) => { sums[i]! += sumValue(v); }); },
+    add(r: Rendered) { n++; r.raw.forEach((v, i) => { if (typeof v === "number") sums[i]! += v; }); },
     line: (kind: "subtotal" | "total" = "total", level = 0) => totalsLine(spec, sums, n, kind, level, hidden),
   };
 }
@@ -104,7 +104,7 @@ export function linesOf(spec: ReportSpec, rows: RowIn[], label: (ref: string, v:
   const blank = (text: string, level: number): Line => ({ kind: "group", level, cells: spec.columns.map((_, i) => (i === 0 ? `${"  ".repeat(level)}${text}` : "")), values: spec.columns.map((_, i) => (i === 0 ? `${"  ".repeat(level)}${text}` : "")), text: spec.columns.map(() => true), marks: spec.columns.map(() => "bold" as const) });
   // summary only: a group's line holds its fields' values (masked as the file is) and its totals, no detail rows
   const summary = (part: RowIn[], keys: string[]): Line => {
-    const t = totalsLine(spec, part.reduce((sums, r) => { r.raw.forEach((v, i) => { sums[i]! += sumValue(v); }); return sums; }, spec.columns.map(() => 0)), part.length, "subtotal", 0, hidden);
+    const t = totalsLine(spec, part.reduce((sums, r) => { r.raw.forEach((v, i) => { if (typeof v === "number") sums[i]! += v; }); return sums; }, spec.columns.map(() => 0)), part.length, "subtotal", 0, hidden);
     const cells = spec.columns.map((c, i) => {
       const g = c.content.kind === "field" ? spec.groups.indexOf(c.content.ref) : -1;
       if (g < 0 || g >= keys.length) return spec.totals.columns[c.id] ? t.cells[i]! : "";

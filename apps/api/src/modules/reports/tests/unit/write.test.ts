@@ -49,8 +49,8 @@ describe("linesOf", () => {
   });
 });
 
-describe("sums over fields kept as decimal text (owner, 11 Dec: only Amount was summed, the other amounts gave 0)", () => {
-  it("a total, a subtotal and a summary line add a field's decimal text like the amount's number; other text adds 0", () => {
+describe("a column set to Number sums a field kept as decimal text (owner, 11 Dec: only Amount was summed, the other amounts gave 0)", () => {
+  it("the column's format decides: set to Number its decimal text is a number and is summed; otherwise it stays text and adds 0", () => {
     const data: DataRow[] = [
       { date: "2026-11-25", values: { "a:amount_minor": 1500, "a:attrs.dis_amount": "100.50", "a:attrs.net_amount": "1399.50", "a:ext_ref": "R1" } },
       { date: "2026-11-25", values: { "a:amount_minor": 500, "a:attrs.dis_amount": "-0.25", "a:attrs.net_amount": " 500 ", "a:ext_ref": "R2" } },
@@ -63,6 +63,13 @@ describe("sums over fields kept as decimal text (owner, 11 Dec: only Amount was 
     const total = linesOf(s, data.map((d, i) => ({ ...renderRow(s, d, i, r), data: d }))).at(-1)!;
     expect(total.kind).toBe("total");
     expect(total.values).toEqual(["Total", 2001, 100.25, 1899.5, 0]);
+    // a column set to Number: its cells are numbers (Excel number cells), a non-number stays text
+    const rowsOut = data.map((d, i) => renderRow(s, d, i, r));
+    expect(rowsOut.map((x) => x.raw.slice(1, 4))).toEqual([[1500, 100.5, 1399.5], [500, -0.25, 500], [1, "", null]]);
+    expect(rowsOut[0]!.raw[0]).toBe("R1");
+    // the same fields in columns not set to Number stay text: their sum is 0
+    const auto: ReportSpec = { ...s, columns: s.columns.map((c) => (c.id === "c2" ? columnFor("c2", "a:attrs.dis_amount", "c2") : c)) };
+    expect(linesOf(auto, data.map((d, i) => ({ ...renderRow(auto, d, i, rendererOf(auto, new Set())), data: d }))).at(-1)!.values).toEqual(["Total", 2001, 0, 1899.5, 0]);
     expect(sumValue("1,500")).toBe(0);
     expect(sumValue(Number.NaN)).toBe(0);
   });

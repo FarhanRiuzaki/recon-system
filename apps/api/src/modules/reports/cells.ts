@@ -13,8 +13,8 @@ export type Rendered = { cells: string[]; raw: (string | number | null)[]; marks
 export type Renderer = { formulas: Map<string, Formula>; customer: Set<string>; masked: boolean };
 
 /**
- * A value as a number for a sum: a number, or a field kept as plain decimal text ("15000.50": every field but the
- * amount, which arrives as a number). Other text, an empty value and a non-finite number add 0.
+ * A header line's sum of a field (no column, so no format setting to follow): a number, or plain decimal text
+ * ("15000.50"); anything else adds 0. A column's total follows the column's own format instead (renderRow).
  */
 export const sumValue = (v: unknown): number =>
   typeof v === "number" ? (Number.isFinite(v) ? v : 0) : typeof v === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : 0;
@@ -70,7 +70,11 @@ function markOf(c: ReportColumn, v: string | number | null): "red" | "bold" | nu
 export function renderRow(spec: ReportSpec, row: DataRow, index: number, r: Renderer): Rendered {
   const out: Rendered = { cells: [], raw: [], marks: [] };
   for (const c of spec.columns) {
-    const { v, problem } = valueOf(c, row, index, r);
+    const got = valueOf(c, row, index, r);
+    const problem = got.problem;
+    // the column's format decides (owner, 11 Dec): set to Number, a field kept as decimal text is a number from here on
+    // (its sum, an Excel number cell); set to anything else it stays text and adds nothing to a sum
+    const v = c.format.kind === "number" && typeof got.v === "string" && got.v.trim() !== "" && Number.isFinite(Number(got.v)) ? Number(got.v) : got.v;
     if (problem) {
       out.cells.push("#ERR"); out.raw.push(null); out.marks.push("red");
       (out.problems ??= []).push({ columnId: c.id, message: problem });
