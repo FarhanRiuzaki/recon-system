@@ -12,6 +12,13 @@ export type Problem = { columnId: string; message: string };
 export type Rendered = { cells: string[]; raw: (string | number | null)[]; marks: ("red" | "bold" | null)[]; problems?: Problem[] };
 export type Renderer = { formulas: Map<string, Formula>; customer: Set<string>; masked: boolean };
 
+/**
+ * A value as a number for a sum: a number, or a field kept as plain decimal text ("15000.50": every field but the
+ * amount, which arrives as a number). Other text, an empty value and a non-finite number add 0.
+ */
+export const sumValue = (v: unknown): number =>
+  typeof v === "number" ? (Number.isFinite(v) ? v : 0) : typeof v === "string" && /^\s*-?\d+(\.\d+)?\s*$/.test(v) ? Number(v) : 0;
+
 /** Ids of the columns whose cells are customer data: a customer field, or a formula naming one. */
 export function customerOf(spec: ReportSpec, base: Set<string>, formulas: Map<string, Formula>): Set<string> {
   const out = new Set<string>();

@@ -20,7 +20,7 @@ import { reconDays, reconRuns } from "../engine";
 import { reconConfigs } from "../recon";
 import { spaces, withSpace } from "../spaces";
 import { users } from "../users";
-import { type Problem, type Renderer, renderRow, rendererOf } from "./cells";
+import { type Problem, type Renderer, renderRow, rendererOf, sumValue } from "./cells";
 import { type Line, linesOf, type RowIn, rowLine, type Sheet, type SheetCtx, sheetOf, totaller } from "./lines";
 import { maskValue } from "./mask";
 import { catalogRefs, fieldCatalog } from "./fields";
@@ -149,7 +149,7 @@ const hiddenRefs = (spec: ReportSpec, customer: Set<string>) => (spec.output.mas
 /** The sheet's numbers for the header block: row count, and the sums of the fields its lines total. */
 function headerNumbers(spec: ReportSpec, rows: RowIn[]): Pick<SheetCtx, "count" | "sums" | "first"> {
   const sums: Record<string, number> = {};
-  for (const l of spec.sections.header.lines) if (l.value.kind === "sum") { const ref = l.value.ref; sums[ref] = rows.reduce((a, r) => a + (typeof r.data.values[ref] === "number" ? (r.data.values[ref] as number) : 0), 0); }
+  for (const l of spec.sections.header.lines) if (l.value.kind === "sum") { const ref = l.value.ref; sums[ref] = rows.reduce((a, r) => a + sumValue(r.data.values[ref]), 0); }
   return { count: rows.length, sums, first: rows[0]?.data ?? null };
 }
 

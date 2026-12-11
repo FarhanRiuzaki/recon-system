@@ -7,7 +7,7 @@ import path from "node:path";
 import { read } from "xlsx";
 import type { ReportSpec } from "@starterkit/shared/contracts/reports";
 import { columnFor, emptySpec } from "@starterkit/shared/report-spec";
-import { type DataRow, renderRow, rendererOf } from "../../cells";
+import { type DataRow, renderRow, rendererOf, sumValue } from "../../cells";
 import { linesOf, type Line, sheetOf } from "../../lines";
 import { reportHtml } from "../../pdf-html";
 import { writeCsvFile } from "../../write-csv";
@@ -46,6 +46,25 @@ describe("linesOf", () => {
     expect(build(s).lines.map((l) => [l.kind, l.cells[0]])).toEqual([
       ["group", "matched"], ["row", "R1"], ["subtotal", "Subtotal"], ["group", "unmatch"], ["row", "=SUM(1)"], ["subtotal", "Subtotal"], ["total", "Total"],
     ]);
+  });
+});
+
+describe("sums over fields kept as decimal text (owner, 11 Dec: only Amount was summed, the other amounts gave 0)", () => {
+  it("a total, a subtotal and a summary line add a field's decimal text like the amount's number; other text adds 0", () => {
+    const data: DataRow[] = [
+      { date: "2026-11-25", values: { "a:amount_minor": 1500, "a:attrs.dis_amount": "100.50", "a:attrs.net_amount": "1399.50", "a:ext_ref": "R1" } },
+      { date: "2026-11-25", values: { "a:amount_minor": 500, "a:attrs.dis_amount": "-0.25", "a:attrs.net_amount": " 500 ", "a:ext_ref": "R2" } },
+      { date: "2026-11-25", values: { "a:amount_minor": 1, "a:attrs.dis_amount": "", "a:attrs.net_amount": null, "a:ext_ref": "1e3" } },
+    ];
+    const num = (id: string, ref: string) => ({ ...columnFor(id, ref, id), format: { kind: "number" as const, decimals: 2, thousands: "none" as const, negative: "minus" as const, prefix: "", suffix: "" } });
+    const s: ReportSpec = { ...emptySpec(), columns: [columnFor("c0", "a:ext_ref", "Reference"), num("c1", "a:amount_minor"), num("c2", "a:attrs.dis_amount"), num("c3", "a:attrs.net_amount"), columnFor("c4", "a:ext_ref", "Ref again")],
+      totals: { on: true, perGroup: false, columns: { c1: "sum", c2: "sum", c3: "sum", c4: "sum" } } };
+    const r = rendererOf(s, new Set());
+    const total = linesOf(s, data.map((d, i) => ({ ...renderRow(s, d, i, r), data: d }))).at(-1)!;
+    expect(total.kind).toBe("total");
+    expect(total.values).toEqual(["Total", 2001, 100.25, 1899.5, 0]);
+    expect(sumValue("1,500")).toBe(0);
+    expect(sumValue(Number.NaN)).toBe(0);
   });
 });
 
