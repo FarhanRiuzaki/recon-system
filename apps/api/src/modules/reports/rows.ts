@@ -84,8 +84,11 @@ type Page = { rows: DataRow[]; customer: Set<string>; /** The dates hold results
  * The design's rows of `from`..`to` in pages of `pageSize`. Results: one per result (an item already written under
  * another row is dropped, final review I4); items: one per item, its fields under its side (`a:` or `b:`), the result's
  * status as `recon:status`, its own as `recon:item_status`; recap: one per date and currency (yielded at the end).
+ * `onePage` reads one page and stops (a preview: it answers inside the request): a recap then counts that page's
+ * results only and says `more`. Without it a recap preview read the whole date page by page and ran into the statement
+ * timeout (owner, 11 Dec: 13,700 results a date, 500 after two minutes).
  */
-export async function* datasetRows(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize = 2000, look: (rows: DataRow[]) => Promise<void> = async () => {}): AsyncGenerator<Page> {
+export async function* datasetRows(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize = 2000, look: (rows: DataRow[]) => Promise<void> = async () => {}, onePage = false): AsyncGenerator<Page> {
   /** The page's rows with their lookup fields (DEC-072 stage 4), then the design's filters: a filter may read a lookup's column. */
   const kept = async (rows: DataRow[]) => { await look(rows); return rows.filter((d) => passes(spec, d)); };
   const refs = spec.dataset === "recap"
@@ -106,6 +109,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
   let after: { bd: string; rowId: string } | null = null;
   const seen = new Set<string>();
   const recap = new Map<string, Record<string, number | string>>();
+  let cut = false;
   for (;;) {
     const page = await withSpace({ spaceIds: [spaceId], userId: null }, (tx) => reportResultRows(tx, spaceId, configId, [from, to], { statuses, columns }, after, pageSize), on);
     const fresh = page.rows.filter((r) => {
@@ -142,6 +146,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
       }
     }
     if (page.rows.length < pageSize) break;
+    if (onePage) { cut = true; break; }
     after = page.last;
   }
   if (spec.dataset === "recap") {
@@ -149,6 +154,6 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
       const results = s["recap:results"] as number;
       return { date: s["recap:date"] as string, values: { ...s, "recap:match_rate": results ? Math.round(((s["recap:matched"] as number) / results) * 1000) / 10 : null } as DataRow["values"] };
     }).filter((d) => passes(spec, d));
-    yield { rows, customer: new Set() };
+    yield { rows, customer: new Set(), more: cut };
   }
 }

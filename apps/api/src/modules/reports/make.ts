@@ -42,7 +42,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The preview's rows (it answers inside the request, one date). */
 export const PREVIEW_ROWS = 5;
 /**
- * The results a preview reads to find them: one page, one query and one batch per lookup, then it stops. A design's
+ * The results a preview reads to find them: one page, one query and one batch per lookup, then it stops (a Daily
+ * recap too: it counts that page). A design's
  * filters run after the read, so without this bound a filter that keeps few rows read the whole date page by page
  * inside the request's transaction, and a few such previews held every pool connection (11 Dec).
  */
@@ -127,10 +128,10 @@ export function requestFile(ctx: Ctx, b: GenerateReportBody): Promise<ReportFile
 }
 
 /** The rows of `spec` over the dates, rendered (cells masked per `spec.output.masking`), page by page. */
-async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize?: number, forceMask = false, lookups: ReportLookupRunner | null = null): AsyncGenerator<{ rows: RowIn[]; customer: Set<string>; problems: Problem[]; more: boolean }> {
+async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize?: number, forceMask = false, lookups: ReportLookupRunner | null = null, onePage = false): AsyncGenerator<{ rows: RowIn[]; customer: Set<string>; problems: Problem[]; more: boolean }> {
   let i = 0;
   let r: Renderer | null = null;
-  for await (const page of datasetRows(on, spaceId, configId, spec, from, to, pageSize, lookups ? lookups.enrich : undefined)) {
+  for await (const page of datasetRows(on, spaceId, configId, spec, from, to, pageSize, lookups ? lookups.enrich : undefined, onePage)) {
     // a lookup's columns marked customer data are masked as a source's are
     const p = lookups ? { ...page, customer: new Set([...page.customer, ...lookups.customer()]) } : page;
     r ??= rendererOf(spec, p.customer, forceMask);
@@ -305,7 +306,7 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
     // fails is 400 with its sentence, as the file would fail
     const lookups = await lookupsOf(tx, spaceId, spec, { timeoutSeconds: REPORT_LOOKUP_PREVIEW_SECONDS, connectSeconds: PREVIEW_CONNECT_SECONDS });
     try {
-      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_SCAN, !full, lookups)) {
+      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_SCAN, !full, lookups, true)) {
         rows.push(...p.rows);
         customer = p.customer;
         more = p.more;
@@ -333,7 +334,9 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
       ...(n.badKeys > 0 ? [`Lookup ${n.name}: ${n.badKeys === 1 ? "1 row has" : `${n.badKeys} rows have`} a key value that isn't of the key's type; ${n.badKeys === 1 ? "its" : "their"} columns are empty.`] : []),
     ]);
     // fewer rows than the preview shows although the date holds results past what was read: they may pass further on
-    if (rows.length < PREVIEW_ROWS && more) notes.push(`The preview reads the date's first ${PREVIEW_SCAN} results: ${rows.length === 0 ? "none pass" : rows.length === 1 ? "1 passes" : `${rows.length} pass`} the filters. A file reads the whole date: use Test file.`);
+    // a recap sums results: past a page its numbers are that page's, not the date's
+    if (spec.dataset === "recap" && more) notes.push(`The preview counts the date's first ${PREVIEW_SCAN} results only, so its numbers are lower than the file's. A file counts the whole date: use Test file.`);
+    else if (rows.length < PREVIEW_ROWS && more) notes.push(`The preview reads the date's first ${PREVIEW_SCAN} results: ${rows.length === 0 ? "none pass" : rows.length === 1 ? "1 passes" : `${rows.length} pass`} the filters. A file reads the whole date: use Test file.`);
     const other: Problem[] = [
       ...spec.rows.filters.filter((f) => lost(f.ref)).map((f) => ({ columnId: "", message: `A filter reads a field not in the data: ${f.ref}.` })),
       ...spec.groups.filter(lost).map((g) => ({ columnId: "", message: `Group by reads a field not in the data: ${g}.` })),

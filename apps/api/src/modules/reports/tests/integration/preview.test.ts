@@ -87,6 +87,15 @@ describe("preview", () => {
     expect([far.rows, far.notes]).toEqual([0, ["The preview reads the date's first 200 results: none pass the filters. A file reads the whole date: use Test file."]]);
   });
 
+  it("a Daily recap counts one page of results and says so past it (never the whole date inside the request)", async () => {
+    const spec: ReportSpec = { ...V.spec, dataset: "recap", groups: [], summaryOnly: false, rows: { filters: [] }, totals: { on: false, perGroup: false, columns: {} }, columns: [columnFor("c1", "recap:results", "Results")] };
+    const small = await json<Preview & { notes: string[] }>(draft(spec));
+    expect([small.lines.filter((l) => l.kind === "row").map((l) => l.cells), small.notes]).toEqual([[["2"]], []]);
+    const many = await put(SA, Array.from({ length: 200 }, (_, n) => ({ ref: `M${n}`, amount: 100n })));
+    await db.insert(reconItems).values(many.map((recordId) => ({ id: Bun.randomUUIDv7(), spaceId: A, configId: CFG, recordId, side: "a", status: "break", businessDate: D, breakReason: "No counterpart" })));
+    const big = await json<Preview & { notes: string[] }>(draft(spec));
+    expect([big.lines.filter((l) => l.kind === "row").map((l) => l.cells), big.notes]).toEqual([[["200"]], ["The preview counts the date's first 200 results only, so its numbers are lower than the file's. A file counts the whole date: use Test file."]]);
+  });
   it("a viewer previews the stored design but not an unsaved one", async () => {
     expect((await call("POST", `${base()}/templates/${T.id}/versions/${V.id}/preview`, { token: vw, body: { date: D } })).status).toBe(200);
     expect((await draft(V.spec, vw)).status).toBe(403);
