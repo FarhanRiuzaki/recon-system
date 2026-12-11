@@ -1,6 +1,7 @@
 // A report's rendered rows laid out as the file's lines (spec 2026-11-26 "Spec v2"): group lines and subtotals when
 // the design groups, then the total line; and the sheet: headers, layouts and the sections, each optional, with their
 // tokens filled. Every writer (CSV, Text, Excel, PDF) writes the same lines, so one design looks alike in each.
+import { statusWords } from "@starterkit/shared/report-status";
 import type { ColumnLayout, ReportSpec } from "@starterkit/shared/contracts/reports";
 import { formatCell } from "@starterkit/shared/report-format";
 import type { DataRow, Rendered } from "./cells";
@@ -17,6 +18,7 @@ export type Sheet = {
   headers: string[]; layouts: ColumnLayout[]; numeric: boolean[]; columnHeaders: boolean;
   title: string | null; header: { label: string; value: string }[] | null; footer: { text: string; stamp: string | null; pageNumbers: boolean } | null;
   groupLines: boolean; delimiter: string; quoteAll: boolean; eol: string; ascii: boolean;
+  /** Between the columns of a Text file; "" = none. */ txtSeparator: string;
 };
 
 /** `{recon}`, `{template}`, `{from}`, `{to}`, `{date}` (the date or from_to), `{made_at}`; another brace stays its word. */
@@ -42,7 +44,7 @@ export function sheetOf(spec: ReportSpec, c: SheetCtx, mask: (ref: string, v: st
       return formatCell(c.sums[v.ref] ?? 0, col?.format ?? { kind: "number", decimals: 2, thousands: "none", negative: "minus", prefix: "", suffix: "" });
     }
     const raw = c.first?.values[v.ref];
-    return raw === null || raw === undefined ? "" : mask(v.ref, String(raw));
+    return raw === null || raw === undefined ? "" : mask(v.ref, statusWords(v.ref, String(raw)));
   };
   const stamp = `${c.final ? "Final" : "Not final"} · ${c.masking === "masked" ? "Masked customer data" : "Full customer data"}`;
   const o = spec.output;
@@ -52,7 +54,7 @@ export function sheetOf(spec: ReportSpec, c: SheetCtx, mask: (ref: string, v: st
     title: s.title.on ? fillTokens(s.title.text, c) : null,
     header: s.header.on && s.header.lines.length ? s.header.lines.map((l) => ({ label: l.label, value: value(l.value) })) : null,
     footer: s.footer.on ? { text: fillTokens(s.footer.text, c), stamp: s.footer.stamp ? stamp : null, pageNumbers: s.footer.pageNumbers } : null,
-    groupLines: o.groupLines, delimiter: o.csv.delimiter, quoteAll: o.csv.quote === "all", eol: o.lineEnding === "crlf" ? "\r\n" : "\n", ascii: o.encoding === "ascii",
+    groupLines: o.groupLines, delimiter: o.csv.delimiter, quoteAll: o.csv.quote === "all", eol: o.lineEnding === "crlf" ? "\r\n" : "\n", ascii: o.encoding === "ascii", txtSeparator: o.txt?.separator ?? "",
   };
 }
 
@@ -99,7 +101,8 @@ export function linesOf(spec: ReportSpec, rows: RowIn[], label: (ref: string, v:
   // a group's value as its column shows it (a date column's pattern), then labelled (masked) like the file's cells
   const shownKey = (ref: string, k: string) => {
     const col = spec.columns.find((c) => c.content.kind === "field" && c.content.ref === ref);
-    return k === "" ? "(empty)" : label(ref, col ? formatCell(k, col.format) : k);
+    const words = col?.statusAs === "code" ? k : statusWords(ref, k);
+    return k === "" ? "(empty)" : label(ref, col ? formatCell(words, col.format) : words);
   };
   const blank = (text: string, level: number): Line => ({ kind: "group", level, cells: spec.columns.map((_, i) => (i === 0 ? `${"  ".repeat(level)}${text}` : "")), values: spec.columns.map((_, i) => (i === 0 ? `${"  ".repeat(level)}${text}` : "")), text: spec.columns.map(() => true), marks: spec.columns.map(() => "bold" as const) });
   // summary only: a group's line holds its fields' values (masked as the file is) and its totals, no detail rows

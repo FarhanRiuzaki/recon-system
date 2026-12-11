@@ -357,6 +357,13 @@
                         "style"
                       ],
                       "additionalProperties": false
+                    },
+                    "statusAs": {
+                      "type": "string",
+                      "enum": [
+                        "words",
+                        "code"
+                      ]
                     }
                   },
                   "required": [
@@ -636,6 +643,24 @@
                   },
                   "groupLines": {
                     "type": "boolean"
+                  },
+                  "txt": {
+                    "type": "object",
+                    "properties": {
+                      "separator": {
+                        "type": "string",
+                        "enum": [
+                          "|",
+                          ";",
+                          ",",
+                          "\t"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "separator"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [

@@ -4,6 +4,7 @@
 // what it holds (a field with a fallback, a formula, fixed text, the row number), its format with a live example, a
 // highlight, its total and its layout. A section: the title's text, the header block's lines, the footer. Nothing
 // selected: the whole report (name, masking, the file).
+import { isStatusRef } from "@starterkit/shared/report-status";
 import type { HeaderLine, ReportColumn, ReportSpec } from "@starterkit/shared/contracts/reports";
 import { Field, Inspector, InspectorSection, type ListedField, Notice, Segmented, SwitchRow } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
@@ -72,6 +73,13 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
           )}
           {c.content.kind === "text" && <Input aria-label="Text in every row" value={c.content.text} onChange={(e) => set({ content: { kind: "text", text: e.target.value } }, undefined, `${c.id}:text`)} />}
           {c.content.kind === "rownum" && <p className="text-body-sm text-fg-3">Counts the rows: 1, 2, 3 … through the file.</p>}
+          {c.content.kind === "field" && isStatusRef(c.content.ref) && (
+            <Field id="col-status" label="Show the status as" note={c.statusAs === "code" ? "The code a system reads, such as matched_late." : undefined}>
+              <Select className="w-full" id="col-status" value={c.statusAs ?? "words"} onChange={(e) => set({ statusAs: e.target.value === "code" ? "code" : undefined })}>
+                <option value="words">Words (Matched late)</option><option value="code">Code (matched_late)</option>
+              </Select>
+            </Field>
+          )}
           {f?.customer && <Notice tone="info">{spec.output.masking === "full" ? "Customer data: shown whole, as this design is set to Full." : "Customer data: shown masked (last 4 kept). To show it whole, open Report settings and set Customer data to Full."}</Notice>}
         </InspectorSection>
         <InspectorSection title="Format">
@@ -163,6 +171,13 @@ function ReportInspector({ spec, change, name, onName }: { spec: ReportSpec; cha
             <Field id="rep-delim" label="Separator"><Select className="w-full" id="rep-delim" value={o.csv.delimiter} onChange={(e) => out({ csv: { ...o.csv, delimiter: e.target.value as "," } })}><option value=",">Comma ,</option><option value=";">Semicolon ;</option><option value={"\t"}>Tab</option><option value="|">Pipe |</option></Select></Field>
             <Field id="rep-quote" label="Quotes"><Select className="w-full" id="rep-quote" value={o.csv.quote} onChange={(e) => out({ csv: { ...o.csv, quote: e.target.value as "auto" } })}><option value="auto">When needed</option><option value="all">Every cell</option></Select></Field>
           </div>
+        )}
+        {o.format === "txt" && (
+          <Field id="rep-txtsep" label="Separator between columns" note={o.txt ? "Each column keeps its width; a value that holds the separator is not quoted." : undefined}>
+            <Select className="w-full" id="rep-txtsep" value={o.txt?.separator ?? ""} onChange={(e) => out({ txt: e.target.value ? { separator: e.target.value as "|" } : undefined })}>
+              <option value="">None</option><option value="|">Pipe |</option><option value=";">Semicolon ;</option><option value=",">Comma ,</option><option value={"\t"}>Tab</option>
+            </Select>
+          </Field>
         )}
         {flat && <>
           <div className="grid grid-cols-2 gap-list">

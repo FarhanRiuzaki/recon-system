@@ -2,6 +2,7 @@
 // and the worker's `reports.make` job reads the rows, writes the file under the space's inbox root
 // (`.reports/<id>.<ext>`, written as `.<id>.part` and renamed when complete, so a half file is never served), records
 // its dates' sign-off (Final) and size, and marks it ready or failed. A file row is made once per (template, run).
+import { mayDo } from "@starterkit/shared/spaces";
 import { readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import type { GenerateReportBody, ReportFileDto, ReportPreviewBody, ReportSpec, TestReportBody } from "@starterkit/shared/contracts/reports";
@@ -89,12 +90,12 @@ async function names(tx: InTx, spaceId: string, configId: string, templateId: st
 
 /** `reportId` null = a Test's sample. */
 /** `askedBy` null with `auto` = made by the app at a sign-off (delivery.ts). */
-type NewFile = { spaceId: string; reportId: string | null; templateId: string; versionId: string; configId: string; spec: ReportSpec; from: string; to: string; askedBy: string | null; auto?: boolean };
+type NewFile = { /** A Test's sample with full customer data: its design is set to Full and its maker may download full data. */ full?: boolean; spaceId: string; reportId: string | null; templateId: string; versionId: string; configId: string; spec: ReportSpec; from: string; to: string; askedBy: string | null; auto?: boolean };
 export async function insertFile(tx: InTx, f: NewFile): Promise<FileRow> {
   const n = await names(tx, f.spaceId, f.configId, f.templateId);
   const [row] = await tx.insert(reportFiles).values({
     id: Bun.randomUUIDv7(), spaceId: f.spaceId, reportId: f.reportId, templateId: f.templateId, versionId: f.versionId, configId: f.configId, fromDate: f.from, toDate: f.to,
-    format: f.spec.output.format, masking: f.reportId ? f.spec.output.masking : "masked", status: "queued",
+    format: f.spec.output.format, masking: f.reportId || f.full ? f.spec.output.masking : "masked", status: "queued",
     fileName: `${fileNameOf(f.spec.output.fileName, { ...n, from: f.from, to: f.to })}.${EXT[f.spec.output.format]}`,
     fileVersion: f.reportId ? await nextFileVersion(tx, f.spaceId, f.reportId, f.from, f.to) : 1, askedBy: f.askedBy, auto: !!f.auto, sample: !f.reportId,
   }).returning() as [FileRow];
@@ -261,23 +262,27 @@ async function versionOf(tx: InTx, spaceId: string, templateId: string, versionI
   return { t, v };
 }
 
-/** POST …/versions/:vid/test: a sample file of `from`..`to`, always masked, queued for the worker (Chromium never runs in the API). */
+/** Whether the caller sees a design set to Full unmasked in its preview and Test: only with the permission to download full customer data. */
+const seesFull = (ctx: Ctx, spec: ReportSpec) => spec.output.masking === "full" && !!ctx.space && mayDo(ctx.space.can, "downloadFullReports");
+
+/** POST …/versions/:vid/test: a sample file of `from`..`to`, masked unless the design is Full and its maker may download full data, queued for the worker (Chromium never runs in the API). */
 export function testFile(ctx: Ctx, templateId: string, versionId: string, b: TestReportBody): Promise<{ sampleId: string }> {
   checkRange(b.from, b.to);
   return inSpace(ctx, async (tx, spaceId) => {
     const { t, v } = await versionOf(tx, spaceId, templateId, versionId);
     const spec = parseStoredSpec(v.spec);
-    const sample = await insertFile(tx, { spaceId, reportId: null, templateId: t.id, versionId: v.id, configId: t.configId, spec, from: b.from, to: b.to, askedBy: ctx.user.id });
-    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: t.id, label: t.name }, after: { fileId: sample.id, version: v.version, from: b.from, to: b.to, format: sample.format, masking: "masked", sample: true } });
+    const sample = await insertFile(tx, { spaceId, reportId: null, templateId: t.id, versionId: v.id, configId: t.configId, spec, from: b.from, to: b.to, askedBy: ctx.user.id, full: seesFull(ctx, spec) });
+    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: t.id, label: t.name }, after: { fileId: sample.id, version: v.version, from: b.from, to: b.to, format: sample.format, masking: sample.masking, sample: true } });
     return { sampleId: sample.id };
   });
 }
 
-export type Preview = { columns: { id: string; header: string }[]; lines: { kind: Line["kind"]; cells: string[]; marks: Line["marks"] }[]; sheet: Sheet; text: string[] | null; problems: Problem[]; /** What the lookups did on these rows, to know, not to fix (DEC-072 stage 4). */ notes: string[]; rows: number };
+export type Preview = { columns: { id: string; header: string }[]; lines: { kind: Line["kind"]; cells: string[]; marks: Line["marks"] }[]; sheet: Sheet; text: string[] | null; problems: Problem[]; /** What the lookups did on these rows, to know, not to fix (DEC-072 stage 4). */ notes: string[]; rows: number; /** How these rows show customer data: Full only for a design set to Full and a viewer who may download full data. */ masking: "masked" | "full" };
 
 /**
  * POST …/versions/:vid/preview (the stored design) and …/preview-draft (a draft's unsaved `spec`, its maker's view) on the first PREVIEW_ROWS rows
- * of one date, through the file's own renderer and lines (preview = file), always masked. Reads only.
+ * of one date, through the file's own renderer and lines (preview = file); masked unless the design is Full and the viewer may
+ * download full customer data. Reads only.
  */
 export function previewReport(ctx: Ctx, templateId: string, versionId: string, b: ReportPreviewBody & { spec?: ReportSpec }): Promise<Preview> {
   return inSpace(ctx, async (tx, spaceId) => {
@@ -285,6 +290,7 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
     if (b.spec && v.status !== "draft") throw new ApiError("invalid_state", "Only a draft previews unsaved changes.");
     const spec = b.spec ?? parseStoredSpec(v.spec);
     if (b.spec) await checkLookups(tx, spaceId, spec);
+    const full = seesFull(ctx, spec);
     const rows: RowIn[] = [];
     const problems = new Map<string, Problem>();
     let customer = new Set<string>();
@@ -292,7 +298,7 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
     // fails is 400 with its sentence, as the file would fail
     const lookups = await lookupsOf(tx, spaceId, spec, { timeoutSeconds: REPORT_LOOKUP_PREVIEW_SECONDS, connectSeconds: PREVIEW_CONNECT_SECONDS });
     try {
-      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_ROWS, true, lookups)) {
+      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_ROWS, !full, lookups)) {
         rows.push(...p.rows);
         customer = p.customer;
         for (const x of p.problems) problems.set(x.columnId, x);
@@ -323,13 +329,13 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
       ...spec.groups.filter(lost).map((g) => ({ columnId: "", message: `Group by reads a field not in the data: ${g}.` })),
     ];
     const n = await names(tx, spaceId, t.configId, t.id);
-    const mask = maskerOf(customer, true);
-    const masked: ReportSpec = { ...spec, output: { ...spec.output, masking: "masked" } };
-    const sheet = sheetOf(masked, { ...n, from: b.date, to: b.date, madeAt: new Date().toISOString(), final: false, masking: "masked", ...headerNumbers(spec, rows.slice(0, PREVIEW_ROWS)) }, mask, hiddenRefs(masked, customer));
+    const mask = maskerOf(customer, !full);
+    const masked: ReportSpec = { ...spec, output: { ...spec.output, masking: full ? "full" : "masked" } };
+    const sheet = sheetOf(masked, { ...n, from: b.date, to: b.date, madeAt: new Date().toISOString(), final: false, masking: masked.output.masking, ...headerNumbers(spec, rows.slice(0, PREVIEW_ROWS)) }, mask, hiddenRefs(masked, customer));
     const lines = linesOf(spec, rows.slice(0, PREVIEW_ROWS), mask, hiddenColumns(masked, customer));
     return {
       columns: spec.columns.map((c) => ({ id: c.id, header: c.header })), lines: lines.map((l) => ({ kind: l.kind, cells: l.cells, marks: l.marks })), sheet,
-      text: spec.output.format === "txt" ? txtLines(lines, sheet) : null, problems: [...problems.values(), ...other], notes, rows: Math.min(rows.length, PREVIEW_ROWS),
+      text: spec.output.format === "txt" ? txtLines(lines, sheet) : null, problems: [...problems.values(), ...other], notes, rows: Math.min(rows.length, PREVIEW_ROWS), masking: masked.output.masking,
     };
   });
 }

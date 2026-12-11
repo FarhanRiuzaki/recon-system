@@ -7,8 +7,9 @@
 import { useDraggable, useDroppable } from "@dnd-kit/core";
 import { useState } from "react";
 import type { ReportColumn, ReportSpec } from "@starterkit/shared/contracts/reports";
+import { MATCHED_STATUSES, statusChoices, statusWords } from "@starterkit/shared/report-status";
 import { FILTER_OPS, type FilterOp } from "@starterkit/shared/reports";
-import { DropZone, type ListedField, Notice, ScrollFade, SwitchRow, ToggleChips, TypeBadge } from "@starterkit/ui/ds";
+import { Checkbox, DropZone, type ListedField, Notice, ScrollFade, SwitchRow, ToggleChips, TypeBadge } from "@starterkit/ui/ds";
 import { cn } from "@starterkit/ui/lib/cn";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
@@ -108,6 +109,10 @@ function GroupZone({ spec, change, fields, readOnly, dragging }: Pick<Props, "sp
 function RowsBar({ spec, change, fields, readOnly, count, date }: Pick<Props, "spec" | "change" | "fields" | "readOnly"> & { count: number | null; date: string }) {
   const [adding, setAdding] = useState<{ ref: string; op: FilterOp; value: string } | null>(null);
   const valueless = (op: FilterOp) => op === "empty" || op === "not_empty";
+  // a status is picked by its words and kept as its code: typed codes were easy to get wrong, and a wrong one matches nothing
+  const choices = adding ? statusChoices(adding.ref) : [];
+  const picks = !!adding && choices.length > 0 && (adding.op === "is" || adding.op === "is_not" || adding.op === "any_of");
+  const ticked = adding ? adding.value.split(",").map((v) => v.trim()).filter(Boolean) : [];
   return (
     <div className="grid gap-2">
       <div className="flex flex-wrap items-center gap-1.5">
@@ -115,7 +120,7 @@ function RowsBar({ spec, change, fields, readOnly, count, date }: Pick<Props, "s
         {!spec.rows.filters.length && <span className="text-body-sm text-fg-2">every row</span>}
         {spec.rows.filters.map((f, i) => (
           <span key={i} className="inline-flex items-center gap-1 rounded-full border border-line-strong bg-card py-0.5 pr-0.5 pl-2.5 text-body-sm">
-            <b className="font-medium">{refLabel(f.ref, fields)}</b> {OP_LABEL[f.op]} {!valueless(f.op) && <b className="font-medium">{f.value.join(", ")}</b>}
+            <b className="font-medium">{refLabel(f.ref, fields)}</b> {OP_LABEL[f.op]} {!valueless(f.op) && <b className="font-medium">{f.value.map((v) => statusWords(f.ref, v)).join(", ")}</b>}
             {!readOnly && <Button type="button" variant="remove" size="icon-sm" aria-label="Remove this filter" onClick={() => change((s) => ({ ...s, rows: { filters: s.rows.filters.filter((_, k) => k !== i) } }), "Filter removed")}><Icon icon={CloseIcon} className="size-3.5" /></Button>}
           </span>
         ))}
@@ -130,13 +135,27 @@ function RowsBar({ spec, change, fields, readOnly, count, date }: Pick<Props, "s
           change((s) => ({ ...s, rows: { filters: [...s.rows.filters, { ref: adding.ref, op: adding.op, value }] } }), "Filter added");
           setAdding(null);
         }}>
-          <Select aria-label="Field" className="w-full sm:w-44" value={adding.ref} onChange={(e) => setAdding({ ...adding, ref: e.target.value })}>
+          <Select aria-label="Field" className="w-full sm:w-44" value={adding.ref} onChange={(e) => setAdding({ ...adding, ref: e.target.value, value: "" })}>
             {[...fields.values()].map((f) => <option key={f.ref} value={f.ref}>{f.label}</option>)}
           </Select>
-          <Select aria-label="Condition" className="w-full sm:w-36" value={adding.op} onChange={(e) => setAdding({ ...adding, op: e.target.value as FilterOp })}>
+          <Select aria-label="Condition" className="w-full sm:w-36" value={adding.op} onChange={(e) => setAdding({ ...adding, op: e.target.value as FilterOp, value: "" })}>
             {FILTER_OPS.map((o) => <option key={o} value={o}>{OP_LABEL[o]}</option>)}
           </Select>
-          {!valueless(adding.op) && <Input aria-label="Value" className="w-full sm:w-48" value={adding.value} placeholder={adding.op === "any_of" ? "unmatch, matched_late" : "Value"} onChange={(e) => setAdding({ ...adding, value: e.target.value })} />}
+          {picks && adding.op === "any_of" && (
+            <div className="grid w-full gap-2">
+              <div><Button type="button" variant="secondary" size="sm" onClick={() => setAdding({ ...adding, value: MATCHED_STATUSES.join(",") })}>Tick every matched status</Button></div>
+              <div role="group" aria-label="Statuses" className="flex flex-wrap gap-x-5 gap-y-2">
+                {choices.map((o) => <Checkbox key={o.value} label={o.label} checked={ticked.includes(o.value)} onToggle={() => setAdding({ ...adding, value: (ticked.includes(o.value) ? ticked.filter((x) => x !== o.value) : [...ticked, o.value]).join(",") })} />)}
+              </div>
+            </div>
+          )}
+          {picks && adding.op !== "any_of" && (
+            <Select aria-label="Status" className="w-full sm:w-48" value={adding.value} onChange={(e) => setAdding({ ...adding, value: e.target.value })}>
+              <option value="">Pick a status</option>
+              {choices.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+            </Select>
+          )}
+          {!picks && !valueless(adding.op) && <Input aria-label="Value" className="w-full sm:w-48" value={adding.value} placeholder={adding.op === "any_of" ? "unmatch, matched_late" : "Value"} onChange={(e) => setAdding({ ...adding, value: e.target.value })} />}
           <Button type="submit" variant="create" size="sm"><Icon icon={AddIcon} />Add</Button>
           <Button type="button" variant="ghost" size="sm" onClick={() => setAdding(null)}>Cancel</Button>
         </form>

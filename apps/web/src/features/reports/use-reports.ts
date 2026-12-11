@@ -131,6 +131,7 @@ export function useTemplate(spaceId: string, id: string, enabled = true) {
 
 /** The design on one date's first rows as the API renders them (preview = file): lines of cells, the sections, Text lines. */
 export type Preview = {
+  /** How the rows show customer data (Full only for a design set to Full and a viewer who may download full data). */ masking?: "masked" | "full";
   columns: { id: string; header: string }[]; lines: { kind: "row" | "group" | "subtotal" | "total"; cells: string[]; marks: ("red" | "bold" | null)[] }[];
   sheet: { title: string | null; header: { label: string; value: string }[] | null; footer: { text: string; stamp: string | null; pageNumbers: boolean } | null; columnHeaders: boolean };
   text: string[] | null; problems: { columnId: string; message: string }[]; /** What the lookups did on these rows: to know, never blocking. */ notes?: string[]; rows: number;

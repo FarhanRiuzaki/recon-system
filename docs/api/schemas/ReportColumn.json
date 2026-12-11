@@ -259,6 +259,13 @@
         "style"
       ],
       "additionalProperties": false
+    },
+    "statusAs": {
+      "type": "string",
+      "enum": [
+        "words",
+        "code"
+      ]
     }
   },
   "required": [

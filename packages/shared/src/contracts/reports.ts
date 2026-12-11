@@ -49,6 +49,8 @@ export type ColumnLayout = z.infer<typeof ColumnLayout>;
 export const ReportColumn = z.strictObject({
   id: z.string().regex(/^c[0-9a-z]{1,12}$/), header: short(80), content: ColumnContent, format: ColumnFormat, layout: ColumnLayout,
   highlight: z.strictObject({ when: z.enum(["not_zero", "negative", "empty", "equals"]), value: short(80).optional(), style: z.enum(["red", "bold"]) }).optional(),
+  /** A status field's cell: in words ("Matched late", when absent) or the code a system reads (`matched_late`). */
+  statusAs: z.enum(["words", "code"]).optional(),
 });
 export type ReportColumn = z.infer<typeof ReportColumn>;
 export const HeaderLine = z.strictObject({
@@ -100,6 +102,8 @@ export const ReportSpec = z.strictObject({
     masking: z.enum(["masked", "full"]),
     csv: z.strictObject({ delimiter: z.enum([",", ";", "\t", "|"]), quote: z.enum(["auto", "all"]) }),
     lineEnding: z.enum(["crlf", "lf"]), encoding: z.enum(["utf8", "ascii"]), groupLines: z.boolean(),
+    /** Text only: a separator put between the fixed-width columns (owner, 11 Dec). Left out = none, as before. */
+    txt: z.strictObject({ separator: z.enum(["|", ";", ",", "\t"]) }).optional(),
   }),
   /** Other databases asked per row (DEC-072 stage 4). Left out = none, so a design saved before reads as it did. */
   lookups: z.array(ReportLookup).max(REPORT_LOOKUPS_MAX, `A design has at most ${REPORT_LOOKUPS_MAX} lookups.`).optional(),

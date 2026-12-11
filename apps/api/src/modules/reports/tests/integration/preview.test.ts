@@ -44,7 +44,7 @@ type Preview = { lines: { kind: string; cells: string[] }[]; problems: { columnI
 const draft = (spec: ReportSpec, token = mk) => call("POST", `${base()}/templates/${T.id}/versions/${V.id}/preview-draft`, { token, body: { date: D, spec } });
 
 describe("preview", () => {
-  it("renders the unsaved design: formatted cells, formulas, accounts masked even when the design shows them in full", async () => {
+  it("renders the unsaved design: formatted cells, formulas; a Full design stays masked for who may not download full data", async () => {
     const spec: ReportSpec = { ...V.spec, totals: { on: false, perGroup: false, columns: {} },
       output: { ...V.spec.output, masking: "full" },
       columns: [columnFor("c1", "a:ext_ref", "Ref"), columnFor("c2", "a:account_ref", "Account"), { ...columnFor("c3", "a:amount_minor", "Half"), content: { kind: "formula", cel: "a.amount_minor / 2.0" } }] };
@@ -52,6 +52,15 @@ describe("preview", () => {
     expect(p.rows).toBe(2);
     expect(p.lines.map((l) => l.cells)).toEqual([["R1", "········1234", "75,00"], ["R2", "········5678", "12,50"]]);
     expect(p.problems).toEqual([]);
+    expect((p as { masking?: string }).masking).toBe("masked");
+    // with the permission to download full customer data (a reviewer holds it), the Full design previews whole
+    const [u] = await db.select({ id: users.id }).from(users).where(eq(users.username, "admin"));
+    await db.insert(spaceMembers).values({ spaceId: A, userId: u!.id, role: "reviewer" });
+    const whole = await json<Preview & { masking: string }>(draft(spec));
+    expect([whole.masking, whole.lines.map((l) => l.cells[1])]).toEqual(["full", ["ACCT00001234", "ACCT00005678"]]);
+    // a design left Masked stays masked for the same person
+    const kept = await json<Preview & { masking: string }>(draft({ ...spec, output: { ...spec.output, masking: "masked" } }));
+    expect([kept.masking, kept.lines.map((l) => l.cells[1])]).toEqual(["masked", ["········1234", "········5678"]]);
   });
 
   it("a Text design comes with its lines; a broken formula is a problem on its column", async () => {

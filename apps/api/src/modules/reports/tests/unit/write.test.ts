@@ -44,7 +44,7 @@ describe("linesOf", () => {
   it("groups sorted by the real value with a subtotal each, then the total", () => {
     const s = design({ groups: ["recon:status"] });
     expect(build(s).lines.map((l) => [l.kind, l.cells[0]])).toEqual([
-      ["group", "matched"], ["row", "R1"], ["subtotal", "Subtotal"], ["group", "unmatch"], ["row", "=SUM(1)"], ["subtotal", "Subtotal"], ["total", "Total"],
+      ["group", "Matched"], ["row", "R1"], ["subtotal", "Subtotal"], ["group", "Unmatch"], ["row", "=SUM(1)"], ["subtotal", "Subtotal"], ["total", "Total"],
     ]);
   });
 });
@@ -108,6 +108,13 @@ describe("writeTxt", () => {
     const { lines, sheet } = build({ ...s, output: { ...s.output, format: "txt", lineEnding: "lf" } });
     await writeTxt(once(lines), sheet, out);
     expect(readFileSync(out, "utf8")).toBe("R1        ······5678000000001500\n=SUM(1)             -00000000025\n");
+  });
+  it("a separator sits between the columns, each at its width, and after the header record's label", async () => {
+    const out = path.join(dir, "sep.txt");
+    const s = design({}, 0, "none");
+    const { lines, sheet } = build({ ...s, output: { ...s.output, format: "txt", lineEnding: "lf", txt: { separator: "|" } } });
+    await writeTxt(once(lines), sheet, out);
+    expect(readFileSync(out, "utf8").split("\n").slice(0, 4)).toEqual(["Bank      |PT Contoh", "Reference |Account   |      Amount", "R1        |······5678|000000001500", "=SUM(1)   |          |-00000000025"]);
   });
 });
 
@@ -177,7 +184,7 @@ describe("summary only", () => {
       totals: { on: true, perGroup: true, columns: { c2: "count", c3: "sum" } } };
     const r = rendererOf(s, new Set());
     const lines = linesOf(s, rows.map((d, i) => ({ ...renderRow(s, d, i, r), data: d })));
-    expect(lines.map((l) => [l.kind, ...l.cells])).toEqual([["row", "matched", "1", "1.500,00"], ["row", "unmatch", "1", "-25,00"], ["total", "Total", "2", "1.475,00"]]);
+    expect(lines.map((l) => [l.kind, ...l.cells])).toEqual([["row", "Matched", "1", "1.500,00"], ["row", "Unmatch", "1", "-25,00"], ["total", "Total", "2", "1.475,00"]]);
   });
   it("a group's value is in its column's format (a date as dd/MM/yyyy), in the summary line and the group line", () => {
     const d: DataRow[] = [{ date: "2026-11-25", values: { "recon:businessDate": "2026-11-25", "a:amount_minor": 10 } }];

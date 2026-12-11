@@ -1,5 +1,6 @@
 // A report's history (DEC-072): the space's report files, newest first, a report's with `report`, filtered by Final /
 // Not final and status. Never a Test's sample.
+import { mayDo } from "@starterkit/shared/spaces";
 import { rm, stat } from "node:fs/promises";
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type { ReportFileDto, ReportFileListQuery } from "@starterkit/shared/contracts/reports";
@@ -105,6 +106,8 @@ export async function downloadSample(ctx: Ctx, id: string): Promise<Response> {
   const { f, dir } = await inSpace(ctx, async (tx, spaceId) => {
     const [f] = await tx.select().from(reportFiles).where(and(eq(reportFiles.spaceId, spaceId), eq(reportFiles.id, id), eq(reportFiles.sample, true), eq(reportFiles.askedBy, ctx.user.id)));
     if (!f) throw notFound("sample");
+    // a sample with full customer data: its maker held the permission when it was made, and must still
+    if (f.masking === "full" && !mayDo(ctx.space!.can, "downloadFullReports")) throw new ApiError("forbidden", "This sample holds full customer data: downloading it takes the permission to download full customer data.");
     if (f.status !== "ready") throw new ApiError("invalid_state", f.status === "failed" ? f.error ?? "The sample failed." : "The sample isn't ready yet.");
     const [s] = await tx.select({ code: spaces.code }).from(spaces).where(eq(spaces.id, spaceId));
     return { f, dir: await reportsDirOf(config().INBOX_ROOTS, s!.code, true) };

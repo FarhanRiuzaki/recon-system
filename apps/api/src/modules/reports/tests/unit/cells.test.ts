@@ -67,4 +67,12 @@ describe("highlight on masked data", () => {
     expect(cells(s).marks).toEqual([null]);
     expect(cells({ ...s, output: { ...s.output, masking: "full" } }).marks).toEqual(["red"]);
   });
+
+  it("a status shows in words, or as its code when the column asks; a filter's code is untouched", () => {
+    const late = { ...row, values: { ...row.values, "recon:status": "matched_late", "recon:item_status": "break" } };
+    const s = spec([columnFor("c1", "recon:status", "Status"), { ...columnFor("c2", "recon:status", "Code"), statusAs: "code" }, columnFor("c3", "recon:item_status", "Item"), columnFor("c4", "a:ext_ref", "Ref")]);
+    expect(cells(s, late).cells).toEqual(["Matched late", "matched_late", "Unmatch", "KS-1"]);
+    expect(cells(spec([{ ...columnFor("c1", "recon:status", "Status"), format: { kind: "text", case: "upper" } }]), late).cells).toEqual(["MATCHED LATE"]);
+  });
 });
+

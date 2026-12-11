@@ -3,6 +3,7 @@
 // data), then formatted. The worker's file and the preview both render through here (preview = file).
 import type { ReportColumn, ReportSpec } from "@starterkit/shared/contracts/reports";
 import { formatCell } from "@starterkit/shared/report-format";
+import { statusWords } from "@starterkit/shared/report-status";
 import { compileFormula, type Formula } from "./formula";
 import { maskValue } from "./mask";
 
@@ -74,7 +75,9 @@ export function renderRow(spec: ReportSpec, row: DataRow, index: number, r: Rend
     const problem = got.problem;
     // the column's format decides (owner, 11 Dec): set to Number, a field kept as decimal text is a number from here on
     // (its sum, an Excel number cell); set to anything else it stays text and adds nothing to a sum
-    const v = c.format.kind === "number" && typeof got.v === "string" && got.v.trim() !== "" && Number.isFinite(Number(got.v)) ? Number(got.v) : got.v;
+    const typed = c.format.kind === "number" && typeof got.v === "string" && got.v.trim() !== "" && Number.isFinite(Number(got.v)) ? Number(got.v) : got.v;
+    // a status in words unless the column asks for the code (owner, 11 Dec); filters and formulas read the code
+    const v = c.content.kind === "field" && c.statusAs !== "code" && typeof typed === "string" ? statusWords(c.content.ref, typed) : typed;
     if (problem) {
       out.cells.push("#ERR"); out.raw.push(null); out.marks.push("red");
       (out.problems ??= []).push({ columnId: c.id, message: problem });

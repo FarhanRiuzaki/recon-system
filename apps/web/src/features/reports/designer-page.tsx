@@ -61,7 +61,7 @@ export function DesignView({ spaceId, templateId, version }: { spaceId: string; 
   const fields = useFieldMap(spaceId, templateId, version.spec);
   const preview = usePreview(spaceId, templateId, version.id, version.spec, date, false);
   return (
-    <Panel title="Design" description={`${FORMAT_LABEL[version.spec.output.format]} · preview on real rows, masked`}
+    <Panel title="Design" description={`${FORMAT_LABEL[version.spec.output.format]} · preview on real rows, ${preview.data?.masking === "full" ? "full customer data" : "customer data masked"}`}
       actions={<Input type="date" aria-label="Preview date" className="h-8 w-40" value={date} onChange={(e) => setDate(e.target.value)} />}>
       <DndContext>
         <ReportCanvas spec={version.spec} change={() => undefined} readOnly preview={preview} date={date} fields={fields.map} selected={{ kind: "report" }} select={() => undefined}
@@ -244,7 +244,7 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
               lookups={{ list: spec.lookups ?? [], blocked: mayDo(held, "viewLookupServers") ? null : LOOKUP_REASON, full: (spec.lookups ?? []).length >= REPORT_LOOKUPS_MAX,
                 onEdit: (n) => setLookupEdit(n ?? "new"), onRemove: setLookupGone }} />
           </div>
-          <Panel title="Report" description="The file as it will be, on real rows (customer data masked)." className="min-w-0"
+          <Panel title="Report" description={spec.output.masking !== "full" ? "The file as it will be, on real rows (customer data masked)." : preview.data?.masking === "full" ? "The file as it will be, on real rows, with full customer data." : "The file as it will be, on real rows. Masked here: seeing full customer data takes the permission to download it."} className="min-w-0"
             actions={<div className="flex min-w-0 flex-wrap items-center gap-2">
               <Segmented label="File format" value={spec.output.format} options={(Object.keys(FORMAT_LABEL) as ReportFormat[]).map((f) => ({ value: f, label: f === "txt" ? "Text" : FORMAT_LABEL[f] }))}
                 onChange={(f) => change((s) => setFormat(s, f))} />
