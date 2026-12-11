@@ -78,7 +78,7 @@ export function passes(spec: ReportSpec, row: DataRow): boolean {
   });
 }
 
-type Page = { rows: DataRow[]; customer: Set<string> };
+type Page = { rows: DataRow[]; customer: Set<string>; /** The dates hold results past this page (a preview stops at its first). */ more?: boolean };
 
 /**
  * The design's rows of `from`..`to` in pages of `pageSize`. Results: one per result (an item already written under
@@ -115,7 +115,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
       for (const i of ids) seen.add(i);
       return true;
     });
-    if (spec.dataset === "results") yield { rows: await kept(fresh.map((r) => resultRow(r, refs))), customer: withMarked(page.customer) };
+    if (spec.dataset === "results") yield { rows: await kept(fresh.map((r) => resultRow(r, refs))), customer: withMarked(page.customer), more: page.rows.length >= pageSize };
     else if (spec.dataset === "items") {
       const keep = new Set(fresh.map((r) => r.id));
       const statusOf = new Map(fresh.map((r) => [r.id, r.status]));
@@ -125,7 +125,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
         for (const [f, v] of Object.entries(i.fields)) { const x = major(f, v, i.fields.currency); values[`${i.side}:${f}`] = x; values[`item:${f}`] = x; }
         return { date: i.businessDate, values };
       });
-      yield { rows: await kept(rows), customer: withMarked(page.customer) };
+      yield { rows: await kept(rows), customer: withMarked(page.customer), more: page.rows.length >= pageSize };
     } else {
       for (const r of fresh) {
         const d = resultRow(r, refs);

@@ -15,7 +15,7 @@ import { sourceVersions } from "../../../sources";
 import { users } from "../../../users";
 import { D, makeSource, plainSource, put, recon, spec as reconSpec } from "../fixtures";
 
-let A: string, CFG: string, SRC: string, T: ReportTemplateDto, V: ReportVersionDto, mk: string, vw: string;
+let A: string, CFG: string, SRC: string, SA: Parameters<typeof put>[0], T: ReportTemplateDto, V: ReportVersionDto, mk: string, vw: string;
 const base = () => `/v1/spaces/${A}/reports`;
 const json = async <X>(r: Response | Promise<Response>) => (await (await r).json()) as X;
 
@@ -34,7 +34,7 @@ beforeEach(async () => {
   const [sa, sb] = [await makeSource(A, plainSource()), await makeSource(A, plainSource())];
   CFG = (await recon(A, reconSpec(sa.sourceId, sb.sourceId, []))).configId;
   const recs = await put(sa, [{ ref: "R1", amount: 15000n, acct: "ACCT00001234", sref: "NIK3201010101" }, { ref: "R2", amount: 2500n, acct: "ACCT00005678", sref: "NIK3201020202", attrs: { nik: "3201999999990001" } }]);
-  SRC = sa.versionId;
+  SRC = sa.versionId; SA = sa;
   await db.insert(reconItems).values(recs.map((recordId) => ({ id: Bun.randomUUIDv7(), spaceId: A, configId: CFG, recordId, side: "a", status: "break", businessDate: D, breakReason: "No counterpart" })));
   T = await json<ReportTemplateDto>(call("POST", `${base()}/templates`, { token: mk, body: { configId: CFG, name: "Breaks" } }));
   V = (await json<{ items: ReportVersionDto[] }>(call("GET", `${base()}/templates/${T.id}/versions`, { token: mk }))).items[0]!;
@@ -69,6 +69,22 @@ describe("preview", () => {
     const p = await json<Preview>(draft(spec));
     expect(p.text?.slice(0, 2)).toEqual(["Ref Bad         ", "R1  #ERR        "]);
     expect(p.problems).toEqual([{ columnId: "c2", message: expect.stringContaining("Bad:") }]);
+  });
+
+  it("shows 5 rows at most; a filter that keeps fewer says how far the preview read", async () => {
+    const more = await put(SA, [3, 4, 5, 6, 7].map((n) => ({ ref: `R${n}`, amount: 100n, acct: `ACCT0000000${n}`, sref: `S${n}` })));
+    await db.insert(reconItems).values(more.map((recordId) => ({ id: Bun.randomUUIDv7(), spaceId: A, configId: CFG, recordId, side: "a", status: "break", businessDate: D, breakReason: "No counterpart" })));
+    const spec: ReportSpec = { ...V.spec, totals: { on: false, perGroup: false, columns: {} }, columns: [columnFor("c1", "a:ext_ref", "Ref")] };
+    const p = await json<Preview & { notes: string[] }>(draft(spec));
+    expect([p.rows, p.lines.filter((l) => l.kind === "row").length, p.notes]).toEqual([5, 5, []]);
+    const none = await json<Preview & { notes: string[] }>(draft({ ...spec, rows: { filters: [{ ref: "a:ext_ref", op: "is", value: ["nothing"] }] } }));
+    // the whole date was read (7 results, fewer than a page): nothing further on, so no note
+    expect([none.rows, none.notes]).toEqual([0, []]);
+    // past a page of results the preview stops reading (it never reads a whole date inside the request) and says so
+    const many = await put(SA, Array.from({ length: 200 }, (_, n) => ({ ref: `M${n}`, amount: 100n })));
+    await db.insert(reconItems).values(many.map((recordId) => ({ id: Bun.randomUUIDv7(), spaceId: A, configId: CFG, recordId, side: "a", status: "break", businessDate: D, breakReason: "No counterpart" })));
+    const far = await json<Preview & { notes: string[] }>(draft({ ...spec, rows: { filters: [{ ref: "a:ext_ref", op: "is", value: ["nothing"] }] } }));
+    expect([far.rows, far.notes]).toEqual([0, ["The preview reads the date's first 200 results: none pass the filters. A file reads the whole date: use Test file."]]);
   });
 
   it("a viewer previews the stored design but not an unsaved one", async () => {

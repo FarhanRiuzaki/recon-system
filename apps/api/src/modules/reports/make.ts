@@ -40,7 +40,13 @@ import { writeXlsx } from "./write-xlsx";
 const DAY = 86400_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The preview's rows (it answers inside the request, one date). */
-export const PREVIEW_ROWS = 50;
+export const PREVIEW_ROWS = 5;
+/**
+ * The results a preview reads to find them: one page, one query and one batch per lookup, then it stops. A design's
+ * filters run after the read, so without this bound a filter that keeps few rows read the whole date page by page
+ * inside the request's transaction, and a few such previews held every pool connection (11 Dec).
+ */
+export const PREVIEW_SCAN = 200;
 /** A preview's lookups connect within this (the request holds a transaction: idle_in_transaction 10 s). */
 const PREVIEW_CONNECT_SECONDS = 3;
 const EXT = { csv: "csv", xlsx: "xlsx", txt: "txt", pdf: "pdf" } as const;
@@ -121,7 +127,7 @@ export function requestFile(ctx: Ctx, b: GenerateReportBody): Promise<ReportFile
 }
 
 /** The rows of `spec` over the dates, rendered (cells masked per `spec.output.masking`), page by page. */
-async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize?: number, forceMask = false, lookups: ReportLookupRunner | null = null): AsyncGenerator<{ rows: RowIn[]; customer: Set<string>; problems: Problem[] }> {
+async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize?: number, forceMask = false, lookups: ReportLookupRunner | null = null): AsyncGenerator<{ rows: RowIn[]; customer: Set<string>; problems: Problem[]; more: boolean }> {
   let i = 0;
   let r: Renderer | null = null;
   for await (const page of datasetRows(on, spaceId, configId, spec, from, to, pageSize, lookups ? lookups.enrich : undefined)) {
@@ -130,7 +136,7 @@ async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: R
     r ??= rendererOf(spec, p.customer, forceMask);
     const problems: Problem[] = [];
     const rows = p.rows.map((d): RowIn => { const x = renderRow(spec, d, i++, r!); if (x.problems) problems.push(...x.problems); return { ...x, data: d }; });
-    yield { rows, customer: p.customer, problems };
+    yield { rows, customer: p.customer, problems, more: !!p.more };
   }
 }
 
@@ -281,7 +287,7 @@ export type Preview = { columns: { id: string; header: string }[]; lines: { kind
 
 /**
  * POST …/versions/:vid/preview (the stored design) and …/preview-draft (a draft's unsaved `spec`, its maker's view) on the first PREVIEW_ROWS rows
- * of one date, through the file's own renderer and lines (preview = file); masked unless the design is Full and the viewer may
+ * its filters keep among the date's first PREVIEW_SCAN results (never further: a file reads the whole date), through the file's own renderer and lines (preview = file); masked unless the design is Full and the viewer may
  * download full customer data. Reads only.
  */
 export function previewReport(ctx: Ctx, templateId: string, versionId: string, b: ReportPreviewBody & { spec?: ReportSpec }): Promise<Preview> {
@@ -294,15 +300,17 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
     const rows: RowIn[] = [];
     const problems = new Map<string, Problem>();
     let customer = new Set<string>();
+    let more = false;
     // the lookups run for the previewed rows, each within a few seconds (the request holds a transaction); one that
     // fails is 400 with its sentence, as the file would fail
     const lookups = await lookupsOf(tx, spaceId, spec, { timeoutSeconds: REPORT_LOOKUP_PREVIEW_SECONDS, connectSeconds: PREVIEW_CONNECT_SECONDS });
     try {
-      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_ROWS, !full, lookups)) {
+      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_SCAN, !full, lookups)) {
         rows.push(...p.rows);
         customer = p.customer;
+        more = p.more;
         for (const x of p.problems) problems.set(x.columnId, x);
-        if (rows.length >= PREVIEW_ROWS) break;
+        break; // one page only: see PREVIEW_SCAN
       }
     } catch (e) {
       if (!(e instanceof ConnectorError)) throw e;
@@ -324,6 +332,8 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
       ...(n.several > 0 ? [`Lookup ${n.name}: ${n.several === 1 ? "1 key has" : `${n.several} keys have`} more than one answer row; the first is used. Answer one row per key (MAX(…) with GROUP BY k._k) to choose which.`] : []),
       ...(n.badKeys > 0 ? [`Lookup ${n.name}: ${n.badKeys === 1 ? "1 row has" : `${n.badKeys} rows have`} a key value that isn't of the key's type; ${n.badKeys === 1 ? "its" : "their"} columns are empty.`] : []),
     ]);
+    // fewer rows than the preview shows although the date holds results past what was read: they may pass further on
+    if (rows.length < PREVIEW_ROWS && more) notes.push(`The preview reads the date's first ${PREVIEW_SCAN} results: ${rows.length === 0 ? "none pass" : rows.length === 1 ? "1 passes" : `${rows.length} pass`} the filters. A file reads the whole date: use Test file.`);
     const other: Problem[] = [
       ...spec.rows.filters.filter((f) => lost(f.ref)).map((f) => ({ columnId: "", message: `A filter reads a field not in the data: ${f.ref}.` })),
       ...spec.groups.filter(lost).map((g) => ({ columnId: "", message: `Group by reads a field not in the data: ${g}.` })),
