@@ -91,6 +91,11 @@ describe("datasetRows", () => {
     expect(d["recap:match_rate"]).toBe(0);
     expect(d["recap:count_a"]).toBe(N / 2);
     expect(d["recap:amount_a"]).toBe(N / 2);
+    // the unmatch results' amounts alone, per side (each record is 1): what Breaks counts, in money
+    const broke = (await all(spec({ columns: [columnFor("c1", "a:amount_minor", "A"), columnFor("c2", "b:amount_minor", "B")], rows: { filters: [{ ref: "recon:status", op: "any_of", value: ["unmatch"] }] } }))).rows;
+    const sum = (ref: string) => broke.reduce((n, x) => n + (typeof x.values[ref] === "number" ? (x.values[ref] as number) : 0), 0);
+    expect([d["recap:amount_unmatch_a"], d["recap:amount_unmatch_b"]]).toEqual([sum("a:amount_minor"), sum("b:amount_minor")]);
+    expect((d["recap:amount_unmatch_a"] as number) + (d["recap:amount_unmatch_b"] as number)).toBeGreaterThan(0);
   });
 
   it("a v1 stored design reads the same rows as converted", async () => {

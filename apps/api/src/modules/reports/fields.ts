@@ -16,6 +16,8 @@ import { sideGroupLabel } from "./rules";
 const RECAP: [string, string, ReportFieldDto["type"]][] = [
   ["date", "Business date", "date"], ["currency", "Currency", "text"], ["results", "Results", "number"], ["matched", "Matched", "number"], ["breaks", "Breaks", "number"],
   ["match_rate", "Match rate (%)", "number"], ["count_a", "Side A count", "number"], ["amount_a", "Side A amount", "number"], ["count_b", "Side B count", "number"], ["amount_b", "Side B amount", "number"],
+  // each side's amount on the results still Unmatch (owner, 11 Dec): what Breaks counts, in money
+  ["amount_unmatch_a", "Side A unmatch amount", "number"], ["amount_unmatch_b", "Side B unmatch amount", "number"],
 ];
 const KIND_TYPE: Record<string, ReportFieldDto["type"]> = { decimal: "number", integer: "number", number: "number", date: "date", datetime: "date" };
 
