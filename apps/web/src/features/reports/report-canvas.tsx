@@ -211,6 +211,9 @@ export function ReportCanvas(p: Props) {
   );
   const ruler = (n: number) => Array.from({ length: n }, (_, i) => ((i + 1) % 10 === 0 ? String(((i + 1) / 10) % 10) : (i + 1) % 5 === 0 ? "+" : "·")).join("");
   const width = spec.columns.reduce((a, c) => a + c.layout.width, 0);
+  // a column whose width follows its value: the lines differ in length, so the ruler runs to the longest one shown
+  const fits = spec.columns.some((c) => c.layout.fit);
+  const longest = fits ? Math.max(0, ...(data?.text ?? []).map((l) => [...l].length)) : width;
   const sheet = data?.sheet;
   const body = (
     <div className="grid min-w-0 grid-cols-1 gap-list">
@@ -223,8 +226,8 @@ export function ReportCanvas(p: Props) {
       {!spec.sections.columnHeaders && spec.columns.length > 0 && <p className="text-caption text-fg-3">Column headers are off: the struck-through row is here only so you can change the columns.</p>}
       {fmt === "txt" && data?.text && (
         <div className="grid gap-1">
-          <span className="text-caption font-semibold tracking-wide text-fg-3 uppercase">The file, line by line · {width} characters per line</span>
-          <ScrollFade focusable aria-label="The file, line by line" className="rounded-ctl border border-line bg-inset"><pre className="w-max px-3 py-2 font-mono text-mono leading-relaxed"><span className="text-fg-4">{ruler(width)}</span>{"\n"}{data.text.join("\n")}</pre></ScrollFade>
+          <span className="text-caption font-semibold tracking-wide text-fg-3 uppercase">The file, line by line · {fits ? "a line is as long as its values" : `${width} characters per line`}</span>
+          <ScrollFade focusable aria-label="The file, line by line" className="rounded-ctl border border-line bg-inset"><pre className="w-max px-3 py-2 font-mono text-mono leading-relaxed"><span className="text-fg-4">{ruler(longest)}</span>{"\n"}{data.text.join("\n")}</pre></ScrollFade>
         </div>
       )}
       {spec.sections.footer.on && band("footer", flat ? "Footer (the file's last line)" : "Footer",

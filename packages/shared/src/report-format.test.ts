@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fitWidth, formatCell } from "./report-format";
+import { fitCell, fitHeader, fitWidth, formatCell } from "./report-format";
 
 const num = (o: Partial<{ decimals: number; thousands: "." | "," | "none"; negative: "minus" | "paren" | "trailing"; prefix: string; suffix: string }> = {}) =>
   ({ kind: "number" as const, decimals: 2, thousands: "." as const, negative: "minus" as const, prefix: "", suffix: "", ...o });
@@ -45,5 +45,23 @@ describe("fitWidth edge cases", () => {
     expect(fitWidth("Rp 1.500", { align: "r", width: 10, pad: "0" }, true)).toBe("  Rp 1.500");
     expect(fitWidth("-1500", { align: "r", width: 1, pad: "0" }, true)).toBe("-");
     expect(fitWidth("1500.25", { align: "r", width: 9, pad: "0" }, true)).toBe("001500.25");
+  });
+});
+
+describe("fitCell and fitHeader", () => {
+  const l = { align: "l" as const, width: 6, pad: " " as const };
+  it("a cell keeps the column's width, or is the value as long as it is when the width follows the value", () => {
+    expect(fitCell("ABCDEFGHIJ", l, false)).toBe("ABCDEF");
+    expect(fitCell("ABCDEFGHIJ", { ...l, fit: true }, false)).toBe("ABCDEFGHIJ");
+    expect(fitCell("99", { ...l, fit: true }, false)).toBe("99");
+    expect(fitCell("1500", { align: "r", width: 8, pad: "0", fit: true }, true)).toBe("1500");
+    expect(fitCell("", { ...l, fit: true }, false)).toBe("");
+  });
+  it("a header takes its own width, else its data's: the width, or as long as it is", () => {
+    expect(fitHeader("Status", { ...l, width: 2 })).toBe("St");
+    expect(fitHeader("Status", { ...l, width: 2, headerWidth: 10 })).toBe("Status    ");
+    expect(fitHeader("Status", { ...l, fit: true })).toBe("Status");
+    expect(fitHeader("Status", { ...l, fit: true, headerWidth: 3 })).toBe("Sta");
+    expect(fitHeader("No", { align: "r", width: 4, pad: "0", headerWidth: 6 })).toBe("    No");
   });
 });

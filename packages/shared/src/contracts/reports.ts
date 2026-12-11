@@ -44,7 +44,13 @@ export const ColumnFormat = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("auto") }),
 ]);
 export type ColumnFormat = z.infer<typeof ColumnFormat>;
-export const ColumnLayout = z.strictObject({ align: z.enum(["l", "c", "r"]), width: z.number().int().min(1).max(200), pad: z.enum([" ", "0"]) });
+export const ColumnLayout = z.strictObject({
+  align: z.enum(["l", "c", "r"]), width: z.number().int().min(1).max(200), pad: z.enum([" ", "0"]),
+  /** Text only: the cell is its value as long as it is, not cut and not filled (owner, 11 Dec). Left out = `width`. */
+  fit: z.boolean().optional(),
+  /** Text only: the column header's own width. Left out = as the data (`width`, or as long as it is under `fit`). */
+  headerWidth: z.number().int().min(1).max(200).optional(),
+});
 export type ColumnLayout = z.infer<typeof ColumnLayout>;
 export const ReportColumn = z.strictObject({
   id: z.string().regex(/^c[0-9a-z]{1,12}$/), header: short(80), content: ColumnContent, format: ColumnFormat, layout: ColumnLayout,

@@ -118,6 +118,17 @@ describe("writeTxt", () => {
   });
 });
 
+describe("writeTxt widths", () => {
+  it("a column header has its own width, and a column whose width follows the value is neither cut nor filled", async () => {
+    const out = path.join(dir, "fit.txt");
+    const s = design({}, 0, "none");
+    const columns = s.columns.map((c, i) => ({ ...c, layout: i === 0 ? { ...c.layout, headerWidth: 12 } : i === 1 ? { ...c.layout, fit: true } : { ...c.layout, fit: true, headerWidth: 8 } }));
+    const { lines, sheet } = build({ ...s, columns, output: { ...s.output, format: "txt", lineEnding: "lf", txt: { separator: "|" } } });
+    await writeTxt(once(lines), sheet, out);
+    expect(readFileSync(out, "utf8").split("\n").slice(0, 4)).toEqual(["Bank      |PT Contoh", "Reference   |Account|  Amount", "R1        |······5678|1500", "=SUM(1)   ||-25"]);
+  });
+});
+
 describe("writeXlsx", () => {
   it("every section from A1: title, header lines, headers, rows (amounts as numbers), total, footer", async () => {
     const out = path.join(dir, "a.xlsx");

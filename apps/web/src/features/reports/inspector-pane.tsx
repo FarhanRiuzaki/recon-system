@@ -27,6 +27,12 @@ function WidthInput({ id, value, onWidth }: { id: string; value: number; onWidth
   return <Input id={id} type="number" min={1} max={200} value={draft ?? String(value)} onBlur={() => setDraft(null)}
     onChange={(e) => { setDraft(e.target.value); const w = widthOf(e.target.value); if (w !== null) onWidth(w); }} />;
 }
+/** A width that may be left empty (the header's own): empty takes it away, a valid number sets it. */
+function OptionalWidthInput({ id, value, placeholder, onWidth }: { id: string; value: number | undefined; placeholder: string; onWidth: (w: number | undefined) => void }) {
+  const [draft, setDraft] = useState<string | null>(null);
+  return <Input id={id} type="number" min={1} max={200} placeholder={placeholder} value={draft ?? (value === undefined ? "" : String(value))} onBlur={() => setDraft(null)}
+    onChange={(e) => { setDraft(e.target.value); const w = widthOf(e.target.value); if (w !== null) onWidth(w); else if (!e.target.value.trim()) onWidth(undefined); }} />;
+}
 const TOKENS = "{recon}, {template}, {date}, {from}, {to}, {made_at}";
 
 function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, select }: {
@@ -37,6 +43,8 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
   const options = [...fields.values()];
   const numericFields = options.filter((x) => x.type === "number");
   const total = spec.totals.columns[c.id] ?? "";
+  const txt = spec.output.format === "txt";
+  const fit = c.layout.fit === true;
   const format = c.format;
   return (
     <Inspector title="Column" meta={<>{`${spec.columns.indexOf(c) + 1} of ${spec.columns.length}`} <Button type="button" variant="ghost" size="sm" onClick={() => select({ kind: "report" })}>Report settings</Button></>}>
@@ -103,14 +111,24 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
         </InspectorSection>
         <InspectorSection title="Layout">
           <Segmented label="Align" value={c.layout.align} options={[{ value: "l", label: "Left" }, { value: "c", label: "Centre" }, { value: "r", label: "Right" }]} onChange={(a) => set({ layout: { ...c.layout, align: a } })} />
-          <div className="grid grid-cols-2 gap-list">
-            <Field id="col-width" label={spec.output.format === "txt" ? "Width (characters)" : "Width"}>
-              <WidthInput id="col-width" value={c.layout.width} onWidth={(w) => set({ layout: { ...c.layout, width: w } }, undefined, `${c.id}:width`)} />
+          {txt && <SwitchRow checked={fit} label="Width follows the value" description="Each value is written as long as it is: not cut, not filled."
+            onChange={() => { const { fit: _f, ...rest } = c.layout; set({ layout: fit ? rest : { ...rest, fit: true } }); }} />}
+          {!(txt && fit) && (
+            <div className="grid grid-cols-2 gap-list">
+              <Field id="col-width" label={txt ? "Width (characters)" : "Width"}>
+                <WidthInput id="col-width" value={c.layout.width} onWidth={(w) => set({ layout: { ...c.layout, width: w } }, undefined, `${c.id}:width`)} />
+              </Field>
+              {txt && (
+                <Field id="col-pad" label="Fill with"><Select className="w-full" id="col-pad" value={c.layout.pad} onChange={(e) => set({ layout: { ...c.layout, pad: e.target.value as " " } })}><option value=" ">Spaces</option><option value="0">Zeros (numbers)</option></Select></Field>
+              )}
+            </div>
+          )}
+          {txt && spec.sections.columnHeaders && (
+            <Field id="col-header-width" label="Header width (characters)" optional note={fit ? "Empty: the header is written as long as it is." : "Empty: the header takes the column's width."}>
+              <OptionalWidthInput id="col-header-width" value={c.layout.headerWidth} placeholder={fit ? "As long as it is" : `${c.layout.width}`}
+                onWidth={(w) => { const { headerWidth: _h, ...rest } = c.layout; set({ layout: w === undefined ? rest : { ...rest, headerWidth: w } }, undefined, `${c.id}:headerWidth`); }} />
             </Field>
-            {spec.output.format === "txt" && (
-              <Field id="col-pad" label="Fill with"><Select className="w-full" id="col-pad" value={c.layout.pad} onChange={(e) => set({ layout: { ...c.layout, pad: e.target.value as " " } })}><option value=" ">Spaces</option><option value="0">Zeros (numbers)</option></Select></Field>
-            )}
-          </div>
+          )}
         </InspectorSection>
         <div className="flex flex-wrap gap-2 border-t border-line pt-3">
           <Button type="button" variant="secondary" size="sm" onClick={() => change((s) => duplicateColumn(s, c.id), `Duplicated “${c.header}”`)}><Icon icon={CopyIcon} />Duplicate</Button>

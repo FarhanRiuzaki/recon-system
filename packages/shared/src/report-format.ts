@@ -38,7 +38,7 @@ export function formatCell(v: string | number | bigint | null | undefined, f: Co
  * A Text fixed-width cell: cut to `width`, padded by `align` with `pad`. Zero padding applies to numbers only (text
  * pads with spaces) and keeps a minus sign in front of the zeros (`-0001500`).
  */
-export function fitWidth(s: string, l: ColumnLayout, numeric: boolean): string {
+export function fitWidth(s: string, l: Pick<ColumnLayout, "align" | "width" | "pad">, numeric: boolean): string {
   const w = l.width;
   // zeros only before a plain number (1500, -1500, 1500.25): "(1.500)", "1.500-" or "Rp 1.500" pad with spaces
   if (numeric && l.pad === "0" && l.align === "r" && /^-?\d+([.,]\d+)?$/.test(s)) {
@@ -52,4 +52,13 @@ export function fitWidth(s: string, l: ColumnLayout, numeric: boolean): string {
   if (l.align === "r") return " ".repeat(gap) + cut;
   if (l.align === "c") return " ".repeat(Math.floor(gap / 2)) + cut + " ".repeat(Math.ceil(gap / 2));
   return cut + " ".repeat(gap);
+}
+
+/** A Text data cell: at the column's width, or the value as long as it is when the width follows the value (`fit`). */
+export const fitCell = (s: string, l: ColumnLayout, numeric: boolean): string => (l.fit ? s : fitWidth(s, l, numeric));
+
+/** A Text column header: at its own width when it has one, else as its data (as long as it is under `fit`); filled with spaces. */
+export function fitHeader(s: string, l: ColumnLayout): string {
+  if (l.headerWidth === undefined && l.fit) return s;
+  return fitWidth(s, { align: l.align, width: l.headerWidth ?? l.width, pad: " " }, false);
 }

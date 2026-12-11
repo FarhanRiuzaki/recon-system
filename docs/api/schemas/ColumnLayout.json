@@ -22,6 +22,14 @@
         "0",
         " "
       ]
+    },
+    "fit": {
+      "type": "boolean"
+    },
+    "headerWidth": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 200
     }
   },
   "required": [
