@@ -13,7 +13,8 @@ function number(v: number, f: Extract<ColumnFormat, { kind: "number" }>): string
   return f.negative === "paren" ? `(${body})` : f.negative === "trailing" ? `${body}-` : `-${body}`;
 }
 
-function date(v: string, pattern: string): string {
+/** A day (`2026-11-17`) written by `pattern`: `yyyy`, `MMM` (Nov), `MM` and `dd`; anything else stays as it is. */
+export function formatDay(v: string, pattern: string): string {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
   if (!m) return v;
   const [, y, mo, d] = m;
@@ -28,7 +29,7 @@ export function formatCell(v: string | number | bigint | null | undefined, f: Co
       const n = typeof v === "number" ? v : Number(v);
       return Number.isFinite(n) ? number(n, f) : String(v);
     }
-    case "date": return date(String(v), f.pattern);
+    case "date": return formatDay(String(v), f.pattern);
     case "text": return f.case === "upper" ? String(v).toUpperCase() : f.case === "lower" ? String(v).toLowerCase() : String(v);
     case "auto": return String(v);
   }

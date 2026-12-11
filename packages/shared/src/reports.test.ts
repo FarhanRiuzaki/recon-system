@@ -11,6 +11,15 @@ describe("report limits and file names", () => {
     expect(fileNameOf("{template}_{date}", { ...t, to: t.from })).toBe("Daily-recap_2026-11-01");
     expect(fileNameOf("{x}/../{recon}", t)).toBe("x-..-KSEI-vs-Core");
   });
+  it("a date token takes a format; without one it stays yyyy-MM-dd", () => {
+    const one = { ...t, from: "2026-11-17", to: "2026-11-17" };
+    expect(fileNameOf("BALdetail_MEGA3_{date:yyyyMMdd}", one)).toBe("BALdetail_MEGA3_20261117");
+    expect(fileNameOf("{date:ddMMyyyy}_{date}", one)).toBe("17112026_2026-11-17");
+    expect(fileNameOf("{date:dd-MMM-yyyy}", one)).toBe("17-Nov-2026");
+    expect(fileNameOf("R_{date:yyyyMMdd}", t)).toBe("R_20261101_20261124");
+    expect(fileNameOf("{from:yyyyMM}-{to:dd}", t)).toBe("202611-24");
+    expect(fileNameOf("{recon:yyyy}_{date:dd/MM/yyyy}", one)).toBe("KSEI-vs-Core_17-11-2026");
+  });
 });
 
 describe("report permissions", () => {

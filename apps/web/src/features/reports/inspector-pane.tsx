@@ -183,7 +183,7 @@ function ReportInspector({ spec, change, name, onName }: { spec: ReportSpec; cha
         </Field>
       </InspectorSection>
       <InspectorSection title="File">
-        <Field id="rep-file" label="File name" required error={o.fileName.trim() ? null : "Name the file."} note={`Uses ${TOKENS.replace(", {made_at}", "")}`}><Input id="rep-file" className="font-mono" value={o.fileName} onChange={(e) => change((s) => ({ ...s, output: { ...s.output, fileName: e.target.value } }), undefined, "fileName")} /></Field>
+        <Field id="rep-file" label="File name" required error={o.fileName.trim() ? null : "Name the file."} note={`Uses ${TOKENS.replace(", {made_at}", "")}. A date may name its format, like {date:yyyyMMdd}.`}><Input id="rep-file" className="font-mono" value={o.fileName} onChange={(e) => change((s) => ({ ...s, output: { ...s.output, fileName: e.target.value } }), undefined, "fileName")} /></Field>
         {o.format === "csv" && (
           <div className="grid grid-cols-2 gap-list">
             <Field id="rep-delim" label="Separator"><Select className="w-full" id="rep-delim" value={o.csv.delimiter} onChange={(e) => out({ csv: { ...o.csv, delimiter: e.target.value as "," } })}><option value=",">Comma ,</option><option value=";">Semicolon ;</option><option value={"\t"}>Tab</option><option value="|">Pipe |</option></Select></Field>

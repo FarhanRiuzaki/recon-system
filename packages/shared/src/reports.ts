@@ -1,4 +1,5 @@
 // The report generator's vocabulary and limits, zod-free (client code imports it as values, AGENTS.md §9).
+import { formatDay } from "./report-format";
 
 /** v1 report kinds: read only to convert a v1 stored spec (report-spec.ts fromV1). */
 export const REPORT_KINDS = ["transactions", "grouped", "daily_summary"] as const;
@@ -60,12 +61,16 @@ export const remotePathOf = (folder: string, fileName: string): string => (folde
 
 /**
  * A file's name from its template's pattern: `{recon}`, `{template}`, `{from}`, `{to}` and `{date}` (the one date, or
- * `from_to`); any other brace stays as its word. Only letters, digits, `.`, `_` and `-` remain (no folder, no space),
- * so a name never holds a path or a column value.
+ * `from_to`); any other brace stays as its word. A date token may name its format, `{date:yyyyMMdd}` (`yyyy`, `MMM`,
+ * `MM`, `dd`; owner, 11 Dec), else it is `yyyy-MM-dd`. Only letters, digits, `.`, `_` and `-` remain (no folder, no
+ * space), so a name never holds a path or a column value.
  */
 export function fileNameOf(pattern: string, t: { recon: string; template: string; from: string; to: string }): string {
-  const tokens: Record<string, string> = { recon: t.recon, template: t.template, from: t.from, to: t.to, date: t.from === t.to ? t.from : `${t.from}_${t.to}` };
-  const filled = pattern.replace(/\{([a-z]+)\}/g, (_, k: string) => tokens[k] ?? k);
+  const filled = pattern.replace(/\{([a-z]+)(?::([^{}]{1,20}))?\}/g, (_, k: string, as?: string) => {
+    const day = (d: string) => (as ? formatDay(d, as) : d);
+    const tokens: Record<string, string> = { recon: t.recon, template: t.template, from: day(t.from), to: day(t.to), date: t.from === t.to ? day(t.from) : `${day(t.from)}_${day(t.to)}` };
+    return tokens[k] ?? k;
+  });
   return filled.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 150) || "report";
 }
 
