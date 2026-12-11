@@ -38,7 +38,7 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
   const total = spec.totals.columns[c.id] ?? "";
   const format = c.format;
   return (
-    <Inspector title="Column" meta={`${spec.columns.indexOf(c) + 1} of ${spec.columns.length}`}>
+    <Inspector title="Column" meta={<>{`${spec.columns.indexOf(c) + 1} of ${spec.columns.length}`} <Button type="button" variant="ghost" size="sm" onClick={() => select({ kind: "report" })}>Report settings</Button></>}>
       <fieldset disabled={readOnly} className="grid min-w-0 gap-1">
         <InspectorSection title="Header">
           <Input aria-label="Column header" placeholder="No heading" value={c.header} onChange={(e) => set({ header: e.target.value }, undefined, `${c.id}:header`)} />
@@ -72,7 +72,7 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
           )}
           {c.content.kind === "text" && <Input aria-label="Text in every row" value={c.content.text} onChange={(e) => set({ content: { kind: "text", text: e.target.value } }, undefined, `${c.id}:text`)} />}
           {c.content.kind === "rownum" && <p className="text-body-sm text-fg-3">Counts the rows: 1, 2, 3 … through the file.</p>}
-          {f?.customer && <Notice tone="info">Customer data: shown masked (last 4 kept). A report set to Full shows it whole.</Notice>}
+          {f?.customer && <Notice tone="info">{spec.output.masking === "full" ? "Customer data: shown whole, as this design is set to Full." : "Customer data: shown masked (last 4 kept). To show it whole, open Report settings and set Customer data to Full."}</Notice>}
         </InspectorSection>
         <InspectorSection title="Format">
           <ColumnFormatFields id="fmt" value={format} onChange={(f, key) => set({ format: f }, undefined, key ? `${c.id}:${key}` : undefined)} />
@@ -147,7 +147,7 @@ function ReportInspector({ spec, change, name, onName }: { spec: ReportSpec; cha
   const flat = o.format === "csv" || o.format === "txt";
   const out = (patch: Partial<ReportSpec["output"]>) => change((s) => ({ ...s, output: { ...s.output, ...patch } }));
   return (
-    <Inspector title="Whole report" meta="Press a column or a section to change it">
+    <Inspector title="Report settings" meta="Press a column or a section to change it">
       <InspectorSection title="Report">
         <Field id="rep-name" label="Name" required error={name.trim() ? null : "Name the report."}><Input id="rep-name" value={name} onChange={(e) => onName(e.target.value)} /></Field>
         <Field id="rep-mask" label="Customer data" note={o.masking === "full" ? "Downloading it takes the permission to download full customer data." : undefined}>
@@ -189,7 +189,7 @@ export function InspectorPane({ spec, selected, select, change, fields, preview,
     const s = spec.sections;
     const k = selected.key;
     return (
-      <Inspector title={k === "title" ? "Title" : k === "header" ? "Header block" : "Footer"}>
+      <Inspector title={k === "title" ? "Title" : k === "header" ? "Header block" : "Footer"} meta={<Button type="button" variant="ghost" size="sm" onClick={() => select({ kind: "report" })}>Report settings</Button>}>
         <fieldset disabled={readOnly} className="grid min-w-0 gap-3">
           {k === "title" && <Field id="sec-title" label="Title" optional note={`Uses ${TOKENS}`}><Input id="sec-title" value={s.title.text} onChange={(e) => change((x) => ({ ...x, sections: { ...x.sections, title: { ...x.sections.title, text: e.target.value } } }), undefined, "title")} /></Field>}
           {k === "header" && <HeaderLines spec={spec} change={change} fields={fields} />}
