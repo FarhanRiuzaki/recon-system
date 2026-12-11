@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ReportDestinationTestDto",
+  "type": "object",
+  "properties": {
+    "ok": {
+      "type": "boolean"
+    },
+    "message": {
+      "type": "string"
+    },
+    "code": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hostKey": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hostKeyChanged": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "ok",
+    "message",
+    "code",
+    "hostKey",
+    "hostKeyChanged"
+  ],
+  "additionalProperties": false
+}

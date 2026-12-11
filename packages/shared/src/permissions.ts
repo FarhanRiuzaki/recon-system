@@ -1,7 +1,7 @@
 export type Action = "view" | "create" | "edit" | "delete" | "manage" | "debug"
   // actions of the space modules
   | "work" | "assign" | "posting_payload" | "simulate" | "run" | "rollback" | "columns" | "sign_off" | "preview_posting"
-  | "approve" | "connect" | "pull" | "rollback_pull" | "preview" | "share" | "lookup_servers" | "upload" | "generate" | "download_full";
+  | "approve" | "connect" | "pull" | "rollback_pull" | "preview" | "share" | "lookup_servers" | "upload" | "generate" | "download_full" | "deliver";
 
 /**
  * `scope: "space"` (owner, 10 Dec 2026, DEC-071): a permission of work inside a space. A role holds it like any other,
@@ -46,7 +46,7 @@ export const MODULES: {
   { key: "version", actions: ["approve"], scope: "space" },
   { key: "source", actions: ["edit", "preview", "connect", "pull", "rollback_pull", "share", "lookup_servers"], scope: "space" },
   { key: "inbox", actions: ["view", "upload", "manage"], scope: "space" },
-  { key: "report", actions: ["view", "edit", "generate", "download_full"], scope: "space" },
+  { key: "report", actions: ["view", "edit", "generate", "download_full", "deliver"], scope: "space" },
   /** The space's name, its members and their roles. */
   { key: "member", actions: ["manage"], scope: "space" },
   /** The space's approval workflows. */
@@ -74,7 +74,7 @@ export type PermissionName =
   | "version.approve"
   | "source.edit" | "source.preview" | "source.connect" | "source.pull" | "source.rollback_pull" | "source.share" | "source.lookup_servers"
   | "inbox.view" | "inbox.upload" | "inbox.manage"
-  | "report.view" | "report.edit" | "report.generate" | "report.download_full"
+  | "report.view" | "report.edit" | "report.generate" | "report.download_full" | "report.deliver"
   | "member.manage"
   | "approval_rule.manage"
   | "monitoring.view";

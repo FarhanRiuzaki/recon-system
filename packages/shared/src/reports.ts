@@ -17,7 +17,8 @@ export type FilterOp = (typeof FILTER_OPS)[number];
 export const RECAP_FIELDS = ["date", "currency", "results", "matched", "breaks", "match_rate", "count_a", "amount_a", "count_b", "amount_b"] as const;
 export const REPORT_FILE_STATUSES = ["queued", "making", "ready", "failed", "removed"] as const;
 export type ReportFileStatus = (typeof REPORT_FILE_STATUSES)[number];
-export const REPORT_VERSION_STATUSES = ["draft", "waiting", "active", "superseded"] as const;
+/** A design's version: a draft is edited, sent it is active at once (no approval, owner 11 Dec), the next one supersedes it. */
+export const REPORT_VERSION_STATUSES = ["draft", "active", "superseded"] as const;
 export type ReportVersionStatus = (typeof REPORT_VERSION_STATUSES)[number];
 export const REPORT_TOTALS = ["count", "sum", "min", "max"] as const;
 
@@ -32,6 +33,31 @@ export const REPORT_HEADER_LINES_MAX = 20;
 export const REPORT_GROUPS_MAX = 3;
 export const REPORT_NAME_MAX = 120;
 
+/** How a report's files come to be: asked for by a person, or made and sent when a date is signed off (DEC-072). */
+export const REPORT_MODES = ["manual", "automatic"] as const;
+export type ReportMode = (typeof REPORT_MODES)[number];
+export const REPORT_MODE_LABEL: Record<ReportMode, string> = { manual: "Manual", automatic: "Automatic" };
+/** A send of a file to a server: waiting (also between tries), going, there, or given up. */
+export const REPORT_SEND_STATUSES = ["queued", "sending", "sent", "failed"] as const;
+export type ReportSendStatus = (typeof REPORT_SEND_STATUSES)[number];
+/** After the first try a send that met a passing failure is tried again after these minutes, then given up. */
+export const REPORT_SEND_RETRY_MINUTES = [1, 5, 15] as const;
+export const REPORT_FOLDER_MAX = 255;
+/**
+ * A folder on the server a report's files go to: empty = the sign-in's home folder; else a path of plain names (no `..`,
+ * no backslash, no control character), with or without a leading slash. The problem in words, or null.
+ */
+export function folderProblem(folder: string): string | null {
+  if (folder === "" || folder === "/") return null;
+  if (folder.length > REPORT_FOLDER_MAX) return `A folder is at most ${REPORT_FOLDER_MAX} characters.`;
+  if (/[\\\u0000-\u001f\u007f]/.test(folder)) return "A folder holds no backslash or control character.";
+  const parts = folder.replace(/^\//, "").replace(/\/$/, "").split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) return "Write the folder as names with a slash between them, like outgoing/reports.";
+  return null;
+}
+/** The path a file goes to on the server: the folder (trailing slash dropped) and the file's name. */
+export const remotePathOf = (folder: string, fileName: string): string => (folder === "" ? fileName : `${folder.replace(/\/$/, "")}/${fileName}`);
+
 /**
  * A file's name from its template's pattern: `{recon}`, `{template}`, `{from}`, `{to}` and `{date}` (the one date, or
  * `from_to`); any other brace stays as its word. Only letters, digits, `.`, `_` and `-` remain (no folder, no space),
@@ -41,4 +67,17 @@ export function fileNameOf(pattern: string, t: { recon: string; template: string
   const tokens: Record<string, string> = { recon: t.recon, template: t.template, from: t.from, to: t.to, date: t.from === t.to ? t.from : `${t.from}_${t.to}` };
   const filled = pattern.replace(/\{([a-z]+)\}/g, (_, k: string) => tokens[k] ?? k);
   return filled.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/-{2,}/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 150) || "report";
+}
+
+// ---- Lookups of a report design (DEC-072 stage 4): values another database holds, joined to each row by a key.
+/** A design asks at most this many other tables. */
+export const REPORT_LOOKUPS_MAX = 3;
+/** How long a lookup may take in the designer's preview (it runs inside the API's request); a file waits the lookup's own timeout. */
+export const REPORT_LOOKUP_PREVIEW_SECONDS = 5;
+/** A lookup's column as a field of the data: `lookup:<name>.<column>`. */
+export const lookupRef = (name: string, column: string) => `lookup:${name}.${column}`;
+const LOOKUP_REF = /^lookup:([a-z][a-z0-9_]{0,31})\.([a-z][a-z0-9_]{0,62})$/;
+export function lookupRefOf(ref: string): { name: string; column: string } | null {
+  const m = LOOKUP_REF.exec(ref);
+  return m ? { name: m[1]!, column: m[2]! } : null;
 }

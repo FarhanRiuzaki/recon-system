@@ -27,6 +27,8 @@ export function refsOfSpec(spec: ReportSpec): string[] {
   for (const f of spec.rows.filters) out.add(f.ref);
   for (const g of spec.groups) out.add(g);
   for (const l of spec.sections.header.lines) if (l.value.kind === "field" || l.value.kind === "sum") out.add(l.value.ref);
+  // the fields a lookup's keys are read from are loaded with the row
+  for (const l of spec.lookups ?? []) for (const k of l.keys) out.add(k.ref);
   return [...out];
 }
 
@@ -83,7 +85,9 @@ type Page = { rows: DataRow[]; customer: Set<string> };
  * another row is dropped, final review I4); items: one per item, its fields under its side (`a:` or `b:`), the result's
  * status as `recon:status`, its own as `recon:item_status`; recap: one per date and currency (yielded at the end).
  */
-export async function* datasetRows(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize = 2000): AsyncGenerator<Page> {
+export async function* datasetRows(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize = 2000, look: (rows: DataRow[]) => Promise<void> = async () => {}): AsyncGenerator<Page> {
+  /** The page's rows with their lookup fields (DEC-072 stage 4), then the design's filters: a filter may read a lookup's column. */
+  const kept = async (rows: DataRow[]) => { await look(rows); return rows.filter((d) => passes(spec, d)); };
   const refs = spec.dataset === "recap"
     ? ["a:amount_minor", "b:amount_minor", "recon:status", "recon:side"]
     : [...new Set([...refsOfSpec(spec), "recon:status"])];
@@ -111,7 +115,7 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
       for (const i of ids) seen.add(i);
       return true;
     });
-    if (spec.dataset === "results") yield { rows: fresh.map((r) => resultRow(r, refs)).filter((d) => passes(spec, d)), customer: withMarked(page.customer) };
+    if (spec.dataset === "results") yield { rows: await kept(fresh.map((r) => resultRow(r, refs))), customer: withMarked(page.customer) };
     else if (spec.dataset === "items") {
       const keep = new Set(fresh.map((r) => r.id));
       const statusOf = new Map(fresh.map((r) => [r.id, r.status]));
@@ -120,8 +124,8 @@ export async function* datasetRows(on: Tx, spaceId: string, configId: string, sp
         // under its side (a:… or b:…) and side-neutral (item:…), so one column reads both sides' items
         for (const [f, v] of Object.entries(i.fields)) { const x = major(f, v, i.fields.currency); values[`${i.side}:${f}`] = x; values[`item:${f}`] = x; }
         return { date: i.businessDate, values };
-      }).filter((d) => passes(spec, d));
-      yield { rows, customer: withMarked(page.customer) };
+      });
+      yield { rows: await kept(rows), customer: withMarked(page.customer) };
     } else {
       for (const r of fresh) {
         const d = resultRow(r, refs);

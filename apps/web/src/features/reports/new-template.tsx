@@ -1,6 +1,6 @@
 "use client";
 
-// New report template (spec 2026-11-26 "Designer UX"): the recon it reports on and a name; Create opens the designer
+// New report design (spec 2026-11-26 "Designer UX"): the recon it reports on and a name; Create opens the designer
 // on an empty design (no starting kinds: the owner designs it freely).
 import { useQuery } from "@tanstack/react-query";
 import { useRouter, useSearchParams } from "next/navigation";
@@ -14,7 +14,7 @@ import { Input } from "@starterkit/ui/ui/input";
 import { Select } from "@starterkit/ui/ui/select";
 import { PageHeader } from "@/components/shell/page-header";
 import { api, errorText } from "@/lib/client/api";
-import { REPORTS_KEY } from "@/lib/shared/queries";
+import { REPORTS_KEY } from "@/lib/shared/queries-reports";
 import { createTemplate, reportsHref } from "./use-reports";
 
 export function NewTemplate({ spaceId }: { spaceId: string }) {
@@ -35,7 +35,7 @@ export function NewTemplate({ spaceId }: { spaceId: string }) {
   };
   return (
     <form className="grid gap-section" noValidate onSubmit={(e) => { e.preventDefault(); void create(); }}>
-      <PageHeader title="New report template" trail={[{ label: "Reports", href: reportsHref(spaceId, "/templates") }]} description="Pick the recon and name the report. Then design it: drag the fields you want into the report." />
+      <PageHeader title="New report design" trail={[{ label: "Reports", href: reportsHref(spaceId, "/templates") }]} description="Pick the recon and name the report. Then design it: drag the fields you want into the report." />
       <Panel title="Report" bodyClassName="grid gap-4 md:grid-cols-2">
         <Field id="new-report-recon" label="Recon" required>
           <Select id="new-report-recon" value={chosen} onChange={(e) => setRecon(e.target.value)}>{recons.map((r) => <option key={r.id} value={r.id}>{r.name}</option>)}</Select>

@@ -2,7 +2,9 @@
 // read-only on 127.0.0.1. No container and no extra dependency: the FTP one is the few commands basic-ftp uses (passive
 // mode, LIST, SIZE, MDTM, RETR), the SFTP one is ssh2's own Server (ssh2 is the API's SFTP client). `dropFirst` makes
 // the next n connections close at once (a server refusing or dropping them); `files` writes, appends or removes a file.
-import { mkdtemp, mkdir, rm, stat, readdir, readFile, writeFile, appendFile, utimes } from "node:fs/promises";
+// Both also take what a report's delivery sends (DEC-072): an upload (STOR / OPEN for writing), a rename and a delete,
+// into folders that exist; `renameOver: false` makes a rename onto an existing file fail, as a strict server does.
+import { mkdtemp, mkdir, rm, stat, readdir, readFile, writeFile, appendFile, utimes, rename, open } from "node:fs/promises";
 import { createServer, type Server as NetServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -55,7 +57,7 @@ const mdtm = (d: Date) => d.toISOString().replace(/[-:T]/g, "").slice(0, 14);
 
 /** An FTP server over a temporary folder: one user, plain FTP, passive mode. */
 /** `pasvHost`: the address PASV names (comma separated, as the protocol writes it); a client must use the control host's. */
-export async function ftpServer(user = "feed", password = "secret", o: { pasvHost?: string } = {}): Promise<TestServer> {
+export async function ftpServer(user = "feed", password = "secret", o: { pasvHost?: string; renameOver?: boolean } = {}): Promise<TestServer> {
   const root = await folder();
   let drop = 0, opened = 0;
   const sockets = new Set<Socket>();
@@ -75,6 +77,7 @@ export async function ftpServer(user = "feed", password = "secret", o: { pasvHos
     });
     reply("220 test server");
     let buf = "";
+    let renameFrom: string | null = null;
     ctl.on("data", async (chunk) => {
       buf += chunk.toString("utf8");
       let i: number;
@@ -99,6 +102,29 @@ export async function ftpServer(user = "feed", password = "secret", o: { pasvHos
         const st = target ? await stat(target).catch(() => null) : null;
         if (cmd === "SIZE") { reply(st?.isFile() ? `213 ${st.size}` : "550 No such file."); continue; }
         if (cmd === "MDTM") { reply(st?.isFile() ? `213 ${mdtm(st.mtime)}` : "550 No such file."); continue; }
+        if (cmd === "STOR") {
+          const ds = data;
+          data = null;
+          const dirOk = target ? (await stat(path.dirname(target)).catch(() => null))?.isDirectory() : false;
+          if (!ds || !target || !dirOk) { (await ds)?.destroy(); reply("550 No such directory."); continue; }
+          const s = await ds;
+          reply("150 Ok to send data.");
+          const parts: Buffer[] = [];
+          s.on("data", (b: Buffer) => parts.push(b));
+          await new Promise((r) => s.once("close", r));
+          await writeFile(target, Buffer.concat(parts));
+          reply("226 Transfer complete.");
+          continue;
+        }
+        if (cmd === "RNFR") { renameFrom = st ? target : null; reply(st ? "350 Ready for RNTO." : "550 No such file."); continue; }
+        if (cmd === "RNTO") {
+          if (!renameFrom || !target || (st && o.renameOver === false)) { reply("550 Rename failed."); continue; }
+          await rename(renameFrom, target);
+          renameFrom = null;
+          reply("250 Rename successful.");
+          continue;
+        }
+        if (cmd === "DELE") { if (st?.isFile()) { await rm(target!); reply("250 Deleted."); } else reply("550 No such file."); continue; }
         if (cmd === "LIST" || cmd === "RETR") {
           const ds = data;
           data = null;
@@ -136,7 +162,7 @@ export async function ftpServer(user = "feed", password = "secret", o: { pasvHos
 const OK = 0, EOF = 1, NO_SUCH_FILE = 2, FAILURE = 4;
 
 /** An SFTP server over a temporary folder: one user, a password or `publicKey`; its host key's fingerprint as `hostKey`. */
-export async function sftpServer(o: { user?: string; password?: string; publicKey?: string; hostKey?: string } = {}): Promise<TestServer & { hostKey: string; hostPrivate: string }> {
+export async function sftpServer(o: { user?: string; password?: string; publicKey?: string; hostKey?: string; renameOver?: boolean } = {}): Promise<TestServer & { hostKey: string; hostPrivate: string }> {
   const root = await folder();
   const user = o.user ?? "feed", password = o.password ?? "secret";
   const host = o.hostKey ?? (utils.generateKeyPairSync("ed25519").private as string);
@@ -194,8 +220,15 @@ export async function sftpServer(o: { user?: string; password?: string; publicKe
         for (const e of await readdir(d.path)) names.push({ filename: e, longname: e, attrs: attrsOf(await stat(path.join(d.path, e))) });
         sftp.name(id, names);
       });
-      sftp.on("OPEN", async (id, p) => {
+      sftp.on("OPEN", async (id, p, flags) => {
         const t = inside(root, "/", p);
+        // opened for writing (an upload): the file is made empty in a folder that exists
+        if (flags & 0x02) {
+          const dirOk = t ? (await stat(path.dirname(t)).catch(() => null))?.isDirectory() : false;
+          if (!t || !dirOk) return sftp.status(id, NO_SUCH_FILE);
+          await writeFile(t, "");
+          return sftp.handle(id, newHandle({ kind: "file", path: t }));
+        }
         const st = t ? await stat(t).catch(() => null) : null;
         if (!st?.isFile()) return sftp.status(id, NO_SUCH_FILE);
         sftp.handle(id, newHandle({ kind: "file", path: t! }));
@@ -211,6 +244,28 @@ export async function sftpServer(o: { user?: string; password?: string; publicKe
         const all = await readFile(f.path);
         if (offset >= all.length) return sftp.status(id, EOF);
         sftp.data(id, all.subarray(offset, offset + length));
+      });
+      sftp.on("WRITE", async (id, h, offset, data) => {
+        const f = handle(h);
+        if (!f || f.kind !== "file") return sftp.status(id, FAILURE);
+        const fh = await open(f.path, "r+");
+        try { await fh.write(data, 0, data.length, offset); } finally { await fh.close(); }
+        sftp.status(id, OK);
+      });
+      sftp.on("FSETSTAT", (id) => sftp.status(id, OK));
+      sftp.on("SETSTAT", (id) => sftp.status(id, OK));
+      sftp.on("RENAME", async (id, from, to) => {
+        const [a, b] = [inside(root, "/", from), inside(root, "/", to)];
+        if (!a || !b || !(await stat(a).catch(() => null))) return sftp.status(id, NO_SUCH_FILE);
+        if (o.renameOver === false && (await stat(b).catch(() => null))) return sftp.status(id, FAILURE);
+        await rename(a, b);
+        sftp.status(id, OK);
+      });
+      sftp.on("REMOVE", async (id, p) => {
+        const t = inside(root, "/", p);
+        if (!t || !(await stat(t).catch(() => null))?.isFile()) return sftp.status(id, NO_SUCH_FILE);
+        await rm(t);
+        sftp.status(id, OK);
       });
       sftp.on("CLOSE", (id, h) => { handles.delete(h.readUInt32BE(0)); sftp.status(id, OK); });
     })));

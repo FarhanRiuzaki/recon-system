@@ -1,7 +1,7 @@
 import { EDIT_DRAFT_REASON, sampleLine } from "./report-text";
 import { FILE_LEGEND } from "./report-columns";
 import { describe, expect, it } from "vitest";
-import { datesText, dayText, finalText, generateProblem, openDatesNotice, refLabel, statusText } from "./report-text";
+import { datesText, dayText, deliveryAlert, finalText, generateProblem, notRunNotice, openDatesNotice, refLabel, statusText } from "./report-text";
 
 describe("labels and dates on screen (owner 26 Nov: no raw field names, the app's date format)", () => {
   const fields = new Map([["a:ext_ref", { label: "Reference" }]]);
@@ -36,6 +36,11 @@ describe("report text", () => {
     expect(generateProblem("2026-11-01", "2026-11-24")).toBeNull();
     expect(openDatesNotice(3)).toBe("3 of these dates aren't signed off yet: the report is marked Not final.");
     expect(openDatesNotice(1)).toBe("1 of these dates isn't signed off yet: the report is marked Not final.");
+    // the recon hasn't run: the dates by name (three at most), nothing when it ran for all
+    expect([deliveryAlert(0, 0), deliveryAlert(1, 1), deliveryAlert(3, 2)]).toEqual([null, "1 file couldn't be made at sign-off or sent.", "3 files of 2 reports couldn't be made at sign-off or sent."]);
+    expect(notRunNotice([])).toBeNull();
+    expect(notRunNotice(["2026-12-10"])).toBe(`The recon hasn't run for ${dayText("2026-12-10")} yet: the report will hold nothing for that date.`);
+    expect(notRunNotice(["2026-12-07", "2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11"])).toBe(`The recon hasn't run for ${dayText("2026-12-07")}, ${dayText("2026-12-08")}, ${dayText("2026-12-09")} and 2 more yet: the report will hold nothing for those dates.`);
     expect(openDatesNotice(0)).toBeNull();
   });
 });
@@ -48,7 +53,7 @@ describe("the Test's sample line", () => {
     expect(sampleLine({ status: "failed", error: "A PDF holds at most 5,000 rows." })).toEqual({ link: false, text: "The sample file failed: A PDF holds at most 5,000 rows." });
   });
   it("the Edit draft and progress copy say what they mean", () => {
-    expect(EDIT_DRAFT_REASON).toBe("Only a config maker of this space edits a report template's draft.");
+    expect(EDIT_DRAFT_REASON).toBe("Only a config maker of this space edits a report design's draft.");
     expect(JSON.stringify(FILE_LEGEND)).toContain("Being made; the bar shows how far it is.");
   });
 });

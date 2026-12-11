@@ -314,6 +314,8 @@ const LIST_CALL = /\buseTableQuery\s*[<(]/;
 const COLUMNS_MENU_ALLOWED: Record<string, string> = {
   [`${WEB}components/unmatch/unmatch-work.tsx`]: "the counterpart picker of the unmatch work (item page, Explain): five fixed columns to tick from, not a list to keep views of (audit B7)",
   [`${WEB}features/breaks/break-activity.tsx`]: "the unmatch item's Activity log zone: a quiet three-column trail, not a list page (audit B9)",
+  [`${WEB}features/reports/databases-panel.tsx`]: "the report databases: the second table of the Connections page, under the servers, which carry the page's saved views (one menu per page); it keeps its own column chooser",
+  [`${WEB}features/reports/sends-panel.tsx`]: "a report's Sends: the second table of the report's page, under its History, which carries the page's saved views (one menu per page); Sends keeps its own column chooser",
   [`${WEB}features/approvals/used-by.tsx`]: "the workflow page's Used by side panel: four fixed columns beside the editor, not a list to keep views of (audit W8)",
 };
 

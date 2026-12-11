@@ -36,8 +36,10 @@ describe("approvals inbox empty state", () => {
   });
 });
 
-describe("approvalHref for a report version", () => {
-  it("opens the report template's version page", () => {
-    expect(approvalHref("S", { ...R, kind: "report_version", id: "V", target: { id: "T", code: "x", name: "x" } } as never)).toBe("/spaces/S/reports/templates/T/versions/V?from=approvals");
+describe("approvalHref", () => {
+  it("a version opens its own review page and comes back here; a break's request opens the break", () => {
+    expect(approvalHref("S", { ...R, kind: "recon_version", id: "V", target: { id: "T", code: "x", name: "x" } })).toBe("/spaces/S/recons/T/versions/V?from=approvals");
+    expect(approvalHref("S", { ...R, kind: "source_version", id: "V", target: { id: "T", code: "x", name: "x" } })).toBe("/spaces/S/sources/T/versions/V?from=approvals");
+    expect(approvalHref("S", R)).toBe("/spaces/S/breaks/b1");
   });
 });

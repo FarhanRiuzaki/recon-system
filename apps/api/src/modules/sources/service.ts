@@ -529,6 +529,15 @@ export async function testLookupConnection(ctx: Ctx, id: string, b: LookupConnec
   return probe(ctx, { engine: b.engine, secret, options: b.options, typed: true, defaulted: null });
 }
 
+/**
+ * A database as typed on another module's screen (a report database, DEC-072 stage 4), tried as a source connection's
+ * test is: SELECT 1, the same sentences, the same log line (never the login or password) and the same 20 a minute per user.
+ */
+export async function testDatabase(ctx: Ctx, t: { engine: LookupEngine; secret: Secret; options: Target["options"] }): Promise<ConnectionTestDto> {
+  await limited(connectionTests, ctx);
+  return probe(ctx, { ...t, typed: true, defaulted: null });
+}
+
 /** Version `versionId` of source `s`; 404 when it is not one. */
 export async function versionOf(tx: InTx, s: SourceRow, versionId: string): Promise<VersionRow> {
   const [v] = await tx.select().from(sourceVersions).where(and(ofSource(s), eq(sourceVersions.id, versionId)));

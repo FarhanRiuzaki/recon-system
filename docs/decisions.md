@@ -1070,3 +1070,94 @@ Superadmin see every feed. The seven built-in roles hold it (`drizzle/0109_monit
 so an operations role can pull without creating sources or touching connections. Every role that held
 `source.connect` gets it (`drizzle/0110_source_pull.sql`). Rolling a pull back is `source.rollback_pull`, split the
 same way the same day (`drizzle/0111_source_rollback_pull.sql`).
+
+## DEC-072 — Reports: report designs without approval; renamed at any time, deleted while no report was made
+
+**Decision (owner, 11 Dec).** The Reports menu is being reshaped in four stages; this entry is stage 1.
+
+- **Names.** A report template is a **report design** on screen (tab "Report designs"); the Files tab is **Reports**.
+  Routes, tables and code keep `templates` / `files` (no route or table was renamed).
+- **No approval.** A design's version is active as soon as it is sent ("Activate version"). The `official` flag, the
+  status `waiting`, the approve / send back routes and the `report_version` kind of the approvals inbox are gone.
+  `drizzle/0112_report_no_approval.sql` turns a waiting version into a draft again and drops `official` from every
+  stored v2 design, in every space. `report.version.approve` / `.reject` stay in `ACTION_LABEL` only to name entries
+  written before.
+- **Full customer data** is a free choice of the design (Customer data: Masked / Full). Downloading a Full file still
+  takes `report.download_full`.
+- **Rename** at any time and in any state: `PATCH …/reports/templates/{id}` (`report.template.rename`); the name is no
+  part of a version, so no draft is needed.
+- **Delete** while no file was ever made from the design (a removed file counts; a Test's sample doesn't):
+  `DELETE …/reports/templates/{id}` (`report.template.delete`), its versions and samples with it. A design with files
+  is retired instead and stays as their record.
+
+**Agreed for the next stages (not built yet).** Reports become rows a person adds (a design, a name, Manual or
+Automatic), with a history of what was made and sent; Manual asks the date at download and warns when the recon hasn't
+run for it; Automatic makes and sends the file when its date is signed off (never after a run, no clock), to an SFTP /
+FTP connection of the space, retried on a passing failure (a limit), with Send again for Final files and an alert in
+the app when it fails, under a permission of its own; a design can look values up in another database (no match = the
+row stays, its looked-up columns empty); today's templates and files are deleted when stage 2 lands (owner).
+
+**Addendum, 11 Dec: stage 2 as built.**
+
+- **Reports are rows** (table `reports`, routes `…/reports/items`): a report design put to use under a name; one
+  design may have many. Add, rename and delete take `report.generate` (the same people who make a file). A report
+  whose files were made stays as their record (a removed file counts); one without files can be deleted. A design a
+  report uses can't be deleted, only retired.
+- **Download asks the dates** (≤ 92 days). `GET …/items/{id}/dates` says, per date, whether a real run that succeeded
+  covers it and whether it is signed off; the dialog warns ("The recon hasn't run for …", Not final) and refuses
+  nothing. The file is made by the worker; the dialog follows it and offers it when ready.
+- **History** = a report's own page: every file made for it (`report_files.report_id`), Final and Status filters.
+  The file version counts per report and dates.
+- **A run makes no file any more**: the after-run hook, the design's "Make it after every run / on request" switches
+  (`when`) and `report_files.run_id` are gone. Automatic files come with stage 3, at sign-off.
+- **Existing data deleted** (owner: "hapus aja yg existing"): `drizzle/0113_reports_rows.sql` deletes every report
+  design, version and file row in every space; the janitor then sweeps the files left on disk without a row.
+  `0114_report_files_no_run.sql` drops `run_id`. 0113 also lets a text (`txt`) file be stored: the format check
+  refused it before.
+
+**Addendum, 11 Dec: stage 3 as built (delivery).**
+
+- **Connections** (table `report_destinations`, tab Reports · Connections): the space's FTP / SFTP servers, registered
+  by who holds the new space permission **`report.deliver`** (Reports group; Space admin and Superadmin by
+  `drizzle/0115_report_delivery.sql`, other roles on the Roles page). No maker-checker (owner). The secret is encrypted
+  and never answered; an SFTP host key is confirmed at Test connection and pinned, as on an Import file feed. The form
+  is the one of an Import file feed's server (`apps/web/src/components/file-server/`); the client is still only
+  `modules/imports/file-server.ts`, which now uploads too.
+- **A report's delivery**: Manual (default), or **Automatic**: when a date is signed off (`queueAtSignOff`, called by
+  the engine's sign-off in its transaction), a file of that date is made for every Automatic report of the recon whose
+  design is active, and sent once ready to the report's connection and folder. Never after a run, never by the clock.
+  A date signed off before a report was set to Automatic is not sent by itself.
+- **Sends** (table `report_sends`, queue `reports.send`): the file is uploaded as `<name>.part` and renamed, replacing
+  a file of that name. A passing failure (no answer, refused, dropped) is tried again after 1, 5 and 15 minutes, then
+  given up; a lasting one (sign-in refused, another host key, TLS, the folder missing) fails at once. A failure keeps
+  one fixed sentence, never the server's words.
+- **Alert, in the app only** (owner): a file that couldn't be made at sign-off, or whose newest send failed, counts on
+  its report (`sendsFailed`), on the Reports page ("Show those reports") and on the report's page; it clears when the
+  file is made or sent again.
+- **Send again**: for a file that is ready and **Final**, by who holds `report.deliver`: the same stored file, to the
+  report's connection or another of the space; a new row in the report's sends; entry `report.send`.
+- Stage 4 follows below.
+
+**Addendum, 11 Dec: stage 4 as built (lookups in a design).**
+
+- **Report databases** (table `report_databases`, Reports · Connections, second panel): PostgreSQL or SQL Server
+  databases of the space, under a name, reusable by every design. Added, changed, tested and deleted by who holds
+  `source.connect` (who already connects the space to databases); the password is encrypted and never answered; the
+  server is shown only with `source.connect` or `source.lookup_servers`. A source's own lookup connections stay the
+  source's (one per lookup, spec 2026-12-01) and are not offered here: their password was given for that source.
+- **A design's lookups** (`spec.lookups`, at most 3; not on the daily recap): name, database, keys (fields of the row,
+  sent as `:keys`), one SELECT answering `k._k` and the columns named. Those columns are fields
+  `lookup:<name>.<column>`: columns, filters, groups, header lines and formulas (`lookup.<name>.<column>`) read them.
+  A column may be marked **customer data** and is then masked in a masked file.
+- **Who writes one** (owner, 11 Dec): changing a design's lookups takes `report.edit` **and** `source.lookup_servers`;
+  the rest of a design that holds lookups stays open to `report.edit` alone. Checked in `saveDraft` on the stored
+  version against the one sent.
+- **SELECT only**: the query passes the same check as a source's lookup (`checkLookupSelect`) at every save and at
+  activation, and the connector checks it again before every batch; PostgreSQL in a READ ONLY transaction, SQL Server
+  sent nothing but the SELECT. The DWH rule holds.
+- **Rows** (owner): no match, an empty key or a key value not of its type keeps the row with the lookup's fields
+  empty; of several answer rows for one key the first is used. The designer's preview says both as **notes**, which
+  never block Activate (a column's problem still does).
+- **Failure**: a query its database refuses fails the file at once, with the lookup named in one fixed sentence; a
+  database that doesn't answer fails the try and the queue makes the file again (`reports.make`, 2 more tries). In the
+  preview a lookup waits 5 s (the request holds a transaction); a file waits the lookup's own timeout (60 s unless set).

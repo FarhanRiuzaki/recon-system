@@ -1,31 +1,31 @@
-// The Files list (spec "Reports page"): a space's report files, newest first, filtered by recon, template, run,
-// Final / Not final, made by (a run or a user) and status. Never a Test's sample.
-import { stat } from "node:fs/promises";
+// A report's history (DEC-072): the space's report files, newest first, a report's with `report`, filtered by Final /
+// Not final and status. Never a Test's sample.
+import { rm, stat } from "node:fs/promises";
 import type { FacetsDto, Page } from "@starterkit/shared/contracts/common";
 import type { ReportFileDto, ReportFileListQuery } from "@starterkit/shared/contracts/reports";
-import { and, eq, inArray, isNotNull, isNull, type SQL, sql } from "drizzle-orm";
+import { and, eq, inArray, type SQL, sql } from "drizzle-orm";
 import { config } from "../../kernel/config";
 import type { InTx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
+import { spaceRoot } from "../../kernel/inbox-root";
 import { enqueue, QUEUES } from "../../kernel/jobs";
 import { countN, facetOf, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
 import { spaces } from "../spaces";
 import { fileDtos, fileOnDisk, listedFiles, reportsDirOf } from "./make";
-import { reportFiles, reportTemplates, reportVersions } from "./schema";
+import { reportFiles, reports, reportTemplates, reportVersions } from "./schema";
 
 type FileRow = typeof reportFiles.$inferSelect;
 import { inSpace } from "./service";
 
-export function fileWhere(spaceId: string, q: Omit<ReportFileListQuery, "page" | "pageSize">, except?: "final" | "status" | "madeBy"): SQL | undefined {
+export function fileWhere(spaceId: string, q: Omit<ReportFileListQuery, "page" | "pageSize">, except?: "final" | "status"): SQL | undefined {
   const pick = <T,>(k: string, v: T | undefined) => (k === except ? undefined : v);
   return and(
     listedFiles(spaceId),
-    q.recon ? eq(reportFiles.configId, q.recon) : undefined, q.template ? eq(reportFiles.templateId, q.template) : undefined, q.run ? eq(reportFiles.runId, q.run) : undefined,
+    q.report ? eq(reportFiles.reportId, q.report) : undefined,
     pick("final", q.final?.length === 1 ? eq(reportFiles.final, q.final[0] === "final") : undefined),
     pick("status", q.status?.length ? inArray(reportFiles.status, q.status) : undefined),
-    pick("madeBy", q.madeBy?.length === 1 ? (q.madeBy[0] === "run" ? isNotNull(reportFiles.runId) : isNull(reportFiles.runId)) : undefined),
   );
 }
 
@@ -40,17 +40,15 @@ export function filePage(ctx: Ctx, q: ReportFileListQuery): Promise<Page<ReportF
   });
 }
 
-/** GET …/reports/files/facets: files per Final / Not final, status and maker, each with the other filters applied. */
+/** GET …/reports/files/facets: files per Final / Not final and status, each with the other filter applied. */
 export function fileFacets(ctx: Ctx, q: Omit<ReportFileListQuery, "page" | "pageSize">): Promise<FacetsDto> {
   return inSpace(ctx, async (tx, spaceId) => {
     const final = sql<string>`case when ${reportFiles.final} then 'final' else 'not_final' end`;
-    const made = sql<string>`case when ${reportFiles.runId} is null then 'user' else 'run' end`;
-    const [f, s, m] = await Promise.all([
+    const [f, s] = await Promise.all([
       tx.select({ v: final, n: countN }).from(reportFiles).where(fileWhere(spaceId, q, "final")).groupBy(final),
       tx.select({ v: reportFiles.status, n: countN }).from(reportFiles).where(fileWhere(spaceId, q, "status")).groupBy(reportFiles.status),
-      tx.select({ v: made, n: countN }).from(reportFiles).where(fileWhere(spaceId, q, "madeBy")).groupBy(made),
     ]);
-    return { final: facetOf(f), status: facetOf(s), madeBy: facetOf(m) };
+    return { final: facetOf(f), status: facetOf(s) };
   });
 }
 
@@ -77,11 +75,11 @@ export async function downloadReport(ctx: Ctx, id: string, full: boolean): Promi
     if (f.status !== "ready") throw new ApiError("invalid_state", "This report isn't ready yet.");
     if ((f.masking === "full") !== full) throw new ApiError("forbidden", full ? "This report holds masked customer data: download it with Download." : "This report holds full customer data: a space admin, a reviewer or a config checker downloads it.");
     const [s] = await tx.select({ code: spaces.code }).from(spaces).where(eq(spaces.id, spaceId));
-    const [t] = await tx.select({ name: reportTemplates.name }).from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, f.templateId)));
+    const [t] = await tx.select({ name: reports.name }).from(reports).where(and(eq(reports.spaceId, spaceId), eq(reports.id, f.reportId!)));
     const [v] = await tx.select({ version: reportVersions.version }).from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), eq(reportVersions.id, f.versionId)));
     const dir = await reportsDirOf(config().INBOX_ROOTS, s!.code, false);
     if (!(await stat(fileOnDisk(dir, f)).catch(() => null))?.isFile()) throw new ApiError("invalid_state", "The report's file is missing on the server. Make it again.");
-    await recordActivity(tx, ctx, { action: "report.download", target: { type: "report", id: f.templateId, label: t?.name ?? "" }, after: { fileId: f.id, version: v?.version ?? null, from: f.fromDate, to: f.toDate, format: f.format, masking: f.masking, sha256: f.sha256 } });
+    await recordActivity(tx, ctx, { action: "report.download", target: { type: "report", id: f.reportId!, label: t?.name ?? "" }, after: { fileId: f.id, version: v?.version ?? null, from: f.fromDate, to: f.toDate, format: f.format, masking: f.masking, sha256: f.sha256 } });
     return { f, dir };
   });
   const p = fileOnDisk(dir, f);
@@ -96,8 +94,8 @@ export function retryFile(ctx: Ctx, id: string): Promise<ReportFileDto> {
     if (f.status !== "failed") throw new ApiError("invalid_state", "Only a report that failed can be made again.");
     const [row] = await tx.update(reportFiles).set({ status: "queued", progress: 0, error: null, updatedAt: sql`now()` }).where(eq(reportFiles.id, f.id)).returning() as [FileRow];
     await enqueue(QUEUES.reportsMake, { spaceId, fileId: f.id }, { key: `${f.id}:${Date.now()}`, tx });
-    const [t] = await tx.select({ name: reportTemplates.name }).from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, f.templateId)));
-    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: f.templateId, label: t?.name ?? "" }, after: { fileId: f.id, version: null, from: f.fromDate, to: f.toDate, format: f.format, masking: f.masking, runId: f.runId, retry: true } });
+    const [t] = await tx.select({ name: reports.name }).from(reports).where(and(eq(reports.spaceId, spaceId), eq(reports.id, f.reportId!)));
+    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: f.reportId!, label: t?.name ?? "" }, after: { fileId: f.id, version: null, from: f.fromDate, to: f.toDate, format: f.format, masking: f.masking, retry: true } });
     return (await fileDtos(tx, spaceId, [row]))[0]!;
   });
 }
@@ -122,4 +120,29 @@ export function sampleState(ctx: Ctx, id: string): Promise<{ status: string; err
     if (!f) throw notFound("sample");
     return f;
   });
+}
+
+/**
+ * DELETE …/templates/:id: the design and its versions, while no report uses it (a report keeps its design: that one is
+ * retired instead). Its row is locked first, as createReport locks it, so a report added at the same moment either is
+ * there to refuse this or finds no design. A Test's samples go with it, their files too.
+ */
+export async function deleteTemplate(ctx: Ctx, id: string): Promise<{ ok: true }> {
+  const gone = await inSpace(ctx, async (tx, spaceId) => {
+    const [t] = await tx.select().from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, id))).for("update");
+    if (!t) throw notFound("report design");
+    const [used] = await tx.select(one).from(reports).where(and(eq(reports.spaceId, spaceId), eq(reports.templateId, t.id))).limit(1);
+    if (used) throw new ApiError("invalid_state", "A report uses this report design. Retire it instead, or delete the report first.");
+    const files = await tx.select({ id: reportFiles.id, format: reportFiles.format }).from(reportFiles).where(and(eq(reportFiles.spaceId, spaceId), eq(reportFiles.templateId, t.id)));
+    const [s] = await tx.select({ code: spaces.code }).from(spaces).where(eq(spaces.id, spaceId));
+    await tx.delete(reportTemplates).where(eq(reportTemplates.id, t.id));
+    await recordActivity(tx, ctx, { action: "report.template.delete", target: { type: "report", id: t.id, label: t.name }, before: { name: t.name, configId: t.configId } });
+    return { samples: files, space: s?.code ?? "" };
+  });
+  // after the commit: the samples' files (the janitor's sweep only knows files that still have a row)
+  if (gone.samples.length && spaceRoot(config().INBOX_ROOTS, gone.space)) {
+    const dir = await reportsDirOf(config().INBOX_ROOTS, gone.space, true).catch(() => null);
+    if (dir) await Promise.all(gone.samples.map((f) => rm(fileOnDisk(dir, f), { force: true }).catch(() => undefined)));
+  }
+  return { ok: true as const };
 }

@@ -19,11 +19,12 @@ import { ProjectListQuery } from "@starterkit/shared/contracts/projects";
 import { ReconCategoryListQuery } from "@starterkit/shared/contracts/recon-categories";
 import { ReconActivityQuery, ReconListQuery, ReconRunItemQuery, ReconVersionListQuery, SignoffListQuery } from "@starterkit/shared/contracts/recon";
 import { IngestListQuery, RecordListQuery, SourceListQuery, SourceVersionListQuery } from "@starterkit/shared/contracts/sources";
-import { ReportFileListQuery, ReportTemplateListQuery } from "@starterkit/shared/contracts/reports";
+import { ReportDatabaseListQuery, ReportDestinationListQuery, ReportFileListQuery, ReportListQuery, ReportSendListQuery, ReportTemplateListQuery } from "@starterkit/shared/contracts/reports";
 import { SpaceMemberListQuery } from "@starterkit/shared/contracts/spaces";
 import { PermissionListQuery, RoleListQuery } from "@starterkit/shared/contracts/rbac";
 import { UserListQuery } from "@starterkit/shared/contracts/users";
-import { ACTION_RUNS, ACTIVITY, AUTH_LOG, activityEntry, CONNECTOR_CALLS, CONNECTOR_OPTIONS, connectorDetail, CONNECTORS, dashboardRead, ME_KEY, reconDashboardRead, MY_DEVICES, MY_SESSIONS, PERMISSIONS_TABLE, POSTING_GROUPS, postingGroup, projectDetail, PROJECTS, SPACE_MEMBERS, spaceDetail, spaceOptions, roleKey, roleOptions, reconCategoryOptions, roleUrl, ROLES, SUPERADMINS, sideSourceOptions, sourceActivity, sourceDetail, sourceFiles, sourcePullsFirst, sourceQuarantine, sourceRecords, SOURCES, sourceSnapshots, sourceSummary, sourceVersion, sourceVersions, type TableDef, userDetail as userDetailQuery, userDevices as userDevicesQuery, USERS, userSessions as userSessionsTable, userSpaces as userSpacesQuery, INBOX_FILES, inboxFolders, REPORT_FILES, REPORT_TEMPLATES, reportTemplate, reportVersions } from "@/lib/shared/queries";
+import { ACTION_RUNS, ACTIVITY, AUTH_LOG, activityEntry, CONNECTOR_CALLS, CONNECTOR_OPTIONS, connectorDetail, CONNECTORS, dashboardRead, ME_KEY, reconDashboardRead, MY_DEVICES, MY_SESSIONS, PERMISSIONS_TABLE, POSTING_GROUPS, postingGroup, projectDetail, PROJECTS, SPACE_MEMBERS, spaceDetail, spaceOptions, roleKey, roleOptions, reconCategoryOptions, roleUrl, ROLES, SUPERADMINS, sideSourceOptions, sourceActivity, sourceDetail, sourceFiles, sourcePullsFirst, sourceQuarantine, sourceRecords, SOURCES, sourceSnapshots, sourceSummary, sourceVersion, sourceVersions, type TableDef, userDetail as userDetailQuery, userDevices as userDevicesQuery, USERS, userSessions as userSessionsTable, userSpaces as userSpacesQuery, INBOX_FILES, inboxFolders } from "@/lib/shared/queries";
+import { REPORT_DATABASES, REPORT_FILES, REPORT_TEMPLATES, REPORT_DESTINATIONS, REPORT_SENDS, REPORTS, reportDeliverySummary, reportItem, reportTemplate, reportVersions } from "@/lib/shared/queries-reports";
 import { hostConnection, IMPORT_FEEDS, IMPORT_MONITOR_FEEDS, IMPORT_MONITOR_RECONS, monitorViewOf, importChecks, importFeed, importFeedMonitor, importHistory, type ImportLog, importLogOf, importMonitoring, importMonitorSections, importRuns, monthOf } from "@/lib/shared/queries-imports";
 import { APPROVALS, BREAKS, breakActivity, breakSummaryUrl, myApprovals, reconOpenSummary, reconReasons, breakCandidates, breakDetail, draftSimulations, reconActivity, reconDetail, reconRun, reconLastTick, reconLive, reconRunItems, reconRunsFirst, reconSignoffs, reconTrend, RECONS, spaceWorkflow, WORKFLOWS, reconVersion, reconVersions, spaceToday, RESULTS, resultColumns, resultCountsUrl, reconOptions, RECON_CATEGORIES } from "@/lib/shared/queries-recon";
 import { facetsRequest, readTable, tableRequest } from "@/lib/shared/table-state";
@@ -114,7 +115,13 @@ export const reads = {
   inboxFolders: (spaceId: string): Read => ({ key: inboxFolders(spaceId).key, path: inboxFolders(spaceId).url }),
   inboxFiles: (spaceId: string, folder: string, sp: URLSearchParams) => table(INBOX_FILES(spaceId, folder), sp, InboxFileListQuery),
   sources: (spaceId: string, sp: URLSearchParams) => table(SOURCES(spaceId), sp, SourceListQuery),
-  reportFiles: (spaceId: string, sp: URLSearchParams) => table(REPORT_FILES(spaceId), sp, ReportFileListQuery),
+  reportRows: (spaceId: string, sp: URLSearchParams) => table(REPORTS(spaceId), sp, ReportListQuery),
+  reportItem: (spaceId: string, id: string): Read => ({ key: reportItem(spaceId, id).key, path: reportItem(spaceId, id).url }),
+  reportDestinations: (spaceId: string, sp: URLSearchParams) => table(REPORT_DESTINATIONS(spaceId), sp, ReportDestinationListQuery),
+  reportDatabases: (spaceId: string, sp: URLSearchParams) => table(REPORT_DATABASES(spaceId), sp, ReportDatabaseListQuery),
+  reportSends: (spaceId: string, reportId: string, sp: URLSearchParams) => table(REPORT_SENDS(spaceId, reportId), sp, ReportSendListQuery),
+  reportDeliverySummary: (spaceId: string): Read => ({ key: reportDeliverySummary(spaceId).key, path: reportDeliverySummary(spaceId).url }),
+  reportFiles: (spaceId: string, reportId: string, sp: URLSearchParams) => table(REPORT_FILES(spaceId, reportId), sp, ReportFileListQuery),
   reportTemplates: (spaceId: string, sp: URLSearchParams) => table(REPORT_TEMPLATES(spaceId), sp, ReportTemplateListQuery),
   reportTemplate: (spaceId: string, id: string): Read => ({ key: reportTemplate(spaceId, id).key, path: reportTemplate(spaceId, id).url }),
   reportVersions: (spaceId: string, id: string): Read => ({ key: reportVersions(spaceId, id).key, path: reportVersions(spaceId, id).url }),

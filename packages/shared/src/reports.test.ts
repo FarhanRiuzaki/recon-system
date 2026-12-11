@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileNameOf, PDF_ROWS_MAX, REPORT_RANGE_MAX_DAYS, XLSX_ROWS_MAX } from "./reports";
+import { fileNameOf, folderProblem, PDF_ROWS_MAX, remotePathOf, REPORT_RANGE_MAX_DAYS, XLSX_ROWS_MAX } from "./reports";
 import { builtInCan, mayDo, type SpaceRole } from "./spaces";
 
 const t = { recon: "KSEI vs Core", template: "Daily recap", from: "2026-11-01", to: "2026-11-24" };
@@ -18,5 +18,18 @@ describe("report permissions", () => {
     expect(["space_admin", "reviewer", "config_checker", "operator", "config_maker", "viewer"].map((r) => mayDo(builtInCan(r as SpaceRole), "downloadFullReports"))).toEqual([true, true, true, false, false, false]);
     expect(mayDo(builtInCan("viewer"), "viewReports")).toBe(true);
     expect(mayDo(builtInCan("operator"), "editReports")).toBe(false);
+  });
+});
+
+describe("a report's folder on the server", () => {
+  it("empty is the home folder; a path of plain names passes, with or without a leading slash", () => {
+    for (const ok of ["", "/", "out", "/out/reports", "out/reports/"]) expect(folderProblem(ok)).toBeNull();
+  });
+  it("no way up, no empty name, no backslash or control character, 255 characters at most", () => {
+    for (const bad of ["..", "out/../etc", "out//x", "./out", "out\\x", "out\nx"]) expect(folderProblem(bad)).not.toBeNull();
+    expect(folderProblem("a".repeat(256))).toBe("A folder is at most 255 characters.");
+  });
+  it("the path a file goes to", () => {
+    expect([remotePathOf("", "a.csv"), remotePathOf("out/", "a.csv"), remotePathOf("/out", "a.csv"), remotePathOf("/", "a.csv")]).toEqual(["a.csv", "out/a.csv", "/out/a.csv", "/a.csv"]);
   });
 });

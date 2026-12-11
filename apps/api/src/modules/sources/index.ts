@@ -4,6 +4,6 @@
 // rows' worker handler (sourcesHandlers) and its janitor part (purgeCounts).
 export { sourcesController } from "./controller";
 export { purgeCounts, sourcesHandlers } from "./count";
-export { liveSources, pauseSource, readableSources } from "./service";
+export { liveSources, pauseSource, readableSources, testDatabase } from "./service";
 export { type DbSourceInput, publishedDbSources, tablesReadAnywhere } from "./tables";
 export { calendars, lookupConnections, sourceConnections, sourceCounts, sources, sourceShares, sourceVersions } from "./schema";

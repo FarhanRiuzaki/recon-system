@@ -6,10 +6,11 @@
 // preview is rendered by the API with the file's own code. A draft is edited by a config maker; any other version, or
 // anyone else, sees it read only.
 import { DndContext, type DragEndEvent, type DragMoveEvent, DragOverlay, type DragStartEvent, KeyboardSensor, PointerSensor, useSensor, useSensors } from "@dnd-kit/core";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useEffect, useEffectEvent, useMemo, useState } from "react";
 import type { ReportSpec, ReportVersionDto } from "@starterkit/shared/contracts/reports";
-import { type ReportFormat } from "@starterkit/shared/reports";
+import { REPORT_LOOKUPS_MAX, type ReportFormat } from "@starterkit/shared/reports";
 import { mayDo } from "@starterkit/shared/spaces";
 import { BRAND } from "@starterkit/shared/brand";
 import { BlockedButton, Failure, type ListedField, Notice, Panel, Segmented, TypeBadge } from "@starterkit/ui/ds";
@@ -31,11 +32,14 @@ import { DataPane, type DragItem, type Special } from "./data-pane";
 import { KEYBOARD_CODES, placement, pointerXOf } from "./drop-model";
 import { InspectorPane } from "./inspector-pane";
 import { type DropMark, ReportCanvas, type Selected } from "./report-canvas";
-import { EDIT_DRAFT_REASON, FORMAT_LABEL, sampleLine } from "./report-text";
+import { EDIT_DRAFT_REASON, FORMAT_LABEL, LOOKUP_REASON, sampleLine } from "./report-text";
+
+const LookupDialog = dynamic(() => import("./lookup-dialog").then((m) => m.LookupDialog), { ssr: false });
 import { serialSaver } from "./saver";
 import {
   addColumn, addGroup, columnOfField, draftProblem, history, type History, keyAction, moveColumn, removeColumn, replaceField, sendProblem, setFormat, specialColumn,
 } from "./spec-model";
+import { lookupGroups, lookupUses, putLookup, removeLookup } from "./lookup-model";
 import { reportsApi, reportsHref, useFields, usePreview, useSampleState, useSpaceCan, useTemplate, useTemplateActions } from "./use-reports";
 
 const SAVE_DELAY_MS = 800;
@@ -44,8 +48,11 @@ const yesterday = () => appDate(Date.now() - 86_400_000);
 /** The fields of the dataset as a map by ref (labels, types, customer data). */
 function useFieldMap(spaceId: string, templateId: string, spec: ReportSpec | null) {
   const q = useFields(spaceId, templateId, spec?.dataset ?? "results");
-  const map = useMemo(() => new Map((q.data?.groups ?? []).flatMap((g) => g.fields.map((f) => [f.ref, f as ListedField] as const))), [q.data]);
-  return { data: q.data, map };
+  // the recon's fields, then each lookup's columns (DEC-072 stage 4): the design's own, so they follow its edits at once
+  const lookups = spec?.lookups;
+  const data = useMemo(() => (q.data ? { groups: [...q.data.groups, ...lookupGroups({ lookups })] } : undefined), [q.data, lookups]);
+  const map = useMemo(() => new Map((data?.groups ?? []).flatMap((g) => g.fields.map((f) => [f.ref, f as ListedField] as const))), [data]);
+  return { data, own: q.data, map };
 }
 
 /** A stored version's design, read only: the preview of its date (a version page, the template's overview). */
@@ -68,8 +75,12 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
   const router = useRouter();
   const { template, versions } = useTemplate(spaceId, templateId);
   const act = useTemplateActions(spaceId, templateId);
-  const canEdit = mayDo(useSpaceCan(spaceId), "editReports");
-  const v = versions.data?.items.find((x) => (asked ? x.id === asked : x.status === "draft" || x.status === "waiting"));
+  const held = useSpaceCan(spaceId);
+  const canEdit = mayDo(held, "editReports");
+  // a lookup reads another database: changing one takes the permission to see a lookup's server too (owner 11 Dec)
+  const [lookupEdit, setLookupEdit] = useState<string | "new" | null>(null);
+  const [lookupGone, setLookupGone] = useState<string | null>(null);
+  const v = versions.data?.items.find((x) => (asked ? x.id === asked : x.status === "draft"));
   const versionId = v?.id ?? "";
   const readOnly = !v || v.status !== "draft" || !canEdit;
 
@@ -93,9 +104,10 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
   // saving: a moment after the last change, one save at a time (serialSaver), the latest last
   const [save, setSave] = useState<"saved" | "saving" | "failed">("saved");
   const [savedJson, setSavedJson] = useState("");
+  const [saveError, setSaveError] = useState<string | null>(null);
   const saver = useMemo(() => serialSaver<{ spec: ReportSpec; name: string }>(async (b) => {
     setSave("saving");
-    try { await act.save(versionId, { spec: b.spec, ...(b.name.trim() ? { name: b.name.trim() } : {}) }); setSavedJson(JSON.stringify(b)); setSave("saved"); } catch { setSave("failed"); }
+    try { await act.save(versionId, { spec: b.spec, ...(b.name.trim() ? { name: b.name.trim() } : {}) }); setSavedJson(JSON.stringify(b)); setSaveError(null); setSave("saved"); } catch (e) { setSaveError(errorText(e)); setSave("failed"); }
   }), [act, versionId]);
   const current = useMemo(() => (spec ? { spec, name: shownName } : null), [spec, shownName]);
   useEffect(() => {
@@ -185,39 +197,38 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
     try {
       await flush();
       const r = await act.submit(versionId);
-      toast(r.status === "active" ? "Sent: the version is active." : "Sent to a config checker for approval.");
+      toast(`Version ${r.version} is active.`);
       router.push(reportsHref(spaceId, `/templates/${encodeURIComponent(templateId)}`));
     } catch (e) { toast.error(errorText(e)); setBusy(false); }
   };
 
   // the five states: not found, failed (with retry), loading in the designer's shape, a version asked that isn't there
   const listHref = reportsHref(spaceId, "/templates");
-  if (template.error && isNotFound(template.error)) return <DetailNotFound title="Report template not found" noun="report template" list={{ href: listHref, label: "Report templates" }} />;
+  if (template.error && isNotFound(template.error)) return <DetailNotFound title="Report design not found" noun="report design" list={{ href: listHref, label: "Report designs" }} />;
   const failed = (!template.data && template.error) || (!versions.data && versions.error);
   if (failed) return (
     <div className="grid gap-section"><PageHeader title="Report design" trail={[{ label: "Reports", href: listHref }]} />
       <Panel><Failure title="Couldn't load the report design" error={failed} source={BRAND.name} onRetry={() => { void template.refetch(); void versions.refetch(); }} /></Panel></div>
   );
-  if (versions.data && !v) return <DetailNotFound title="No draft open" noun="report draft" list={{ href: reportsHref(spaceId, `/templates/${encodeURIComponent(templateId)}`), label: template.data?.name ?? "Report template" }} />;
+  if (versions.data && !v) return <DetailNotFound title="No draft open" noun="report draft" list={{ href: reportsHref(spaceId, `/templates/${encodeURIComponent(templateId)}`), label: template.data?.name ?? "Report design" }} />;
   if (!spec || !v || !template.data) return <LoadingShape sections={REPORT_DESIGNER_SHAPE} shown={skeleton} />;
   const blocked = sendProblem(spec) ?? (preview.data?.problems[0]?.message ?? null);
   const waiting = !readOnly ? draftProblem(spec) : null;
-  const saveLine = waiting ? <span className="text-degraded-ink">Not saved yet: {waiting}</span> : save === "saving" ? "Saving…" : save === "failed" ? <span className="text-down-ink">Not saved · <button type="button" className="underline" onClick={() => setSavedJson("")}>Retry</button></span> : "Saved";
+  const saveLine = waiting ? <span className="text-degraded-ink">Not saved yet: {waiting}</span> : save === "saving" ? "Saving…" : save === "failed" ? <span className="text-down-ink">Not saved{saveError ? `: ${saveError}` : ""} · <button type="button" className="underline" onClick={() => setSavedJson("")}>Retry</button></span> : "Saved";
   const idx = new Map((preview.data?.columns ?? []).map((c, i) => [c.id, i]));
   const firstRow = preview.data?.lines.find((l) => l.kind === "row");
   return (
     <div className="grid gap-section">
       <PageHeader title={`${shownName || template.data.name} · ${v.status === "draft" ? "draft" : "version"} ${v.version}`} crumb={`${v.status === "draft" ? "Draft" : "Version"} ${v.version}`}
         trail={[{ label: "Reports", href: reportsHref(spaceId, "/templates") }, { label: template.data.name, href: reportsHref(spaceId, `/templates/${encodeURIComponent(templateId)}`) }]}
-        description={<>{template.data.recon.name} · {readOnly ? (v.status === "waiting" ? "Waiting for approval: read only" : !canEdit ? EDIT_DRAFT_REASON : "Read only") : saveLine}</>}
+        description={<>{template.data.recon.name} · {readOnly ? (!canEdit ? EDIT_DRAFT_REASON : "Read only") : saveLine}</>}
         actions={readOnly ? undefined : <>
           <Button type="button" variant="ghost" size="sm" disabled={!hist?.past.length} onClick={undo} aria-keyshortcuts="Control+Z">Undo</Button>
           <Button type="button" variant="ghost" size="sm" disabled={!hist?.future.length} onClick={redo} aria-keyshortcuts="Control+Shift+Z">Redo</Button>
           <Button type="button" variant="secondary" onClick={() => void test()}>Test with real data</Button>
-          {blocked ? <BlockedButton reason={blocked}>Send report version</BlockedButton>
-            : <Button type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void submit()}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Send report version</Button>}
+          {blocked ? <BlockedButton reason={blocked}>Activate version</BlockedButton>
+            : <Button type="button" disabled={busy} aria-busy={busy || undefined} onClick={() => void submit()}>{busy && <Icon icon={SpinnerIcon} className="motion-safe:animate-spin" />}Activate version</Button>}
         </>} />
-      {v.note && <Notice tone="warn">Sent back: {v.note}</Notice>}
       {sampleId && <Notice tone={sample?.status === "failed" ? "warn" : "progress"} live>
         {line.link ? <a className="font-medium underline" href={reportsApi(spaceId, `/samples/${encodeURIComponent(sampleId)}`)} download>{line.text}</a> : line.text} (kept 24 hours)
       </Notice>}
@@ -229,7 +240,9 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
           <div className="min-w-0 xl:sticky xl:top-3">
             <DataPane open={dataOpen} onOpenChange={setDataOpen} dataset={spec.dataset} readOnly={readOnly} fields={fields.data} used={new Set(spec.columns.flatMap((c) => (c.content.kind === "field" ? [c.content.ref] : [])))}
               onDataset={(d) => change((s) => ({ ...s, dataset: d }), `Rows from ${d === "results" ? "results" : d === "items" ? "every item" : "the daily recap"}. Columns on fields that data lacks show empty.`)}
-              onAdd={(f) => addField(f)} onAddSpecial={(k) => addSpecial(k)} />
+              onAdd={(f) => addField(f)} onAddSpecial={(k) => addSpecial(k)}
+              lookups={{ list: spec.lookups ?? [], blocked: mayDo(held, "viewLookupServers") ? null : LOOKUP_REASON, full: (spec.lookups ?? []).length >= REPORT_LOOKUPS_MAX,
+                onEdit: (n) => setLookupEdit(n ?? "new"), onRemove: setLookupGone }} />
           </div>
           <Panel title="Report" description="The file as it will be, on real rows (customer data masked)." className="min-w-0"
             actions={<div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -251,6 +264,18 @@ export function DesignerPage({ spaceId, templateId, versionId: asked }: { spaceI
             </Panel>
           </div>
         </div>
+        {lookupEdit && (
+          <LookupDialog key={lookupEdit} spaceId={spaceId} saved={lookupEdit === "new" ? null : (spec.lookups ?? []).find((l) => l.name === lookupEdit) ?? null}
+            taken={(spec.lookups ?? []).map((l) => l.name).filter((n) => n !== lookupEdit)} fields={fields.own?.groups ?? []} addDatabase={mayDo(held, "connectSource")}
+            onClose={() => setLookupEdit(null)}
+            onSave={(l) => { const was = lookupEdit === "new" ? undefined : lookupEdit; change((s) => putLookup(s, l, was), was ? `Changed lookup “${l.name}”` : `Added lookup “${l.name}”. Its columns are in the Data pane.`); setLookupEdit(null); }} />
+        )}
+        {lookupGone && (
+          <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) setLookupGone(null); }} auditFields={false} reasons={[]} destructive title={`Remove lookup ${lookupGone}`}
+            description={lookupUses(spec, lookupGone) ? "The columns, filters, groups and header lines that read it are removed with it." : "Nothing in the design reads it yet."}
+            impact={[lookupUses(spec, lookupGone) === 1 ? "1 part of the design that reads it is removed." : `${lookupUses(spec, lookupGone)} parts of the design that read it are removed.`, "Undo brings it back while you stay on this page."]} actionLabel="Remove lookup"
+            onConfirm={async () => { const n = lookupGone; change((s) => removeLookup(s, n), `Removed lookup “${n}”`); select({ kind: "report" }); setLookupGone(null); }} />
+        )}
         {guard.leaving && (
           <LazyConfirmActionDialog open onOpenChange={(o) => { if (!o) guard.stay(); }} auditFields={false} reasons={[]} destructive title="Leave without saving"
             onCloseAutoFocus={(e) => { e.preventDefault(); guard.restoreFocus(); }}

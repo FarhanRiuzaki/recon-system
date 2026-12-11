@@ -24,6 +24,7 @@ export const QUEUES = {
   reconStats: "recon.stats",
   integrationsAction: "integrations.action",
   reportsMake: "reports.make",
+  reportsSend: "reports.send",
   importsBeat: "imports.beat",
   importsRun: "imports.run",
   sourcesCount: "sources.count",
@@ -35,6 +36,8 @@ export const CONCURRENCY: Record<QueueName, number> = {
   "ingest.schedule": 1, "ingest.pull": 4, "ingest.file": 2, "ingest.snapshot": 2, "maintenance.partitions": 1, "recon.schedule": 1, "recon.tick": 4, "recon.daily": 2, "recon.heavy": 1, "breaks.sla": 1, "recon.stats": 2, "integrations.action": 4,
   // one report at a time per worker: a PDF launches Chromium (DEC-060; tibsdev: at most 2 heavy jobs)
   "reports.make": 1,
+  // a file to an FTP / SFTP server (DEC-072): a few servers side by side; one send of a file at a time (keyed by the send)
+  "reports.send": 2,
   "imports.beat": 1,
   // one run per feed at a time (stately, keyed by the feed); a few feeds side by side
   "imports.run": 2,
@@ -52,7 +55,7 @@ export const WORKER_GROUPS = {
   files: ["imports.run", "imports.beat", "ingest.file"],
   recon: ["recon.schedule", "recon.tick", "recon.daily", "recon.heavy", "breaks.sla", "recon.stats"],
   ingest: ["ingest.schedule", "ingest.pull", "ingest.snapshot", "sources.count"],
-  misc: ["reports.make", "integrations.action", "maintenance.partitions"],
+  misc: ["reports.make", "reports.send", "integrations.action", "maintenance.partitions"],
 } as const satisfies Record<string, readonly QueueName[]>;
 /** The most jobs of one queue a worker may be told to run at once (WORKER_CONCURRENCY). */
 export const WORKER_CONCURRENCY_MAX = 32;
@@ -114,6 +117,8 @@ export const QUEUE_OPTIONS: Record<QueueName, QueueOptions> = {
   "integrations.action": { heartbeatSeconds: 30, expireInSeconds: 300, retryLimit: 0 },
   // a file of up to 92 days of results (DEC-060); retried twice, the file row keeps one result
   "reports.make": { heartbeatSeconds: 30, expireInSeconds: 3600, retryLimit: 2 },
+  // one upload; never retried by the queue: the send row counts its own tries and queues the next (REPORT_SEND_RETRY_MINUTES)
+  "reports.send": { heartbeatSeconds: 30, expireInSeconds: 1800, retryLimit: 0 },
   // the Import section's worker minute: one upsert; a missed one is not worth a retry, the next minute writes again
   "imports.beat": { heartbeatSeconds: 30, expireInSeconds: 60, retryLimit: 0 },
   // a feed's run: its pending dates, about a second each (import-host); never retried: the next run time takes what is

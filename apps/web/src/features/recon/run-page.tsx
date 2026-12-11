@@ -1,6 +1,6 @@
 "use client";
 
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import dynamic from "next/dynamic";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -18,10 +18,9 @@ import { DetailNotFound } from "@/components/detail-not-found";
 import { LoadingShape } from "@/components/route-skeleton";
 import { SavedViewsMenu } from "@/components/saved-views-menu";
 import { PageHeader } from "@/components/shell/page-header";
-import { api, errorText, isNotFound } from "@/lib/client/api";
+import { errorText, isNotFound } from "@/lib/client/api";
 import { useTableQuery } from "@/lib/client/use-table-query";
 import { reconRunItems, type RunItemFilters } from "@/lib/shared/queries-recon";
-import { reportFilesOfRun } from "@/lib/shared/queries";
 import { amountText, breakCounts, type ByHandPart, byHandParts, breakLabel, breakPair, breaksOf, breaksText, dayPasses, differenceText, isLive, pairDifference, rangeText, readIn, reasonOptions, runCurrency, runDays, scopeCaption } from "./run-model";
 import { RunSummary } from "./run-summary";
 import { CARRIED, carriedDay, dayLabel, dayTilesOf, strayDatePatch, tileOption } from "./run-days";
@@ -168,7 +167,6 @@ export function ReconRunPage({ spaceId, id, runId }: { spaceId: string; id: stri
       {byHand.kept && <ByHandNotice spaceId={spaceId} part={byHand.kept} warn />}
       {byHand.changed && <ByHandNotice spaceId={spaceId} part={byHand.changed} warn />}
       {byHand.signedOff && <Notice>{byHand.signedOff}</Notice>}
-      <RunReports spaceId={spaceId} runId={runId} />
       {t.staleError && <Notice tone="warn" live>Couldn&apos;t refresh the items; showing the rows loaded before. {errorText(t.staleError)}</Notice>}
       <Panel flush icon={NetworkIcon} title="Results per pass"
         description={run.mode === "simulation" ? "Not stored: a real run makes these unmatch at once." : undefined}
@@ -296,18 +294,6 @@ function useColumns(s: RunItemFilters, labels: readonly [string, string], ccy: s
     }
     return [ref, sideCol, date, ...amount];
   }, [pairs, s.status, labels, ccy, unit]);
-}
-
-/** The report files this run made (DEC-060): a line with their count and a link to them, nothing when none. */
-function RunReports({ spaceId, runId }: { spaceId: string; runId: string }) {
-  const q = reportFilesOfRun(spaceId, runId);
-  const n = useQuery({ queryKey: q.key, queryFn: () => api<{ total: number }>(q.url) }).data?.total ?? 0;
-  if (!n) return null;
-  return (
-    <p className="text-body-sm text-fg-2">
-      <Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports?run=${encodeURIComponent(runId)}`}>Reports made by this run ({n})</Link>
-    </p>
-  );
 }
 
 /** A part of the run log on matches made by hand or forced (byHandParts): its sentence, then each match's item to open. */

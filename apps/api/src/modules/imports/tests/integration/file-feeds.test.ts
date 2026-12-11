@@ -487,7 +487,7 @@ describe("limits", () => {
       return {
         hostKey: null,
         list: () => new Promise((_, fail) => { hang = fail; }),
-        stat: async () => ({ size: 0, modifiedAt: null }), download: async () => 0, head: async () => ({ bytes: new Uint8Array(0), complete: true }),
+        stat: async () => ({ size: 0, modifiedAt: null }), download: async () => 0, upload: async () => 0, head: async () => ({ bytes: new Uint8Array(0), complete: true }),
         close: async () => { closed += 1; hang(new Error("closed")); },
       };
     };

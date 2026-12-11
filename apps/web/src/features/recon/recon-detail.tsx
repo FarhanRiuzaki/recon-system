@@ -102,12 +102,12 @@ export function ReconDetail({ spaceId, id, tab }: { spaceId: string; id: string;
       {tab === "overview" ? <ReconOverview spaceId={spaceId} id={id} r={r} runner={runner} configHref={tabHref("configuration")} />
         : tab === "posting" ? <PostingGroups spaceId={spaceId} id={id} />
         : tab === "reports" ? (
-          // the report generator's (DEC-060): this recon's templates and files live in Reports; the tab leads there
-          <Panel title="Reports" description="Report files of this recon, made after its runs or on request, and the templates they are made from.">
+          // the report generator's (DEC-060): this recon's report designs and reports live in Reports; the tab leads there
+          <Panel title="Reports" description="Reports of this recon, downloaded for the dates you pick, and the report designs they are made from.">
             <ul className="grid gap-2 text-body-sm">
-              <li><Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports?recon=${encodeURIComponent(id)}`}>See this recon&apos;s report files</Link></li>
-              <li><Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports/templates?recon=${encodeURIComponent(id)}`}>See its report templates</Link></li>
-              <li><Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports/templates/new?recon=${encodeURIComponent(id)}`}>New report template</Link></li>
+              <li><Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports?recon=${encodeURIComponent(id)}`}>See this recon&apos;s reports</Link></li>
+              <li><Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports/templates?recon=${encodeURIComponent(id)}`}>See its report designs</Link></li>
+              <li><Link className="text-primary hover:underline" href={`/spaces/${encodeURIComponent(spaceId)}/reports/templates/new?recon=${encodeURIComponent(id)}`}>New report design</Link></li>
             </ul>
           </Panel>
         )

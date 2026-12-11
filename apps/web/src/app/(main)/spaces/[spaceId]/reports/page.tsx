@@ -12,12 +12,12 @@ export async function generateMetadata({ params }: { params: Params }): Promise<
   return guardedTitle(space?.roles.length ? `Reports · ${space.name}` : "Page not found");
 }
 
-/** The space's report files, the first page prefetched. */
+/** The space's reports, the first page prefetched. */
 export default async function Page({ params, searchParams }: { params: Params; searchParams: Promise<SearchParams> }) {
   await requirePagePermission(null);
   const { spaceId } = await params;
   const space = await openSpace(spaceId);
   if (!space?.roles.length) notFound();
   const sp = toSearch(await searchParams);
-  return <Prefetch reads={[reads.space(spaceId), reads.reportFiles(spaceId, sp)]}><ReportsPage spaceId={spaceId} /></Prefetch>;
+  return <Prefetch reads={[reads.space(spaceId), reads.reportRows(spaceId, sp), reads.reportDeliverySummary(spaceId)]}><ReportsPage spaceId={spaceId} /></Prefetch>;
 }

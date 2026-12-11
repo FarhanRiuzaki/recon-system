@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import * as q from "./queries";
 import * as qi from "./queries-imports";
 import * as qr from "./queries-recon";
+import * as qp from "./queries-reports";
 import { readTable, tableRequest } from "./table-state";
 
 /**
@@ -14,8 +15,8 @@ const MODULES = readdirSync(path.resolve(import.meta.dirname, "../../../../api/s
   .filter((d) => d.isDirectory()).map((d) => d.name);
 
 describe("query keys: one scheme", () => {
-  it("every key and table key exported by queries.ts, queries-recon.ts and queries-imports.ts starts with a module name", () => {
-    const firsts = [...Object.entries(q), ...Object.entries(qr), ...Object.entries(qi)].flatMap(([name, v]): [string, unknown][] => {
+  it("every key and table key exported by queries.ts, queries-recon.ts, queries-imports.ts and queries-reports.ts starts with a module name", () => {
+    const firsts = [...Object.entries(q), ...Object.entries(qr), ...Object.entries(qi), ...Object.entries(qp)].flatMap(([name, v]): [string, unknown][] => {
       if (Array.isArray(v)) return name.endsWith("_KEY") ? [[name, v[0]]] : [];
       if (v && typeof v === "object" && "key" in v) return [[name, Array.isArray(v.key) ? v.key[0] : v.key]];
       if (typeof v === "function" && v.length === 1) {

@@ -12,6 +12,8 @@ import { db } from "../../../../kernel/db";
 import { ensureMonthPartitions } from "../../../../kernel/partitions";
 import { activity } from "../../../audit";
 import { records } from "../../../ingest";
+import { emptySpec } from "@starterkit/shared/report-spec";
+import { reportDestinations, reportFiles, reports, reportTemplates, reportVersions } from "../../../reports";
 import { spaceMembers, spaces } from "../../../spaces";
 import { users } from "../../../users";
 import { reconDayStats, reconDays, reconItems } from "../../schema";
@@ -88,6 +90,21 @@ describe("day sign-off: prepared by one lead, signed by another; a signed day is
     const frozen = await call("POST", path(I.a1, "/close"), { token: t.op, body: { resolution: "NO_ACTION", note: "x" } });
     expect([frozen.status, await code(frozen)]).toEqual([409, "day_closed"]);
     expect(await code(await call("POST", path(I.a1, "/request"), { token: t.op, body: { kind: "write_off", note: "x" } }))).toBe("day_closed");
+  });
+
+  it("the sign-off, not the prepare, queues a file of the date for the recon's Automatic reports (DEC-072); a Manual one gets none", async () => {
+    const [tpl, ver, dest, auto, manual] = [1, 2, 3, 4, 5].map(() => Bun.randomUUIDv7());
+    await db.insert(reportTemplates).values({ id: tpl!, spaceId: A, configId: cfg, name: "Daily" });
+    await db.insert(reportVersions).values({ id: ver!, spaceId: A, templateId: tpl!, version: 1, status: "active", spec: emptySpec() });
+    await db.insert(reportDestinations).values({ id: dest!, spaceId: A, name: "Bank", engine: "sftp", options: {}, secretEnc: "v1:x" });
+    await db.insert(reports).values([
+      { id: auto!, spaceId: A, templateId: tpl!, name: "To the bank", mode: "automatic", destinationId: dest!, folder: "out" },
+      { id: manual!, spaceId: A, templateId: tpl!, name: "On request" },
+    ]);
+    await so("prepare", t.rev);
+    expect(await db.select().from(reportFiles)).toEqual([]);
+    expect((await so("sign", t.op2)).status).toBe(200);
+    expect((await db.select().from(reportFiles)).map((f) => [f.reportId, f.auto, f.status, f.fromDate, f.toDate, f.askedBy])).toEqual([[auto!, true, "queued", D, D, null]]);
   });
 
   it("signing waits for nothing: while a run of the recon or an ingest step of its source works, it is refused with why", async () => {

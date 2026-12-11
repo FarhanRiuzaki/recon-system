@@ -54,14 +54,10 @@
               "pdf"
             ]
           },
-          "official": {
-            "type": "boolean"
-          },
           "status": {
             "type": "string",
             "enum": [
               "draft",
-              "waiting",
               "active",
               "retired"
             ]
@@ -101,6 +97,9 @@
               "string",
               "null"
             ]
+          },
+          "inUse": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -110,12 +109,12 @@
           "name",
           "dataset",
           "format",
-          "official",
           "status",
           "activeVersion",
           "draftVersionId",
           "lastFileAt",
-          "retiredAt"
+          "retiredAt",
+          "inUse"
         ],
         "additionalProperties": false
       }

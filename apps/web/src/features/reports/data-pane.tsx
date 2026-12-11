@@ -6,9 +6,9 @@
 import { useDraggable } from "@dnd-kit/core";
 import type { ReactNode } from "react";
 import { useState } from "react";
-import type { ReportFieldsDto } from "@starterkit/shared/contracts/reports";
+import type { ReportFieldsDto, ReportLookup } from "@starterkit/shared/contracts/reports";
 import type { ReportDataset } from "@starterkit/shared/reports";
-import { Field, FieldList, type ListedField, Panel, TypeBadge } from "@starterkit/ui/ds";
+import { ActionMenu, BlockedButton, Field, FieldList, type ListedField, Panel, TypeBadge } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { AddIcon } from "@starterkit/ui/ui/icons";
@@ -27,9 +27,11 @@ function Draggable({ id, item, children, disabled }: { id: string; item: DragIte
   return <div ref={setNodeRef} {...attributes} {...listeners} aria-roledescription="draggable field" className={isDragging ? "opacity-40" : "cursor-grab active:cursor-grabbing"}>{children}</div>;
 }
 
-export function DataPane({ dataset, onDataset, fields, used, onAdd, onAddSpecial, readOnly, open, onOpenChange }: {
+export function DataPane({ dataset, onDataset, fields, used, onAdd, onAddSpecial, readOnly, open, onOpenChange, lookups }: {
   open: boolean; onOpenChange: (open: boolean) => void; dataset: ReportDataset; onDataset: (d: ReportDataset) => void; fields: ReportFieldsDto | undefined; used: Set<string>;
   onAdd: (f: ListedField) => void; onAddSpecial: (k: Special) => void; readOnly: boolean;
+  /** The design's lookups (their columns are among `fields`): `blocked` = why this person can't change them; `max` reached hides Add. */
+  lookups: { list: readonly ReportLookup[]; blocked: string | null; full: boolean; onEdit: (name: string | null) => void; onRemove: (name: string) => void };
 }) {
   const [q, setQ] = useState("");
   const groups = (fields?.groups ?? []).map((g) => ({ label: g.label, fields: g.fields.map((f): ListedField => ({ ...f, used: used.has(f.ref) })) }));
@@ -45,6 +47,25 @@ export function DataPane({ dataset, onDataset, fields, used, onAdd, onAddSpecial
         <FieldList groups={groups} query={q} onQuery={setQ} onAdd={(ref) => { const f = byRef.get(ref); if (f && !readOnly) onAdd(f); }}
           wrap={(f, row) => <Draggable id={`field:${f.ref}`} item={{ kind: "field", field: f }} disabled={readOnly}>{row}</Draggable>} />
       ) : <div className="grid gap-2"><Skeleton className="h-8" /><Skeleton className="h-8" /><Skeleton className="h-8" /></div>}
+      {dataset !== "recap" && (lookups.list.length > 0 || !readOnly) && (
+        <section className="grid min-w-0 grid-cols-1 gap-1">
+          <h3 className="mt-2 px-1 text-caption font-semibold tracking-wide text-fg-3 uppercase">Lookups</h3>
+          <p className="px-1 text-caption text-fg-3">Values from another database, joined to each row by a key.</p>
+          {lookups.list.map((l) => (
+            <div key={l.name} className="flex min-h-8 items-center gap-2 rounded-sm border border-line px-2 py-1">
+              <span className="min-w-0 flex-1"><span className="block truncate font-mono text-mono text-fg">{l.name}</span><span className="block text-caption text-fg-3">{l.columns.length === 1 ? "1 column" : `${l.columns.length} columns`}</span></span>
+              {!readOnly && <ActionMenu label={`Actions for lookup ${l.name}`} unavailableReason={lookups.blocked ?? undefined} actions={[
+                { id: "edit", label: "Edit lookup", onSelect: () => lookups.onEdit(l.name) },
+                { id: "remove", label: "Remove lookup", destructive: true, onSelect: () => lookups.onRemove(l.name) },
+              ]} />}
+            </div>
+          ))}
+          {!readOnly && !lookups.full && <div>
+            {lookups.blocked ? <BlockedButton variant="create" size="sm" reason={lookups.blocked}><Icon icon={AddIcon} className="size-3.5" />Add lookup</BlockedButton>
+              : <Button type="button" variant="create" size="sm" onClick={() => lookups.onEdit(null)}><Icon icon={AddIcon} className="size-3.5" />Add lookup</Button>}
+          </div>}
+        </section>
+      )}
       {dataset !== "recap" && (
         <section className="grid min-w-0 grid-cols-1 gap-0.5">
           <h3 className="mt-2 px-1 text-caption font-semibold tracking-wide text-fg-3 uppercase">Build your own</h3>

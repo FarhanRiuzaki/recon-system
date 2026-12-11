@@ -24,7 +24,7 @@ export const DEFAULT_PREFS: Prefs = { sidebar: "expanded", density: "comfortable
 export const VIEW_PAGES = [
   "/users", "/roles", "/permissions", "/audit/activity", "/audit/auth", "/projects", "/spaces/[spaceId]/members", "/spaces/[spaceId]/sources",
   "/spaces/[spaceId]/sources/[sourceId]", "/spaces/[spaceId]/recons", "/spaces/[spaceId]/recons/[configId]", "/spaces/[spaceId]/approvals", "/spaces/[spaceId]/breaks", "/spaces/[spaceId]/breaks/[itemId]",
-  "/spaces/[spaceId]/recons/[configId]/runs/[runId]", "/spaces/[spaceId]/recons/[configId]/versions/[versionId]", "/spaces/[spaceId]/workflows", "/spaces/[spaceId]/workflows/[id]", "/integrations", "/integrations/calls", "/spaces/[spaceId]/posting", "/spaces/[spaceId]/results", "/spaces/[spaceId]/inbox", "/spaces/[spaceId]/reports", "/spaces/[spaceId]/reports/templates",
+  "/spaces/[spaceId]/recons/[configId]/runs/[runId]", "/spaces/[spaceId]/recons/[configId]/versions/[versionId]", "/spaces/[spaceId]/workflows", "/spaces/[spaceId]/workflows/[id]", "/integrations", "/integrations/calls", "/spaces/[spaceId]/posting", "/spaces/[spaceId]/results", "/spaces/[spaceId]/inbox", "/spaces/[spaceId]/reports", "/spaces/[spaceId]/reports/[reportId]", "/spaces/[spaceId]/reports/connections", "/spaces/[spaceId]/reports/templates",
   "/imports/monitoring", "/imports/monitoring/[feedId]", "/imports/feeds", "/recon-categories",
 ] as const;
 export type ViewPage = (typeof VIEW_PAGES)[number];

@@ -32,18 +32,38 @@ export function generateProblem(from: string, to: string): string | null {
   if (days(from, to) > REPORT_RANGE_MAX_DAYS) return `A report covers at most ${REPORT_RANGE_MAX_DAYS} days. Pick a shorter range.`;
   return null;
 }
+/** The dialog's warning when the recon hasn't run for some dates of the range: the first three by name, then how many more. */
+export function notRunNotice(dates: readonly string[]): string | null {
+  if (!dates.length) return null;
+  const named = dates.slice(0, 3).map(dayText).join(", ");
+  const more = dates.length > 3 ? ` and ${dates.length - 3} more` : "";
+  return `The recon hasn't run for ${named}${more} yet: the report will hold nothing for ${dates.length === 1 ? "that date" : "those dates"}.`;
+}
 /** The dialog's notice when some dates of the range aren't signed off. */
 export const openDatesNotice = (n: number) => (n <= 0 ? null : `${n} of these dates ${n === 1 ? "isn't" : "aren't"} signed off yet: the report is marked Not final.`);
 
-export const NEW_TEMPLATE_REASON = "Only a config maker of this space creates report templates.";
+export const DATABASE_REASON = "Adding a database takes the permission to connect this space to a database.";
+export const LOOKUP_REASON = "A lookup reads another database: changing one takes the permission to see a lookup's server.";
+export const DELIVER_REASON = "Setting up delivery takes the permission to deliver reports.";
+/** A send's state in words: waiting says when it tries again. */
+export const SEND_STATUS_LABEL = { queued: "Waiting", sending: "Sending", sent: "Sent", failed: "Failed" } as const;
+/** The alert of files that need someone: "1 file couldn't be made or sent", "3 files of 2 reports …". */
+export function deliveryAlert(failed: number, reports: number): string | null {
+  if (!failed) return null;
+  const files = failed === 1 ? "1 file" : `${failed} files`;
+  return `${files}${reports > 1 ? ` of ${reports} reports` : ""} couldn't be made at sign-off or sent.`;
+}
+export const NO_DESIGN_REASON = "Activate a report design first: Report designs, then activate a draft.";
+export const ADD_REPORT_REASON = "Only a space admin, config maker, operator or reviewer adds a report.";
+export const NEW_TEMPLATE_REASON = "Only a config maker of this space creates report designs.";
 export const DATASET_TEXT = { results: "Results", items: "Every item", recap: "Daily recap" } as const;
 export const FORMAT_LABEL = { csv: "CSV", xlsx: "Excel", txt: "Text (fixed width)", pdf: "PDF" } as const;
-export const TEMPLATE_STATUS_LABEL = { draft: "Draft", waiting: "Waiting approval", active: "Active", retired: "Retired" } as const;
+export const TEMPLATE_STATUS_LABEL = { draft: "Draft", active: "Active", retired: "Retired" } as const;
 
-/** A template version's state, the same words on the template page and the version page. */
-export const VERSION_STATUS_LABEL = { draft: "Draft", waiting: "Waiting for approval", active: "Active", superseded: "Superseded" } as const;
+/** A design version's state, the same words on the design's page and the version page. */
+export const VERSION_STATUS_LABEL = { draft: "Draft", active: "Active", superseded: "Superseded" } as const;
 
-export const EDIT_DRAFT_REASON = "Only a config maker of this space edits a report template's draft.";
+export const EDIT_DRAFT_REASON = "Only a config maker of this space edits a report design's draft.";
 
 /** The Test's sample file line: a link once the worker made it, else what it is doing. */
 export function sampleLine(s: { status: string; error: string | null } | undefined): { link: boolean; text: string } {

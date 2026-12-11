@@ -19,7 +19,7 @@ export { readRows } from "./read";
 export { decodeStream } from "./decode";
 export { type ColumnProfile, profile } from "./profile";
 export { previewRows, previewSample, previewStream } from "./preview";
-export { type LookupConnection, lookupFailed, lookupRunner, type LookupRunner } from "./lookup";
+export { keyOutOfRange, type LookupConnection, lookupFailed, lookupRunner, type LookupRunner, lookupTimeoutText } from "./lookup";
 export { type PullRefusals, pullRefusals, type PullWindow } from "./refusals";
 export { quarantineRows, rawRows, records, sourceCursors, sourceDeliveries, sourceFiles, sourcePulls, sourceSnapshots } from "./schema";
 export { deadlineOn, type DeliveryTally, endOfDay, previousBusinessDay, todayIn } from "./rules";

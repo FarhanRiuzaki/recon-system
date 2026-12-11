@@ -20,14 +20,13 @@ export function columnFor(id: string, ref: string, header: string): ReportColumn
   };
 }
 
-/** A new template's design: the recon's results, no column yet, every section on, CSV, masked, on request. */
+/** A new design: the recon's results, no column yet, every section on, CSV, masked. */
 export function emptySpec(): ReportSpec {
   return {
     v: 2, dataset: "results", rows: { filters: [] }, columns: [], groups: [], summaryOnly: false,
     totals: { on: true, perGroup: true, columns: {} },
     sections: { title: { on: true, text: "{template}" }, header: { on: true, lines: [] }, columnHeaders: true, footer: { on: true, stamp: true, pageNumbers: true, text: "" } },
     output: { format: "csv", fileName: "{recon}_{date}", masking: "masked", csv: { delimiter: ",", quote: "auto" }, lineEnding: "crlf", encoding: "utf8", groupLines: false },
-    when: { afterRun: false, onRequest: true }, official: false,
   };
 }
 
@@ -58,7 +57,6 @@ export function fromV1(s: ReportSpecV1): ReportSpec {
       footer: { on: s.output.format === "pdf", stamp: true, pageNumbers: true, text: "" },
     },
     output: { ...e.output, format: s.output.format, fileName: s.output.fileName, masking: s.output.masking, groupLines: s.kind === "grouped" },
-    when: { ...s.when }, official: s.official,
   };
 }
 

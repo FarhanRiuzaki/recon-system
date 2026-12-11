@@ -45,7 +45,7 @@ const draft = (spec: ReportSpec, token = mk) => call("POST", `${base()}/template
 
 describe("preview", () => {
   it("renders the unsaved design: formatted cells, formulas, accounts masked even when the design shows them in full", async () => {
-    const spec: ReportSpec = { ...V.spec, official: true, totals: { on: false, perGroup: false, columns: {} },
+    const spec: ReportSpec = { ...V.spec, totals: { on: false, perGroup: false, columns: {} },
       output: { ...V.spec.output, masking: "full" },
       columns: [columnFor("c1", "a:ext_ref", "Ref"), columnFor("c2", "a:account_ref", "Account"), { ...columnFor("c3", "a:amount_minor", "Half"), content: { kind: "formula", cel: "a.amount_minor / 2.0" } }] };
     const p = await json<Preview>(draft(spec));

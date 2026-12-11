@@ -752,7 +752,7 @@ export type ImportActionDto = z.infer<typeof ImportActionDto>;
 // ---- A file feed's server (spec 2026-12-01 §4): one connection per feed, FTP or SFTP. Its password or private key is
 // encrypted with DATA_ENCRYPTION_KEY and never answered; an SFTP server's host key is pinned when the user confirms it.
 
-const fileConnectionFields = {
+export const fileConnectionFields = {
   engine: z.enum(FILE_ENGINES),
   host: z.string().trim().min(1).max(255),
   port: z.number().int().min(1).max(65535),
@@ -763,14 +763,14 @@ const fileConnectionFields = {
   auth: z.enum(["password", "key"]),
   connectTimeoutSeconds: z.number().int().min(1).max(120),
 };
-const fileSecrets = {
+export const fileSecrets = {
   password: z.string().min(1).max(512).optional(),
   /** An SFTP private key (OpenSSH or PEM). */
   privateKey: z.string().min(1).max(16_384).optional(),
   /** The private key's passphrase, when it has one. */
   passphrase: z.string().min(1).max(512).optional(),
 };
-const fileConnectionRules = (c: { engine: string; auth: string; tls: boolean; privateKey?: string; passphrase?: string; hostKey?: string | null }, ctx: z.RefinementCtx) => {
+export const fileConnectionRules = (c: { engine: string; auth: string; tls: boolean; privateKey?: string; passphrase?: string; hostKey?: string | null }, ctx: z.RefinementCtx) => {
   if (c.engine === "ftp" && c.auth === "key") ctx.addIssue({ code: "custom", message: "An FTP server takes a password, not a key.", path: ["auth"] });
   if (c.engine === "sftp" && c.tls) ctx.addIssue({ code: "custom", message: "SFTP is always encrypted: leave TLS off.", path: ["tls"] });
   if (c.engine === "ftp" && c.hostKey) ctx.addIssue({ code: "custom", message: "Only an SFTP server has a host key.", path: ["hostKey"] });

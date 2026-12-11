@@ -26,7 +26,7 @@
             "properties": {
               "ref": {
                 "type": "string",
-                "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$"
+                "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
               },
               "op": {
                 "type": "string",
@@ -89,11 +89,11 @@
                   },
                   "ref": {
                     "type": "string",
-                    "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$"
+                    "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
                   },
                   "fallback": {
                     "type": "string",
-                    "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$"
+                    "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
                   }
                 },
                 "required": [
@@ -343,7 +343,7 @@
       "type": "array",
       "items": {
         "type": "string",
-        "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$"
+        "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
       }
     },
     "summaryOnly": {
@@ -445,7 +445,7 @@
                           },
                           "ref": {
                             "type": "string",
-                            "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$"
+                            "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
                           }
                         },
                         "required": [
@@ -476,7 +476,7 @@
                           },
                           "ref": {
                             "type": "string",
-                            "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$"
+                            "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
                           }
                         },
                         "required": [
@@ -618,24 +618,91 @@
       ],
       "additionalProperties": false
     },
-    "when": {
-      "type": "object",
-      "properties": {
-        "afterRun": {
-          "type": "boolean"
+    "lookups": {
+      "maxItems": 3,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,31}$"
+          },
+          "database": {
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          },
+          "keys": {
+            "minItems": 1,
+            "maxItems": 5,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "as": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,62}$"
+                },
+                "ref": {
+                  "type": "string",
+                  "pattern": "^(a|b|item):[a-z][a-z0-9_.]*$|^recon:[A-Za-z_]+$|^recap:[a-z_]+$|^lookup:[a-z][a-z0-9_]{0,31}\\.[a-z][a-z0-9_]{0,62}$"
+                },
+                "type": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "integer",
+                    "decimal",
+                    "date"
+                  ]
+                }
+              },
+              "required": [
+                "as",
+                "ref"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000
+          },
+          "columns": {
+            "minItems": 1,
+            "maxItems": 30,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}$"
+            }
+          },
+          "customer": {
+            "maxItems": 30,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9_]{0,62}$"
+            }
+          },
+          "timeoutSeconds": {
+            "type": "integer",
+            "minimum": 5,
+            "maximum": 300
+          }
         },
-        "onRequest": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "afterRun",
-        "onRequest"
-      ],
-      "additionalProperties": false
-    },
-    "official": {
-      "type": "boolean"
+        "required": [
+          "name",
+          "database",
+          "keys",
+          "query",
+          "columns",
+          "customer"
+        ],
+        "additionalProperties": false
+      }
     }
   },
   "required": [
@@ -647,9 +714,7 @@
     "summaryOnly",
     "totals",
     "sections",
-    "output",
-    "when",
-    "official"
+    "output"
   ],
   "additionalProperties": false
 }

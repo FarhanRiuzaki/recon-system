@@ -1,9 +1,9 @@
-// The Files list and downloads: every download an activity entry (no row data); a file with full customer data only
+// A report's history and downloads: every download an activity entry (no row data); a file with full customer data only
 // through download-full (space admin, reviewer, config checker); removed and other spaces' files refused; facets.
 import { columnFor } from "@starterkit/shared/report-spec";
 import { breakDetail } from "../designs";
 import { beforeEach, describe, expect, it } from "bun:test";
-import type { ReportFileDto, ReportTemplateDto, ReportVersionDto } from "@starterkit/shared/contracts/reports";
+import type { ReportDto, ReportFileDto, ReportTemplateDto, ReportVersionDto } from "@starterkit/shared/contracts/reports";
 import type { SpaceRole } from "@starterkit/shared/spaces";
 import { and, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
@@ -18,7 +18,7 @@ import { users } from "../../../users";
 import { reportFiles, reportsHandlers } from "../../index";
 import { D, makeSource, plainSource, put, recon, spec as reconSpec } from "../fixtures";
 
-let A: string, B: string, CFG: string, mk: string, ck: string, op: string, vw: string, T: ReportTemplateDto;
+let A: string, B: string, CFG: string, mk: string, ck: string, op: string, vw: string, T: ReportTemplateDto, R: ReportDto;
 const base = (s = A) => `/v1/spaces/${s}/reports`;
 const json = async <T>(r: Response | Promise<Response>) => (await (await r).json()) as T;
 async function drain() {
@@ -49,12 +49,12 @@ beforeEach(async () => {
   await call("PATCH", `${base()}/templates/${T.id}/versions/${v0.id}`, { token: mk, body: { spec: breakDetail() } });
 });
 
-async function file(official = false): Promise<ReportFileDto> {
+async function file(full = false): Promise<ReportFileDto> {
   const v = (await json<{ items: ReportVersionDto[] }>(call("GET", `${base()}/templates/${T.id}/versions`, { token: mk }))).items[0]!;
-  await call("PATCH", `${base()}/templates/${T.id}/versions/${v.id}`, { token: mk, body: { spec: { ...v.spec, official, columns: [...v.spec.columns, columnFor("c9", "a:account_ref", "Account")], output: { ...v.spec.output, format: "csv", masking: official ? "full" : "masked" } } } });
+  await call("PATCH", `${base()}/templates/${T.id}/versions/${v.id}`, { token: mk, body: { spec: { ...v.spec, columns: [...v.spec.columns, columnFor("c9", "a:account_ref", "Account")], output: { ...v.spec.output, format: "csv", masking: full ? "full" : "masked" } } } });
   await call("POST", `${base()}/templates/${T.id}/versions/${v.id}/submit`, { token: mk });
-  if (official) await call("POST", `${base()}/templates/${T.id}/versions/${v.id}/approve`, { token: ck, body: {} });
-  const f = await json<ReportFileDto>(call("POST", `${base()}/files`, { token: mk, body: { templateId: T.id, from: D, to: D } }));
+  R = await json<ReportDto>(call("POST", `${base()}/items`, { token: mk, body: { templateId: T.id, name: "Daily breaks" } }));
+  const f = await json<ReportFileDto>(call("POST", `${base()}/files`, { token: mk, body: { reportId: R.id, from: D, to: D } }));
   await drain();
   return f;
 }
@@ -98,6 +98,11 @@ describe("report files", () => {
     const facets = await json<{ final: Record<string, number> }>(call("GET", `${base()}/files/facets`, { token: mk }));
     expect(facets.final.not_final).toBe(1);
     expect((await json<{ items: unknown[] }>(call("GET", `${base()}/files?final=final`, { token: mk }))).items).toEqual([]);
+    // one report's history: only its files
+    const other = await json<ReportDto>(call("POST", `${base()}/items`, { token: mk, body: { templateId: T.id, name: "Other" } }));
+    expect((await json<{ items: ReportFileDto[] }>(call("GET", `${base()}/files?report=${R.id}`, { token: mk }))).items.map((f) => f.report)).toEqual(["Daily breaks"]);
+    expect((await json<{ items: unknown[] }>(call("GET", `${base()}/files?report=${other.id}`, { token: mk }))).items).toEqual([]);
+    expect((await json<{ final: Record<string, number> }>(call("GET", `${base()}/files/facets?report=${other.id}`, { token: mk }))).final.not_final ?? 0).toBe(0);
   });
 
   it("a file missing on disk is refused before any download is logged", async () => {
@@ -111,11 +116,11 @@ describe("report files", () => {
 
   it("two requests at once for the same dates get versions 1 and 2; a retired template says so", async () => {
     await file();
-    const both = await Promise.all([1, 2].map(() => json<ReportFileDto>(call("POST", `${base()}/files`, { token: mk, body: { templateId: T.id, from: D, to: D } }))));
+    const both = await Promise.all([1, 2].map(() => json<ReportFileDto>(call("POST", `${base()}/files`, { token: mk, body: { reportId: R.id, from: D, to: D } }))));
     expect(both.map((f) => f.fileVersion).sort()).toEqual([2, 3]);
     await call("POST", `${base()}/templates/${T.id}/retire`, { token: mk });
-    const r = await call("POST", `${base()}/files`, { token: mk, body: { templateId: T.id, from: D, to: D } });
-    expect(((await r.json()) as { error: { message: string } }).error.message).toBe("This report template is retired, so it makes no more files.");
+    const r = await call("POST", `${base()}/files`, { token: mk, body: { reportId: R.id, from: D, to: D } });
+    expect(((await r.json()) as { error: { message: string } }).error.message).toBe("This report's design is retired, so it makes no more files.");
   });
 
   it("a sample's state, for its maker only", async () => {

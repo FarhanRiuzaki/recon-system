@@ -56,6 +56,10 @@ export const RECON_RUN_ITEM_SORTS = ["businessDate"] as const;
 export const RESULT_SORTS = ["businessDate", "status", "amountA", "ref"] as const;
 export const REPORT_TEMPLATE_SORTS = ["name", "updatedAt"] as const;
 export const REPORT_FILE_SORTS = ["madeAt", "from"] as const;
+export const REPORT_SORTS = ["name", "updatedAt"] as const;
+export const REPORT_DESTINATION_SORTS = ["name", "updatedAt"] as const;
+export const REPORT_SEND_SORTS = ["at"] as const;
+export const REPORT_DATABASE_SORTS = ["name", "updatedAt"] as const;
 /** GET /api/imports/feeds (by name by default). */
 export const IMPORT_FEED_SORTS = ["name", "updatedAt"] as const;
 /** GET /api/imports/feeds/{feedId}/runs and /checks (newest first by default). */

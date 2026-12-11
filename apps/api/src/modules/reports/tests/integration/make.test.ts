@@ -1,29 +1,29 @@
-// Making report files: after a run (one per template and run, whatever the retries), on request (≤ 92 days), the next
-// file version for the same dates, Final from the day's sign-off, the PDF row limit, a half-written file never served,
-// retention, and the Test's sample (always masked, never listed).
+// Making report files (DEC-072: for a report, on request only; a run makes none): ≤ 92 days, the next file version for
+// the same dates of one report, Final from the day's sign-off, the PDF row limit, a half-written file never served,
+// retention, files on disk without a row swept, and the Test's sample (always masked, never listed).
 import { columnFor } from "@starterkit/shared/report-spec";
 import { breakDetail } from "../designs";
 import { beforeEach, describe, expect, it } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, utimesSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { ReportFileDto, ReportSpec, ReportTemplateDto, ReportVersionDto } from "@starterkit/shared/contracts/reports";
+import type { ReportDto, ReportFileDto, ReportSpec, ReportTemplateDto, ReportVersionDto } from "@starterkit/shared/contracts/reports";
 import type { SpaceRole } from "@starterkit/shared/spaces";
 import { and, eq } from "drizzle-orm";
 import { call, resetData, signIn } from "../../../../../test/helpers/app";
 import { db } from "../../../../kernel/db";
 import { boss, QUEUES } from "../../../../kernel/jobs";
 import { ensureMonthPartitions } from "../../../../kernel/partitions";
-import { reconDays, reconItems, reconRuns, runRecon } from "../../../engine";
+import { reconDays, reconItems, runRecon } from "../../../engine";
 import { D, D1, makeSource, plainSource, put, recon, spec as reconSpec } from "../fixtures";
 import { records } from "../../../ingest";
 import { spaceMembers, spaces } from "../../../spaces";
 import { users } from "../../../users";
-import { purgeReports, queueAfterRun, reportFiles, reportsHandlers } from "../../index";
+import { purgeReports, reportFiles, reportsHandlers } from "../../index";
 import { makeFile } from "../../make";
 import { loadWorkerConfig } from "../../../../kernel/config";
 
 const ROOT = process.env.INBOX_ROOTS!.split(",")[0]!;
-let A: string, code: string, CFG: string, VER: string, mk: string, op: string, T: ReportTemplateDto, V: ReportVersionDto;
+let A: string, code: string, CFG: string, VER: string, mk: string, op: string, T: ReportTemplateDto, V: ReportVersionDto, R: ReportDto;
 const base = () => `/v1/spaces/${A}/reports`;
 const json = async <T>(r: Response | Promise<Response>) => (await (await r).json()) as T;
 const handle = () => reportsHandlers(db)[QUEUES.reportsMake]!;
@@ -60,45 +60,46 @@ beforeEach(async () => {
 });
 
 async function activate(spec: Partial<ReportSpec> = {}) {
-  await call("PATCH", `${base()}/templates/${T.id}/versions/${V.id}`, { token: mk, body: { spec: { ...V.spec, when: { afterRun: true, onRequest: true }, output: { ...V.spec.output, format: "csv" }, ...spec } } });
-  return json<ReportVersionDto>(call("POST", `${base()}/templates/${T.id}/versions/${V.id}/submit`, { token: mk }));
+  await call("PATCH", `${base()}/templates/${T.id}/versions/${V.id}`, { token: mk, body: { spec: { ...V.spec, output: { ...V.spec.output, format: "csv" }, ...spec } } });
+  const v = await json<ReportVersionDto>(call("POST", `${base()}/templates/${T.id}/versions/${V.id}/submit`, { token: mk }));
+  R = await json<ReportDto>(call("POST", `${base()}/items`, { token: mk, body: { templateId: T.id, name: "Daily breaks" } }));
+  return v;
 }
-const run = async () => { const id = Bun.randomUUIDv7(); await db.insert(reconRuns).values({ id, spaceId: A, configId: CFG, configVersionId: VER, mode: "manual", dateFrom: D, dateTo: D1, status: "succeeded" }); return id; };
+const ask = (from = D, to = D1, token = mk) => json<ReportFileDto>(call("POST", `${base()}/files`, { token, body: { reportId: R.id, from, to } }));
 
 describe("report files", () => {
-  it("after a run: one file per template and run, retried or not; ready with its rows, Final only for signed-off dates", async () => {
+  it("a file is ready with its rows; Final only for signed-off dates; the job delivered again changes nothing", async () => {
     await activate();
-    const r = await run();
     await db.insert(reconDays).values({ spaceId: A, configId: CFG, businessDate: D, status: "signed", preparedAt: new Date(), signedAt: new Date(), signedBy: Bun.randomUUIDv7() });
-    await queueAfterRun(db, A, CFG, r, D, D1);
-    await queueAfterRun(db, A, CFG, r, D, D1);
+    await ask();
     await drain();
     const [f, ...more] = await files();
     expect(more).toEqual([]);
-    expect([f!.status, f!.rows, f!.progress, f!.final, f!.runId]).toEqual(["ready", 12, 100, false, r]);
+    expect([f!.status, f!.rows, f!.progress, f!.final, f!.reportId]).toEqual(["ready", 12, 100, false, R.id]);
     expect(f!.dates).toEqual([{ date: D, final: true }, { date: D1, final: false }]);
     expect(existsSync(path.join(ROOT, code, ".reports", `${f!.id}.csv`))).toBe(true);
-    // the job delivered again changes nothing
     await handle()({ id: "again", data: { spaceId: A, fileId: f!.id } });
     expect((await files()).length).toBe(1);
   }, 30_000);
 
-  it("a real run queues its file; a simulation doesn't", async () => {
+  it("a run makes no file, real or simulated (DEC-072: files are made on request, and at sign-off)", async () => {
     await activate();
     await runRecon(db, { spaceId: A, configId: CFG, versionId: VER, mode: "manual", from: D, to: D1 });
     await runRecon(db, { spaceId: A, configId: CFG, versionId: VER, mode: "simulation", from: D, to: D1 });
-    expect((await files()).map((f) => [f.status, f.fromDate, f.toDate, !!f.runId])).toEqual([["queued", D, D1, true]]);
+    await purgeReports(db);
+    expect(await files()).toEqual([]);
   }, 30_000);
 
-  it("on request: 92 days at most; the same dates again are the next file version; an operator may ask", async () => {
+  it("on request: 92 days at most; the same dates again are the next file version of that report, another report counts its own; an operator may ask", async () => {
     await activate();
-    const long = await call("POST", `${base()}/files`, { token: op, body: { templateId: T.id, from: "2026-08-01", to: "2026-11-01" } });
+    const long = await call("POST", `${base()}/files`, { token: op, body: { reportId: R.id, from: "2026-08-01", to: "2026-11-01" } });
     expect([long.status, ((await long.json()) as { error: { message: string } }).error.message]).toEqual([400, "A report covers at most 92 days. Pick a shorter range."]);
-    const a = await json<ReportFileDto>(call("POST", `${base()}/files`, { token: op, body: { templateId: T.id, from: D, to: D1 } }));
-    const b = await json<ReportFileDto>(call("POST", `${base()}/files`, { token: op, body: { templateId: T.id, from: D, to: D1 } }));
-    expect([a.status, a.fileVersion, b.fileVersion, a.madeBy.kind]).toEqual(["queued", 1, 2, "user"]);
+    const a = await ask(D, D1, op), b = await ask(D, D1, op);
+    expect([a.status, a.fileVersion, b.fileVersion, a.madeBy.kind, a.reportId, a.report]).toEqual(["queued", 1, 2, "user", R.id, "Daily breaks"]);
+    const other = await json<ReportDto>(call("POST", `${base()}/items`, { token: op, body: { templateId: T.id, name: "For the regulator" } }));
+    expect((await json<ReportFileDto>(call("POST", `${base()}/files`, { token: op, body: { reportId: other.id, from: D, to: D1 } }))).fileVersion).toBe(1);
     await drain();
-    expect((await files()).map((f) => f.status)).toEqual(["ready", "ready"]);
+    expect((await files()).map((f) => f.status)).toEqual(["ready", "ready", "ready"]);
   }, 30_000);
 
   it("a PDF of transactions over 5,000 rows fails with what to do", async () => {
@@ -109,16 +110,15 @@ describe("report files", () => {
       const recs = await put(sa!, Array.from({ length: part }, (_, i) => ({ ref: `X${part}-${i}`, amount: 1n, date: D })));
       await db.insert(reconItems).values(recs.map((recordId) => ({ id: Bun.randomUUIDv7(), spaceId: A, configId: CFG, recordId, side: "a", status: "break", businessDate: D })));
     }
-    await call("POST", `${base()}/files`, { token: mk, body: { templateId: T.id, from: D, to: D } });
+    await ask(D, D);
     await drain();
     const [f] = await files();
     expect([f!.status, f!.error]).toEqual(["failed", "A PDF holds at most 5,000 rows. Use CSV or Excel for more."]);
   }, 30_000);
 
-  it("a file that failed halfway is never served; its part is swept; past retention a file is removed", async () => {
+  it("a file that failed halfway is never served; its part and a file without a row are swept; past retention a file is removed", async () => {
     await activate();
-    const r = await run();
-    await queueAfterRun(db, A, CFG, r, D, D1);
+    await ask();
     await drain();
     const [f] = await files();
     const dir = path.join(ROOT, code, ".reports");
@@ -127,6 +127,12 @@ describe("report files", () => {
     writeFileSync(part, "half");
     const old = new Date(Date.now() - 2 * 3600_000);
     utimesSync(part, old, old);
+    // a file whose row is gone (its design was deleted): swept once it is over an hour old, a fresh one left alone
+    const [orphan, fresh] = [path.join(dir, `${Bun.randomUUIDv7()}.csv`), path.join(dir, `${Bun.randomUUIDv7()}.csv`)];
+    writeFileSync(orphan, "x"); writeFileSync(fresh, "x");
+    utimesSync(orphan, old, old);
+    await purgeReports(db);
+    expect([existsSync(orphan), existsSync(fresh), existsSync(path.join(dir, `${f!.id}.csv`))]).toEqual([false, true, true]);
     await db.update(reportFiles).set({ createdAt: new Date(Date.now() - 401 * 86400_000) }).where(eq(reportFiles.id, f!.id));
     await purgeReports(db);
     expect(readdirSync(dir).filter((n) => n.endsWith(".part"))).toEqual([]);
@@ -146,8 +152,7 @@ describe("report files", () => {
 
   it("a file another worker is making now is left to it; one abandoned for hours is failed by the janitor and can be made again", async () => {
     await activate();
-    const r = await run();
-    await queueAfterRun(db, A, CFG, r, D, D1);
+    await ask();
     const [f] = await files();
     await db.update(reportFiles).set({ status: "making", updatedAt: new Date() }).where(eq(reportFiles.id, f!.id));
     await makeFile(db, A, f!.id);
@@ -164,24 +169,16 @@ describe("report files", () => {
       const recs = await put(sa!, Array.from({ length: part }, (_, i) => ({ ref: `G${part}-${i}`, amount: 1n, date: D })));
       await db.insert(reconItems).values(recs.map((recordId) => ({ id: Bun.randomUUIDv7(), spaceId: A, configId: CFG, recordId, side: "a", status: "break", businessDate: D })));
     }
-    await call("POST", `${base()}/files`, { token: mk, body: { templateId: T.id, from: D, to: D } });
+    await ask(D, D);
     await drain();
     expect((await files()).map((f) => f.error)).toEqual(["A PDF holds at most 5,000 rows. Use CSV or Excel for more."]);
   }, 60_000);
 
   it("an unexpected failure marks the file failed and is thrown, so the queue tries it again", async () => {
     await activate({ dataset: "recap", rows: { filters: [] }, columns: [columnFor("c1", "recap:date", "Date")], output: { ...V.spec.output, format: "pdf" } });
-    const f = await json<ReportFileDto>(call("POST", `${base()}/files`, { token: mk, body: { templateId: T.id, from: D, to: D } }));
+    const f = await ask(D, D);
     const e = await makeFile(db, A, f.id, { ...loadWorkerConfig(process.env), REPORT_CHROMIUM_PATH: "/nowhere/chromium" }).catch((x) => x);
     expect(e).toBeInstanceOf(Error);
     expect((await files())[0]!.status).toBe("failed");
-  }, 30_000);
-
-  it("a run whose report files weren't queued (the hook failed) gets them from the janitor", async () => {
-    await activate();
-    const r = await run();
-    await db.update(reconRuns).set({ finishedAt: new Date() }).where(eq(reconRuns.id, r));
-    await purgeReports(db);
-    expect((await files()).map((f) => f.runId)).toEqual([r]);
   }, 30_000);
 });

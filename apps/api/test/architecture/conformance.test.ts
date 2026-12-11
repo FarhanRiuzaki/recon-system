@@ -252,6 +252,8 @@ const NON_LIST_GETS: Record<string, string> = {
   "GET /v1/spaces/:spaceId/inbox/folders/:folder/files": "one folder's files from disk (not a table), paged in memory with the standard page, pageSize, q and sort",
   "GET /v1/spaces/:spaceId/inbox/folders/:folder/files/download": "one file's bytes",
   "GET /v1/spaces/:spaceId/reports/templates/:templateId/fields": "the field catalog of one template's recon",
+  "GET /v1/spaces/:spaceId/reports/delivery/summary": "two counts for the space: report files that need someone (not made at sign-off, or not sent) and the reports they belong to",
+  "GET /v1/spaces/:spaceId/reports/items/:reportId/dates": "each date of a range (at most 92) for one report: whether its recon ran, whether it is signed off",
   "GET /v1/spaces/:spaceId/reports/files/:fileId/download": "one report file's bytes",
   "GET /v1/spaces/:spaceId/reports/files/:fileId/download-full": "one report file's bytes (full customer data)",
   "GET /v1/spaces/:spaceId/reports/samples/:fileId/state": "one Test sample's status",
@@ -286,6 +288,8 @@ const IN_HANDLER_GATES: Record<string, string> = {
 };
 /** Non-GET routes that change no record of the activity log's kind (an auth step, a viewer's own list preference), so they record no entry. */
 const NO_ACTIVITY: Record<string, string> = {
+  "POST /v1/spaces/:spaceId/reports/databases/test": "a report database tried as typed (SELECT 1), nothing stored; logged without the login or password, rate limited",
+  "POST /v1/spaces/:spaceId/reports/destinations/test": "a report connection tried as typed and a folder listed, nothing stored; logged without the user, password or key, rate limited",
   "POST /v1/imports/feeds/preview": "a read sent as POST for its body (a spec as edited and a date): one MIS date read from the DWH, nothing written",
   "POST /v1/imports/feeds/:id/preview": "a read sent as POST for its body (a date): the saved feed's MIS date read from the DWH, nothing written",
   "POST /v1/imports/feeds/:id/file-preview": "a read sent as POST for its body (a date, maybe the spec as edited): a file feed's MIS date read from its server, nothing written",

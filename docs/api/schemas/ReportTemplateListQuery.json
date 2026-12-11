@@ -47,7 +47,6 @@
           "type": "string",
           "enum": [
             "draft",
-            "waiting",
             "active",
             "retired"
           ]
@@ -59,7 +58,6 @@
             "type": "string",
             "enum": [
               "draft",
-              "waiting",
               "active",
               "retired"
             ]

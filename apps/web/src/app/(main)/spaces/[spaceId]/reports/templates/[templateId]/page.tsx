@@ -8,7 +8,7 @@ type Params = Promise<{ spaceId: string; templateId: string }>;
 
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
   const space = await openSpace((await params).spaceId).catch(() => null);
-  return guardedTitle(space?.roles.length ? `Report template · ${space.name}` : "Page not found");
+  return guardedTitle(space?.roles.length ? `Report design · ${space.name}` : "Page not found");
 }
 
 export default async function Page({ params }: { params: Params }) {

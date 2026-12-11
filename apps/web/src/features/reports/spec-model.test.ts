@@ -59,7 +59,7 @@ describe("groups, sections, format", () => {
     const d = dataOnly(e);
     expect([d.sections.title.on, d.sections.header.on, d.sections.columnHeaders, d.sections.footer.on, d.totals.on]).toEqual([false, false, false, false, false]);
   });
-  it("a format switch; full customer data needs official", () => {
+  it("a format switch", () => {
     expect(setFormat(two(), "txt").output.format).toBe("txt");
   });
   it("send needs a column", () => {
@@ -104,15 +104,14 @@ describe("minors", () => {
     h = history.push(h, { ...emptySpec(), output: { ...emptySpec().output, fileName: "a" } }, "file", 1000);
     h = history.push(h, { ...emptySpec(), output: { ...emptySpec().output, fileName: "ab" } }, "file", 1500);
     expect(h.past.length).toBe(1);
-    h = history.push(h, { ...h.now, official: true }, "official", 1600);
+    h = history.push(h, { ...h.now, summaryOnly: true }, "summary", 1600);
     expect(h.past.length).toBe(2);
     h = history.push(h, { ...h.now, output: { ...h.now.output, fileName: "abc" } }, "file", 3000);
     expect(h.past.length).toBe(3);
   });
-  it("a draft the API would refuse is said, not sent: an empty formula, made neither after runs nor on request", () => {
+  it("a draft the API would refuse is said, not sent: an empty formula, an empty file name", () => {
     expect(draftProblem(emptySpec())).toBeNull();
     expect(draftProblem({ ...two(), columns: [{ ...two().columns[0]!, header: "Diff", content: { kind: "formula", cel: " " } }] })).toBe("Diff: write the formula.");
-    expect(draftProblem({ ...emptySpec(), when: { afterRun: false, onRequest: false } })).toBe("Make it after every run, on request, or both.");
     // the API refuses an empty file name (min 1): the save waits and says why instead of failing
     expect(draftProblem({ ...emptySpec(), output: { ...emptySpec().output, fileName: "  " } })).toBe("Name the file.");
   });

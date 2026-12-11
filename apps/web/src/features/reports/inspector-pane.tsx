@@ -3,7 +3,7 @@
 // The designer's right pane (spec 2026-11-26 "Designer UX"): the settings of what is selected. A column: its header,
 // what it holds (a field with a fallback, a formula, fixed text, the row number), its format with a live example, a
 // highlight, its total and its layout. A section: the title's text, the header block's lines, the footer. Nothing
-// selected: the whole report (name, official, when, masking, the file).
+// selected: the whole report (name, masking, the file).
 import type { HeaderLine, ReportColumn, ReportSpec } from "@starterkit/shared/contracts/reports";
 import { Field, Inspector, InspectorSection, type ListedField, Notice, Segmented, SwitchRow } from "@starterkit/ui/ds";
 import { Button } from "@starterkit/ui/ui/button";
@@ -72,7 +72,7 @@ function ColumnInspector({ spec, c, change, fields, sample, problem, readOnly, s
           )}
           {c.content.kind === "text" && <Input aria-label="Text in every row" value={c.content.text} onChange={(e) => set({ content: { kind: "text", text: e.target.value } }, undefined, `${c.id}:text`)} />}
           {c.content.kind === "rownum" && <p className="text-body-sm text-fg-3">Counts the rows: 1, 2, 3 … through the file.</p>}
-          {f?.customer && <Notice tone="info">Customer data: shown masked (last 4 kept). Only an official report approved as full shows it whole.</Notice>}
+          {f?.customer && <Notice tone="info">Customer data: shown masked (last 4 kept). A report set to Full shows it whole.</Notice>}
         </InspectorSection>
         <InspectorSection title="Format">
           <ColumnFormatFields id="fmt" value={format} onChange={(f, key) => set({ format: f }, undefined, key ? `${c.id}:${key}` : undefined)} />
@@ -150,12 +150,9 @@ function ReportInspector({ spec, change, name, onName }: { spec: ReportSpec; cha
     <Inspector title="Whole report" meta="Press a column or a section to change it">
       <InspectorSection title="Report">
         <Field id="rep-name" label="Name" required error={name.trim() ? null : "Name the report."}><Input id="rep-name" value={name} onChange={(e) => onName(e.target.value)} /></Field>
-        <SwitchRow checked={spec.official} label="Official report" description="A config checker approves each version." onChange={() => change((s) => ({ ...s, official: !s.official, output: { ...s.output, masking: s.official ? "masked" : s.output.masking } }))} />
-        <SwitchRow checked={spec.when.afterRun} label="Make it after every run" onChange={() => change((s) => ({ ...s, when: { ...s.when, afterRun: !s.when.afterRun } }))} />
-        <SwitchRow checked={spec.when.onRequest} label="Make it on request" onChange={() => change((s) => ({ ...s, when: { ...s.when, onRequest: !s.when.onRequest } }))} />
-        <Field id="rep-mask" label="Customer data" note={spec.official ? undefined : "Full needs an official report."}>
+        <Field id="rep-mask" label="Customer data" note={o.masking === "full" ? "Downloading it takes the permission to download full customer data." : undefined}>
           <Select className="w-full" id="rep-mask" value={o.masking} onChange={(e) => out({ masking: e.target.value as "masked" })}>
-            <option value="masked">Masked (last 4 kept)</option>{spec.official && <option value="full">Full (space admin, reviewer, config checker download)</option>}
+            <option value="masked">Masked (last 4 kept)</option><option value="full">Full (not masked)</option>
           </Select>
         </Field>
       </InspectorSection>

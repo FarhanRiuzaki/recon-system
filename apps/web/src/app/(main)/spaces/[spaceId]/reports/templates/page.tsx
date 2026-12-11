@@ -9,7 +9,7 @@ type Params = Promise<{ spaceId: string }>;
 /** Named after the space only for a member (reports are a member's data). */
 export async function generateMetadata({ params }: { params: Params }): Promise<Metadata> {
   const space = await openSpace((await params).spaceId).catch(() => null);
-  return guardedTitle(space?.roles.length ? `Report templates · ${space.name}` : "Page not found");
+  return guardedTitle(space?.roles.length ? `Report designs · ${space.name}` : "Page not found");
 }
 
 /** The space's report templates, the first page prefetched. */

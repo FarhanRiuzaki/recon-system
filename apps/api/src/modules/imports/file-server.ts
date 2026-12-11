@@ -1,12 +1,13 @@
 // A file feed's FTP or SFTP server (spec 2026-12-01 §4): connect, list a folder, look at a file, download it or read its
-// first bytes. The only file that imports basic-ftp and ssh2. A failure is a FileServerError: a kind and one fixed
+// first bytes; and upload a file (a report's delivery, DEC-072). The only file that imports basic-ftp and ssh2. A failure is a FileServerError: a kind and one fixed
 // sentence, never the server's text (it may echo the user or the path), so it can be shown and logged.
 // - SFTP: the host key's fingerprint (SHA256:<base64>, as OpenSSH prints it) is read on every connect; with a pinned key
 //   a different one is refused before the password or key is sent.
 // - A connection the server refused or dropped is tried again (kernel/db-retry.ts withConnectRetry: 3 attempts, 1 s then
 //   3 s apart), counted per server (refusalStats, and the run's refusalTally: import_runs.refused_file).
 import { createHash } from "node:crypto";
-import { createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream } from "node:fs";
+import { stat as statLocal } from "node:fs/promises";
 import { Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { Client as FtpClient, type FTPContext, FTPError, type FTPResponse } from "basic-ftp";
@@ -56,6 +57,11 @@ export interface FileServer {
   download(path: string, to: string, maxBytes: number): Promise<number>;
   /** The first `max` bytes of `path` (all of it when smaller): `complete` = the whole file. */
   head(path: string, max: number): Promise<{ bytes: Uint8Array; complete: boolean }>;
+  /**
+   * Uploads the local file `from` to `path` (a report's delivery, DEC-072): written as `path` + ".part" first and
+   * renamed when whole, so the other side never reads half a file; a file already at `path` is replaced. The bytes sent.
+   */
+  upload(from: string, path: string): Promise<number>;
   close(): Promise<void>;
 }
 
@@ -199,6 +205,21 @@ class Ftp implements FileServer {
     const all = Buffer.concat(parts);
     return { bytes: complete ? all : all.subarray(0, max), complete };
   }
+  upload(from: string, path: string): Promise<number> {
+    return guarded(async () => {
+      const part = `${path}.part`;
+      const size = (await statLocal(from)).size;
+      await this.c.uploadFrom(from, part);
+      try {
+        await this.c.rename(part, path);
+      } catch {
+        // a server that won't rename over a file: the old one goes first
+        await this.c.remove(path, true);
+        await this.c.rename(part, path);
+      }
+      return size;
+    });
+  }
   async close(): Promise<void> {
     this.c.close();
   }
@@ -279,6 +300,36 @@ class Sftp implements FileServer {
     await timed(serverLimits.opMs, (async () => { for await (const b of src) parts.push(b as Buffer); })(), () => { src.destroy(); this.conn.end(); });
     return { bytes: Buffer.concat(parts), complete: size <= max };
   }
+  upload(from: string, path: string): Promise<number> {
+    return guarded(async () => {
+      const part = `${path}.part`;
+      let n = 0;
+      let fault: FileServerError | null = null;
+      const src = createReadStream(from);
+      const out = this.sftp.createWriteStream(part);
+      // an upload that goes quiet for stallMs is stopped and the connection ended
+      let quiet: Timer | undefined;
+      const watch = () => { clearTimeout(quiet); quiet = setTimeout(() => { fault = new FileServerError("timeout", "stalled"); src.destroy(fault); this.conn.end(); }, serverLimits.stallMs); };
+      watch();
+      src.on("data", (b) => { n += b.length; watch(); });
+      try {
+        await pipeline(src, out);
+      } catch (e) {
+        throw fault ?? e;
+      } finally {
+        clearTimeout(quiet);
+      }
+      const rename = () => timed(serverLimits.opMs, sftpCall<void>((cb) => this.sftp.rename(part, path, cb as never)), () => this.conn.end());
+      try {
+        await rename();
+      } catch {
+        // SFTP's rename refuses an existing name: the old file goes first
+        await timed(serverLimits.opMs, sftpCall<void>((cb) => this.sftp.unlink(path, cb as never)), () => this.conn.end()).catch(() => {});
+        await rename();
+      }
+      return n;
+    });
+  }
   async close(): Promise<void> {
     this.conn.end();
   }
@@ -310,6 +361,8 @@ async function openSftp(o: ServerOptions, s: ServerSecret): Promise<FileServer> 
     conn.on("error", () => {});
     return new Sftp(conn, sftp, shown);
   } catch (e) {
+    // a connect that failed may still see its socket reset while it ends: that late error has no one else to hear it
+    conn.on("error", () => {});
     conn.end();
     if (mismatch) throw Object.assign(new FileServerError("host_key", "host_key"), { shown });
     if (codeOf(e) === null && /parse|key|passphrase|Unsupported/i.test(String((e as Error).message)) && s.privateKey) throw new FileServerError("login", "key");

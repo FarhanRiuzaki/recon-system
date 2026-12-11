@@ -1,14 +1,13 @@
 // Report templates and their versions (the report generator, spec docs/superpowers/specs/2026-11-25-report-generator-design.md):
-// a config maker creates a template from a starting point and edits its draft; sent, an internal version is active at
-// once and an official one waits for a config checker who had no hand in it (DEC-051); sent back, it is a draft
-// again. One draft (or waiting) and one active version per template; the next active one supersedes the last.
+// a config maker creates a template (on screen: a report design) and edits its draft; sent, the version is active at
+// once (no approval, owner 11 Dec 2026). One draft and one active version per template; the next active one supersedes
+// the last. Its name changes at any time; it is deleted while no report uses it, else retired.
 import type { Page } from "@starterkit/shared/contracts/common";
 import type {
-  CreateReportTemplateBody, ReportDecisionBody, ReportTemplateDto, ReportTemplateListQuery, ReportVersionDto, SaveReportVersionBody,
+  CreateReportTemplateBody, RenameReportTemplateBody, ReportTemplateDto, ReportTemplateListQuery, ReportVersionDto, SaveReportVersionBody,
 } from "@starterkit/shared/contracts/reports";
-import { isSuperadmin } from "@starterkit/shared/permissions";
 import { and, desc, eq, inArray, isNull, max, sql } from "drizzle-orm";
-import type { InTx, Tx } from "../../kernel/db";
+import type { InTx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
 import { likeEscape, one, pageQuery, sortSql } from "../../kernel/pagination";
 import { recordActivity } from "../audit";
@@ -16,12 +15,14 @@ import type { Ctx } from "../auth";
 import { reconConfigs } from "../recon";
 import { withSpace } from "../spaces";
 import { users } from "../users";
+import { checkLookups } from "./lookups";
 import { sendProblem } from "./rules";
 import { fieldCatalog } from "./fields";
 import type { ReportFieldsDto } from "@starterkit/shared/contracts/reports";
 import type { ReportDataset } from "@starterkit/shared/reports";
+import { mayDo } from "@starterkit/shared/spaces";
 import { emptySpec, parseStoredSpec } from "@starterkit/shared/report-spec";
-import { reportFiles, reportTemplates, reportVersions } from "./schema";
+import { reportFiles, reports, reportTemplates, reportVersions } from "./schema";
 
 const NOW = sql`now()`;
 export const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<T>) =>
@@ -34,7 +35,7 @@ const target = (t: { id: string; name: string }) => ({ type: "report", id: t.id,
 
 async function ownTemplate(tx: InTx, spaceId: string, id: string): Promise<TemplateRow> {
   const [t] = await tx.select().from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, id)));
-  if (!t) throw notFound("report template");
+  if (!t) throw notFound("report design");
   return t;
 }
 async function versionOf(tx: InTx, t: TemplateRow, versionId: string): Promise<ReportVersionRow> {
@@ -55,32 +56,32 @@ function versionDto(v: ReportVersionRow, names: Map<string, string>): ReportVers
   const who = (id: string | null) => (id ? { id, name: names.get(id) ?? "Unknown user" } : null);
   return {
     id: v.id, templateId: v.templateId, version: v.version, status: v.status as ReportVersionDto["status"], spec: parseStoredSpec(v.spec),
-    madeBy: who(v.makerId), approvedBy: v.status === "active" || v.status === "superseded" ? who(v.checkerId) : null,
-    updatedAt: v.updatedAt.toISOString(), decidedAt: v.decidedAt?.toISOString() ?? null, note: v.note,
+    madeBy: who(v.makerId), updatedAt: v.updatedAt.toISOString(), decidedAt: v.decidedAt?.toISOString() ?? null,
   };
 }
 
-/** The template as lists show it: kind, format and official from its active version, else from its open draft. */
+/** The template as lists show it: data and format from its active version, else from its open draft. */
 async function templateDtos(tx: InTx, spaceId: string, rows: TemplateRow[]): Promise<ReportTemplateDto[]> {
   if (!rows.length) return [];
   const ids = rows.map((r) => r.id);
-  const vs = await tx.select().from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), inArray(reportVersions.templateId, ids), inArray(reportVersions.status, ["draft", "waiting", "active"])));
+  const vs = await tx.select().from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), inArray(reportVersions.templateId, ids), inArray(reportVersions.status, ["draft", "active"])));
   const recons = await tx.select({ id: reconConfigs.id, code: reconConfigs.code, name: reconConfigs.name }).from(reconConfigs)
     .where(and(eq(reconConfigs.spaceId, spaceId), inArray(reconConfigs.id, [...new Set(rows.map((r) => r.configId))])));
   const last = await tx.select({ t: reportFiles.templateId, at: max(reportFiles.createdAt) }).from(reportFiles)
-    .where(and(eq(reportFiles.spaceId, spaceId), inArray(reportFiles.templateId, ids))).groupBy(reportFiles.templateId);
+    .where(and(eq(reportFiles.spaceId, spaceId), inArray(reportFiles.templateId, ids), eq(reportFiles.sample, false))).groupBy(reportFiles.templateId);
   const lastOf = new Map(last.map((l) => [l.t, l.at]));
+  const used = new Set((await tx.selectDistinct({ t: reports.templateId }).from(reports).where(and(eq(reports.spaceId, spaceId), inArray(reports.templateId, ids)))).map((r) => r.t));
   return rows.map((t) => {
     const mine = vs.filter((v) => v.templateId === t.id);
     const active = mine.find((v) => v.status === "active");
-    const open = mine.find((v) => v.status === "draft" || v.status === "waiting");
+    const open = mine.find((v) => v.status === "draft");
     const spec = parseStoredSpec((active ?? open)!.spec);
     const r = recons.find((x) => x.id === t.configId);
     return {
-      id: t.id, configId: t.configId, recon: { code: r?.code ?? "", name: r?.name ?? "" }, name: t.name, dataset: spec.dataset, format: spec.output.format, official: spec.official,
-      status: t.retiredAt ? "retired" : active ? "active" : open?.status === "waiting" ? "waiting" : "draft",
-      activeVersion: active?.version ?? null, draftVersionId: open?.status === "draft" ? open.id : null,
-      lastFileAt: lastOf.get(t.id)?.toISOString() ?? null, retiredAt: t.retiredAt?.toISOString() ?? null,
+      id: t.id, configId: t.configId, recon: { code: r?.code ?? "", name: r?.name ?? "" }, name: t.name, dataset: spec.dataset, format: spec.output.format,
+      status: t.retiredAt ? "retired" : active ? "active" : "draft",
+      activeVersion: active?.version ?? null, draftVersionId: open?.id ?? null,
+      lastFileAt: lastOf.get(t.id)?.toISOString() ?? null, retiredAt: t.retiredAt?.toISOString() ?? null, inUse: used.has(t.id),
     };
   });
 }
@@ -132,7 +133,7 @@ export function listVersions(ctx: Ctx, id: string, q: { page: number; pageSize: 
       rows: tx.select().from(reportVersions).where(where).$dynamic(), count: tx.select(one).from(reportVersions).where(where).$dynamic(),
       orderBy: [desc(reportVersions.version)], query: q, map: (r) => r, on: tx,
     });
-    const names = await namesOf(tx, page.items.flatMap((v) => [v.makerId, v.checkerId]));
+    const names = await namesOf(tx, page.items.map((v) => v.makerId));
     return { ...page, items: page.items.map((v) => versionDto(v, names)) };
   });
 }
@@ -141,9 +142,9 @@ export function listVersions(ctx: Ctx, id: string, q: { page: number; pageSize: 
 export function newDraft(ctx: Ctx, id: string): Promise<ReportVersionDto> {
   return inSpace(ctx, async (tx, spaceId) => {
     const t = await ownTemplate(tx, spaceId, id);
-    if (t.retiredAt) throw wrongState("This report template is retired.");
+    if (t.retiredAt) throw wrongState("This report design is retired.");
     const all = await tx.select().from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), eq(reportVersions.templateId, t.id))).orderBy(desc(reportVersions.version));
-    if (all.some((v) => v.status === "draft" || v.status === "waiting")) throw wrongState("This report already has a draft. Edit that one.");
+    if (all.some((v) => v.status === "draft")) throw wrongState("This report already has a draft. Edit that one.");
     const from = all.find((v) => v.status === "active") ?? all[0]!;
     const [v] = await tx.insert(reportVersions).values({
       id: Bun.randomUUIDv7(), spaceId, templateId: t.id, version: all[0]!.version + 1, status: "draft", spec: from.spec, makerId: ctx.user.id, contributorIds: [ctx.user.id],
@@ -160,71 +161,46 @@ export function saveDraft(ctx: Ctx, id: string, versionId: string, b: SaveReport
     const v = await versionOf(tx, t, versionId);
     if (v.status !== "draft") throw wrongState("Only a draft can be changed. Make a new draft from the active version.");
     const changed = JSON.stringify(v.spec) !== JSON.stringify(b.spec);
+    // a lookup reads another database: writing or changing one takes, on top of report.edit, the space permission to
+    // see lookup servers (owner 11 Dec, DEC-072 stage 4), so designing reports alone opens no other database
+    // compared by value: the stored spec is jsonb, whose keys come back in another order
+    const canon = (x: unknown): unknown => (Array.isArray(x) ? x.map(canon) : x && typeof x === "object" ? Object.fromEntries(Object.entries(x).sort(([m], [n]) => (m < n ? -1 : 1)).map(([k, y]) => [k, canon(y)])) : x);
+    const lookupsOf = (spec: unknown) => JSON.stringify(canon((spec as { lookups?: unknown }).lookups ?? []));
+    if (lookupsOf(v.spec) !== lookupsOf(b.spec) && !mayDo(ctx.space!.can, "viewLookupServers")) {
+      throw new ApiError("forbidden", "A lookup reads another database: only who may see a lookup's server changes a design's lookups. The rest of the design is yours to change.");
+    }
+    await checkLookups(tx, spaceId, b.spec);
     const [row] = await tx.update(reportVersions).set({ spec: b.spec, contributorIds: changed ? withMe(v.contributorIds, ctx.user.id) : v.contributorIds, updatedAt: NOW })
       .where(eq(reportVersions.id, v.id)).returning() as [ReportVersionRow];
     if (b.name && b.name !== t.name) await tx.update(reportTemplates).set({ name: b.name, updatedAt: NOW }).where(eq(reportTemplates.id, t.id));
     if (changed) await recordActivity(tx, ctx, { action: "report.version.save", target: target({ id: t.id, name: b.name ?? t.name }), before: { version: v.version, spec: v.spec }, after: { version: v.version, spec: b.spec } });
-    return versionDto(row, await namesOf(tx, [row.makerId, row.checkerId]));
+    return versionDto(row, await namesOf(tx, [row.makerId]));
   });
 }
 
 /** Makes `v` the template's active version; the one active before is superseded. */
-async function activate(tx: InTx, t: TemplateRow, v: ReportVersionRow, checkerId: string | null, note: string | null): Promise<ReportVersionRow> {
+async function activate(tx: InTx, t: TemplateRow, v: ReportVersionRow): Promise<ReportVersionRow> {
   await tx.update(reportVersions).set({ status: "superseded", updatedAt: NOW })
     .where(and(eq(reportVersions.spaceId, t.spaceId), eq(reportVersions.templateId, t.id), eq(reportVersions.status, "active")));
-  const [row] = await tx.update(reportVersions).set({ status: "active", checkerId, note, decidedAt: NOW, updatedAt: NOW }).where(eq(reportVersions.id, v.id)).returning() as [ReportVersionRow];
+  const [row] = await tx.update(reportVersions).set({ status: "active", note: null, decidedAt: NOW, updatedAt: NOW }).where(eq(reportVersions.id, v.id)).returning() as [ReportVersionRow];
   await tx.update(reportTemplates).set({ updatedAt: NOW }).where(eq(reportTemplates.id, t.id));
   return row;
 }
 
-/** POST …/versions/:vid/submit: internal → active at once; official → waiting for a config checker. */
+/** POST …/versions/:vid/submit: the draft becomes the active version at once (no approval, owner 11 Dec 2026). */
 export function submitVersion(ctx: Ctx, id: string, versionId: string): Promise<ReportVersionDto> {
   return inSpace(ctx, async (tx, spaceId) => {
     const t = await ownTemplate(tx, spaceId, id);
-    if (t.retiredAt) throw wrongState("This report template is retired.");
+    if (t.retiredAt) throw wrongState("This report design is retired.");
     const v = await versionOf(tx, t, versionId);
-    if (v.status !== "draft") throw wrongState("Only a draft can be sent.");
-    const spec = parseStoredSpec(v.spec);
-    const why = sendProblem(spec);
+    if (v.status !== "draft") throw wrongState("Only a draft can be activated.");
+    const why = sendProblem(parseStoredSpec(v.spec));
     if (why) throw new ApiError("bad_request", why);
-    await tx.update(reportVersions).set({ submittedBy: ctx.user.id, submittedAt: NOW, contributorIds: withMe(v.contributorIds, ctx.user.id), note: null, updatedAt: NOW }).where(eq(reportVersions.id, v.id));
-    const row = spec.official
-      ? (await tx.update(reportVersions).set({ status: "waiting", updatedAt: NOW }).where(eq(reportVersions.id, v.id)).returning() as [ReportVersionRow])[0]
-      : await activate(tx, t, v, null, null);
-    await recordActivity(tx, ctx, { action: "report.version.submit", target: target(t), after: { version: v.version, official: spec.official, status: row.status } });
-    return versionDto(row, await namesOf(tx, [row.makerId, row.checkerId]));
-  });
-}
-
-function notAContributor(ctx: Ctx, v: ReportVersionRow): void {
-  if (isSuperadmin(ctx.user.roles)) return;
-  if (v.makerId === ctx.user.id || v.contributorIds.includes(ctx.user.id)) throw new ApiError("self_approval");
-}
-
-/** POST …/versions/:vid/approve: a waiting official version becomes active (not by anyone who worked on it). */
-export function approveReportVersion(ctx: Ctx, id: string, versionId: string, b: ReportDecisionBody): Promise<ReportVersionDto> {
-  return inSpace(ctx, async (tx, spaceId) => {
-    const t = await ownTemplate(tx, spaceId, id);
-    const v = await versionOf(tx, t, versionId);
-    notAContributor(ctx, v);
-    if (v.status !== "waiting") throw wrongState("Only a version waiting for approval can be approved.");
-    const row = await activate(tx, t, v, ctx.user.id, b.note ?? null);
-    await recordActivity(tx, ctx, { action: "report.version.approve", target: target(t), after: { version: v.version, note: b.note ?? null } });
-    return versionDto(row, await namesOf(tx, [row.makerId, row.checkerId]));
-  });
-}
-
-/** POST …/versions/:vid/reject: back to draft with the checker's note. */
-export function rejectReportVersion(ctx: Ctx, id: string, versionId: string, b: ReportDecisionBody): Promise<ReportVersionDto> {
-  return inSpace(ctx, async (tx, spaceId) => {
-    const t = await ownTemplate(tx, spaceId, id);
-    const v = await versionOf(tx, t, versionId);
-    notAContributor(ctx, v);
-    if (v.status !== "waiting") throw wrongState("Only a version waiting for approval can be sent back.");
-    const [row] = await tx.update(reportVersions).set({ status: "draft", checkerId: ctx.user.id, note: b.note ?? null, decidedAt: NOW, updatedAt: NOW })
-      .where(eq(reportVersions.id, v.id)).returning() as [ReportVersionRow];
-    await recordActivity(tx, ctx, { action: "report.version.reject", target: target(t), after: { version: v.version, note: b.note ?? null } });
-    return versionDto(row, await namesOf(tx, [row.makerId, row.checkerId]));
+    await checkLookups(tx, spaceId, parseStoredSpec(v.spec));
+    await tx.update(reportVersions).set({ submittedBy: ctx.user.id, submittedAt: NOW, contributorIds: withMe(v.contributorIds, ctx.user.id) }).where(eq(reportVersions.id, v.id));
+    const row = await activate(tx, t, v);
+    await recordActivity(tx, ctx, { action: "report.version.submit", target: target(t), after: { version: v.version, status: row.status } });
+    return versionDto(row, await namesOf(tx, [row.makerId]));
   });
 }
 
@@ -234,10 +210,21 @@ export function discardDraft(ctx: Ctx, id: string, versionId: string): Promise<{
     const t = await ownTemplate(tx, spaceId, id);
     const v = await versionOf(tx, t, versionId);
     if (v.status !== "draft") throw wrongState("Only a draft can be discarded.");
-    if (v.version === 1) throw wrongState("The first draft is the template itself. Retire the template instead.");
+    if (v.version === 1) throw wrongState("The first draft is the report design itself. Delete the report design instead.");
     await tx.delete(reportVersions).where(eq(reportVersions.id, v.id));
     await recordActivity(tx, ctx, { action: "report.version.discard", target: target(t), before: { version: v.version } });
     return { ok: true as const };
+  });
+}
+
+/** PATCH …/templates/:id: the design's name, at any time and whatever its state (it is no part of a version). */
+export function renameTemplate(ctx: Ctx, id: string, b: RenameReportTemplateBody): Promise<ReportTemplateDto> {
+  return inSpace(ctx, async (tx, spaceId) => {
+    const t = await ownTemplate(tx, spaceId, id);
+    if (b.name === t.name) return (await templateDtos(tx, spaceId, [t]))[0]!;
+    const [row] = await tx.update(reportTemplates).set({ name: b.name, updatedAt: NOW }).where(eq(reportTemplates.id, t.id)).returning() as [TemplateRow];
+    await recordActivity(tx, ctx, { action: "report.template.rename", target: target(row), before: { name: t.name }, after: { name: b.name } });
+    return (await templateDtos(tx, spaceId, [row]))[0]!;
   });
 }
 
@@ -245,7 +232,7 @@ export function discardDraft(ctx: Ctx, id: string, versionId: string): Promise<{
 export function retireTemplate(ctx: Ctx, id: string): Promise<ReportTemplateDto> {
   return inSpace(ctx, async (tx, spaceId) => {
     const t = await ownTemplate(tx, spaceId, id);
-    if (t.retiredAt) throw wrongState("This report template is retired already.");
+    if (t.retiredAt) throw wrongState("This report design is retired already.");
     const [row] = await tx.update(reportTemplates).set({ retiredAt: NOW, updatedAt: NOW }).where(eq(reportTemplates.id, t.id)).returning() as [TemplateRow];
     await recordActivity(tx, ctx, { action: "report.template.retire", target: target(t), after: { name: t.name } });
     return (await templateDtos(tx, spaceId, [row]))[0]!;
@@ -258,16 +245,6 @@ export async function activeVersion(tx: InTx, spaceId: string, templateId: strin
     .innerJoin(reportTemplates, and(eq(reportTemplates.spaceId, reportVersions.spaceId), eq(reportTemplates.id, reportVersions.templateId)))
     .where(and(eq(reportVersions.spaceId, spaceId), eq(reportVersions.templateId, templateId), eq(reportVersions.status, "active"), isNull(reportTemplates.retiredAt)));
   return v?.v ?? null;
-}
-
-/** The recon's templates that make a file after every run: active, not retired, `when.afterRun`. */
-export function afterRunTemplates(on: Tx, spaceId: string, configId: string): Promise<{ templateId: string; versionId: string }[]> {
-  return withSpace({ spaceIds: [spaceId], userId: null }, async (tx) => {
-    const rows = await tx.select({ templateId: reportTemplates.id, versionId: reportVersions.id, spec: reportVersions.spec }).from(reportTemplates)
-      .innerJoin(reportVersions, and(eq(reportVersions.spaceId, reportTemplates.spaceId), eq(reportVersions.templateId, reportTemplates.id), eq(reportVersions.status, "active")))
-      .where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.configId, configId), isNull(reportTemplates.retiredAt)));
-    return rows.filter((r) => parseStoredSpec(r.spec).when.afterRun).map(({ templateId, versionId }) => ({ templateId, versionId }));
-  }, on);
 }
 
 /** GET …/reports/templates/:id/fields?dataset=: the fields of the template's recon for that dataset. */

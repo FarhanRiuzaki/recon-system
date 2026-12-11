@@ -1,12 +1,16 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "ReportDecisionBody",
+  "title": "RenameReportTemplateBody",
   "type": "object",
   "properties": {
-    "note": {
+    "name": {
       "type": "string",
-      "maxLength": 500
+      "minLength": 1,
+      "maxLength": 120
     }
   },
+  "required": [
+    "name"
+  ],
   "additionalProperties": false
 }

@@ -1,5 +1,7 @@
-// The report generator (DEC-060): templates per recon, their versions, and the files made from them.
+// The report generator (DEC-060, DEC-072): designs (templates) per recon and their versions, the reports that use
+// them, and the files made for a report.
 export { reportsController } from "./controller";
-export { reportFiles, reportTemplates, reportVersions } from "./schema";
-export { activeVersion, afterRunTemplates } from "./service";
-export { purgeReports, queueAfterRun, reportsHandlers } from "./make";
+export { reportDatabases, reportDestinations, reportFiles, reports, reportSends, reportTemplates, reportVersions } from "./schema";
+export { activeVersion } from "./service";
+export { purgeReports, reportsHandlers } from "./worker";
+export { queueAtSignOff } from "./delivery";

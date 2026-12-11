@@ -7,83 +7,29 @@
 // a key that changed is refused by every run until a new one is confirmed.
 import { useQueryClient } from "@tanstack/react-query";
 import { type FormEvent, useState } from "react";
-import { BlockedButton, Checkbox, ErrorSummary, Field, FormFooter, FormSection, Notice, Panel, RequiredNote, Segmented, Switch } from "@starterkit/ui/ds";
+import { BlockedButton, ErrorSummary, Field, FormFooter, FormSection, Notice, Panel, RequiredNote } from "@starterkit/ui/ds";
 import { formatDateTime, formatNumber } from "@starterkit/ui/lib/format";
 import { Button } from "@starterkit/ui/ui/button";
 import { Icon } from "@starterkit/ui/ui/icon";
 import { SpinnerIcon } from "@starterkit/ui/ui/icons";
 import { Input } from "@starterkit/ui/ui/input";
-import { PasswordInput } from "@starterkit/ui/ui/password-input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@starterkit/ui/ui/table";
-import { Textarea } from "@starterkit/ui/ui/textarea";
 import { toast } from "@starterkit/ui/ui/toast";
 import type { ImportFileConnectionDto, ImportFileLocation, ImportFileTestDto } from "@starterkit/shared/contracts/imports";
-import { FILE_ENGINE_LABEL, type FileEngine } from "@starterkit/shared/import-files";
+import { FILE_ENGINE_LABEL } from "@starterkit/shared/import-files";
 import { api, errorText } from "@/lib/client/api";
 import { useAuth } from "@/lib/client/auth-context";
 import { feedUrl, misDate } from "./feed-api";
+import { CONNECTION_LABELS, HostKeyBox, ServerFields } from "@/components/file-server/server-fields";
 import {
-  connectionBody, type ConnectionDraft, connectionDraftOf, connectionDirty, type ConnectionErrors, connectionProblems, testBody, withEngine,
+  connectionBody, type ConnectionDraft, connectionDraftOf, connectionDirty, connectionProblems, testBody,
 } from "./file-model";
 import type { FileFeed } from "./import-model";
 import { useFeedConnection } from "./file-connection-query";
 import { LeaveGuard } from "./leave-guard";
 import { IMPORTS_KEY } from "./use-imports";
 
-const ENGINES = [{ value: "sftp", label: "SFTP" }, { value: "ftp", label: "FTP" }] as const;
-const AUTHS = [{ value: "password", label: "Password" }, { value: "key", label: "Private key" }] as const;
-export const CONNECTION_LABELS: Record<keyof ConnectionErrors, string> = {
-  host: "Server", port: "Port", user: "User", password: "Password", privateKey: "Private key", timeout: "Connect timeout", hostKey: "Host key",
-};
-
-/** The server's fields. `stored`: a secret of this sign-in is saved, so its field may stay empty (it is kept). */
-export function ServerFields({ d, onChange, errors, stored, idPrefix }: { d: ConnectionDraft; onChange: (d: ConnectionDraft) => void; errors: ConnectionErrors; stored: boolean; idPrefix: string }) {
-  const id = (k: string) => `${idPrefix}-${k}`;
-  const keep = stored ? "Leave it empty to keep the saved one." : undefined;
-  return (
-    <div className="grid gap-4">
-      <Segmented label="Server kind" value={d.engine} options={ENGINES} onChange={(e) => onChange(withEngine(d, e as FileEngine))} />
-      <div className="grid gap-4 md:grid-cols-[minmax(0,1fr)_8rem]">
-        <Field id={id("host")} label="Server" required error={errors.host} note="Its name or address, such as sftp.biller.co.id.">
-          <Input id={id("host")} value={d.host} onChange={(e) => onChange({ ...d, host: e.target.value })} autoComplete="off" spellCheck={false} autoCapitalize="none" />
-        </Field>
-        <Field id={id("port")} label="Port" required error={errors.port}>
-          <Input id={id("port")} value={d.port} inputMode="numeric" onChange={(e) => onChange({ ...d, port: e.target.value })} autoComplete="off" />
-        </Field>
-      </div>
-      <Field id={id("user")} label="User" required error={errors.user}>
-        <Input id={id("user")} value={d.user} onChange={(e) => onChange({ ...d, user: e.target.value })} autoComplete="off" spellCheck={false} autoCapitalize="none" className="md:w-72" />
-      </Field>
-      {d.engine === "sftp" && <Segmented label="Sign in with" value={d.auth} options={AUTHS} onChange={(a) => onChange({ ...d, auth: a as ConnectionDraft["auth"] })} />}
-      {d.auth === "password" || d.engine === "ftp" ? (
-        <Field id={id("password")} label="Password" required={!stored} error={errors.password} note={keep ?? "Stored encrypted; never shown again."}>
-          <PasswordInput id={id("password")} value={d.password} onChange={(e) => onChange({ ...d, password: e.target.value })} autoComplete="off" className="md:w-72" />
-        </Field>
-      ) : (
-        <>
-          <Field id={id("key")} label="Private key" required={!stored} error={errors.privateKey} note={keep ?? "The whole key, from its BEGIN line to its END line. Stored encrypted; never shown again."}>
-            <Textarea id={id("key")} value={d.privateKey} rows={5} onChange={(e) => onChange({ ...d, privateKey: e.target.value })} spellCheck={false} autoComplete="off" className="font-mono text-caption" />
-          </Field>
-          <Field id={id("passphrase")} label="Key passphrase" optional note="Only when the key has one.">
-            <PasswordInput id={id("passphrase")} value={d.passphrase} onChange={(e) => onChange({ ...d, passphrase: e.target.value })} autoComplete="off" className="md:w-72" />
-          </Field>
-        </>
-      )}
-      {d.engine === "ftp" && (
-        <div className="grid gap-2">
-          <span className="inline-flex items-center gap-2">
-            <Switch id={id("tls")} checked={d.tls} onChange={(e) => onChange({ ...d, tls: e.target.checked })} aria-label="Explicit TLS (FTPS)" />
-            <label htmlFor={id("tls")} className="text-body text-fg">Explicit TLS (FTPS)</label>
-          </span>
-          {!d.tls && <Notice tone="warn">Plain FTP sends the password unencrypted. Turn on explicit TLS when the server offers it.</Notice>}
-        </div>
-      )}
-      <Field id={id("timeout")} label="Connect timeout" required error={errors.timeout} note="Seconds to wait for the server to answer.">
-        <Input id={id("timeout")} value={d.timeout} inputMode="numeric" onChange={(e) => onChange({ ...d, timeout: e.target.value })} autoComplete="off" className="md:w-28" />
-      </Field>
-    </div>
-  );
-}
+export { CONNECTION_LABELS, ServerFields } from "@/components/file-server/server-fields";
 
 /**
  * Test connection: connects as typed (a secret left empty = the feed's saved one) and lists the folder of `location` on
@@ -113,7 +59,6 @@ export function ServerTest({ d, onChange, feedId, location, idPrefix, canTest = 
     }
   }
   const shownKey = r?.hostKey ?? null;
-  const confirmed = !!shownKey && d.hostKey === shownKey;
   return (
     <div className="grid gap-3">
       <div className="flex flex-wrap items-end gap-3">
@@ -126,16 +71,7 @@ export function ServerTest({ d, onChange, feedId, location, idPrefix, canTest = 
       <div role="status" className="grid gap-3 empty:hidden">
         {r && <Notice tone={r.ok ? "info" : "warn"}>{r.message}{r.code ? ` (${r.code})` : ""}</Notice>}
         {shownKey && d.engine === "sftp" && (
-          <div className="grid gap-2 rounded-md border border-line p-3">
-            <p className="text-body-sm text-fg-2">
-              {r?.hostKeyChanged ? "The server now shows another host key:" : "The server's host key:"} <span className="font-mono text-mono break-all text-fg">{shownKey}</span>
-            </p>
-            {onChange && (
-              <Checkbox checked={confirmed} onToggle={() => onChange({ ...d, hostKey: confirmed ? null : shownKey })}
-                label={r?.hostKeyChanged ? "The key was replaced on purpose: trust the new key" : "I checked this key with the server's administrator: trust it"} />
-            )}
-            {onChange && confirmed && <p className="text-caption text-fg-3">The key is pinned when you save the server.</p>}
-          </div>
+          <HostKeyBox d={d} onChange={onChange} shown={shownKey} changed={!!r?.hostKeyChanged} what="the server" />
         )}
       </div>
       {r?.ok && r.folder !== null && (

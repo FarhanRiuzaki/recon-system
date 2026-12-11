@@ -37,14 +37,18 @@ describe("parseStoredSpec and the contract", () => {
     expect(parseStoredSpec(e)).toEqual(e);
     expect(parseStoredSpec({ ...v1Base, kind: "transactions", output: { format: "csv", fileName: "x", masking: "masked" } }).v).toBe(2);
   });
-  it("an empty spec: results, no column, every section on, CSV, masked, on request", () => {
+  it("an empty spec: results, no column, every section on, CSV, masked", () => {
     const e = emptySpec();
-    expect(e).toMatchObject({ v: 2, dataset: "results", columns: [], output: { format: "csv", masking: "masked" }, official: false, when: { afterRun: false, onRequest: true } });
+    expect(e).toMatchObject({ v: 2, dataset: "results", columns: [], output: { format: "csv", masking: "masked" } });
+    // no approval and no trigger in a design any more (DEC-072): neither key exists
+    expect("official" in e || "when" in e).toBe(false);
     expect([e.sections.title.on, e.sections.header.on, e.sections.columnHeaders, e.sections.footer.on, e.totals.on]).toEqual([true, true, true, true, true]);
   });
-  it("refuses full data without official, two columns with one id, and an unknown filter op", () => {
+  it("full data is a free choice (DEC-072); refuses two columns with one id, an unknown filter op and the keys of before", () => {
     const e = emptySpec();
-    expect(ReportSpec.safeParse({ ...e, output: { ...e.output, masking: "full" } }).error?.issues[0]?.message).toBe("Only an official report shows customer data in full.");
+    expect(ReportSpec.safeParse({ ...e, output: { ...e.output, masking: "full" } }).success).toBe(true);
+    expect(ReportSpec.safeParse({ ...e, official: true }).success).toBe(false);
+    expect(ReportSpec.safeParse({ ...e, when: { afterRun: true, onRequest: true } }).success).toBe(false);
     const col = { id: "c1", header: "A", content: { kind: "rownum" }, format: { kind: "auto" }, layout: { align: "l", width: 10, pad: " " } };
     expect(ReportSpec.safeParse({ ...e, columns: [col, col] }).error?.issues[0]?.message).toBe("Two columns have one id.");
     expect(ReportSpec.safeParse({ ...e, rows: { filters: [{ ref: "recon:status", op: "near", value: [] }] } }).success).toBe(false);

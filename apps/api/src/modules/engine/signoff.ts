@@ -23,6 +23,7 @@ import { users } from "../users";
 import { withSpace } from "../spaces";
 import { approvalRequests } from "../approvals";
 import { closeGroupsOfDay } from "../integrations";
+import { queueAtSignOff } from "../reports";
 import { reconDays, reconDayStats, reconItems } from "./schema";
 
 const inSpace = <T>(ctx: Ctx, fn: (tx: InTx, spaceId: string) => Promise<T>) =>
@@ -161,6 +162,8 @@ export function signoffStep(ctx: Ctx, configId: string, b: SignoffBody, step: "p
       await tx.update(reconDays).set({ status: "signed", signedBy: ctx.user.id, signedAt: sql`now()` }).where(key);
       // the posting groups waited for the sign-off (DEC-064): every open one up to this date is sent now
       await closeGroupsOfDay(tx, spaceId, configId, b.date);
+      // the recon's Automatic reports (DEC-072): a file of this date is made now and sent once it is ready
+      await queueAtSignOff(tx, spaceId, configId, b.date);
     }
     await recordActivity(tx, ctx, {
       action: step === "prepare" ? "day.prepare" : "day.sign", target: { type: "recon", id: configId, label: c.name },

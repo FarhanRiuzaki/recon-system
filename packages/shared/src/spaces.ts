@@ -63,10 +63,12 @@ export const SPACE_ACTION = {
   viewReports: "report.view",
   /** Create report templates, edit, test and send their drafts, retire a template. */
   editReports: "report.edit",
-  /** Ask for a report file over a date range. */
+  /** Add, rename and delete reports, ask for a report's file over its dates. */
   generateReports: "report.generate",
   /** Download a file that holds full customer data (owner, 25 Nov). */
   downloadFullReports: "report.download_full",
+  /** Set up the servers reports are sent to, a report's delivery (Manual / Automatic), send a file again (DEC-072). */
+  deliverReports: "report.deliver",
   /** Import monitoring of the feeds the recons of one's spaces read (a page outside a space: `sessionPermissions`). */
   viewMonitoring: "monitoring.view",
 } as const satisfies Record<string, PermissionName>;
@@ -106,6 +108,7 @@ export const BUILT_IN_ROLE_ACTIONS = {
   editReports: ["config_maker"],
   generateReports: ["space_admin", "config_maker", "operator", "reviewer"],
   downloadFullReports: ["space_admin", "reviewer", "config_checker"],
+  deliverReports: ["space_admin"],
   viewMonitoring: ["space_admin", "source_admin", "config_maker", "config_checker", "operator", "reviewer", "viewer"],
 } as const satisfies Record<SpaceAction, readonly SpaceRole[]>;
 /** The permissions a built-in role is seeded with. */
@@ -170,10 +173,11 @@ export const SPACE_PERMISSION_TEXT: Record<SpacePermission, string> = {
   "inbox.view": "See and download inbox files",
   "inbox.upload": "Upload a file to the inbox",
   "inbox.manage": "Create and delete inbox folders, delete unread files",
-  "report.view": "See report templates and files, download masked files",
-  "report.edit": "Set up report templates",
-  "report.generate": "Make a report for a date range",
+  "report.view": "See reports and report designs, download masked files",
+  "report.edit": "Set up report designs",
+  "report.generate": "Add reports and make their files",
   "report.download_full": "Download a report with full customer data",
+  "report.deliver": "Set up where reports are sent, turn on automatic sending and send a file again",
   "member.manage": "Add and remove members, change their roles, rename and archive the space",
   "approval_rule.manage": "Set up the space's workflows",
   "monitoring.view": "See Import monitoring for the feeds their spaces' recons read",

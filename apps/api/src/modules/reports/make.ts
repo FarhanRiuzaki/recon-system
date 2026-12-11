@@ -6,37 +6,42 @@ import { readdir, rename, rm, stat } from "node:fs/promises";
 import path from "node:path";
 import type { GenerateReportBody, ReportFileDto, ReportPreviewBody, ReportSpec, TestReportBody } from "@starterkit/shared/contracts/reports";
 import { parseStoredSpec } from "@starterkit/shared/report-spec";
-import { fileNameOf, PDF_ROWS_MAX, REPORT_RANGE_MAX_DAYS } from "@starterkit/shared/reports";
+import { fileNameOf, PDF_ROWS_MAX, REPORT_LOOKUP_PREVIEW_SECONDS, REPORT_RANGE_MAX_DAYS } from "@starterkit/shared/reports";
 import { and, count, eq, inArray, sql } from "drizzle-orm";
 import { config, loadWorkerConfig } from "../../kernel/config";
 import type { InTx, Tx } from "../../kernel/db";
 import { ApiError, notFound } from "../../kernel/errors";
 import { ensureInboxDir, spaceRoot } from "../../kernel/inbox-root";
-import { enqueue, type JobHandler, QUEUES } from "../../kernel/jobs";
+import { enqueue, QUEUES } from "../../kernel/jobs";
 import { log } from "../../kernel/log";
 import { recordActivity } from "../audit";
 import type { Ctx } from "../auth";
-import { reconDays, reconRuns } from "../engine";
+import { reconDays } from "../engine";
 import { reconConfigs } from "../recon";
 import { spaces, withSpace } from "../spaces";
 import { users } from "../users";
+import { ConnectorError, withServerText } from "../ingest";
 import { type Problem, type Renderer, renderRow, rendererOf, sumValue } from "./cells";
 import { type Line, linesOf, type RowIn, rowLine, type Sheet, type SheetCtx, sheetOf, totaller } from "./lines";
 import { maskValue } from "./mask";
 import { catalogRefs, fieldCatalog } from "./fields";
 import { refsOf } from "./formula";
 import { reportHtml } from "./pdf-html";
+import { checkLookups, lookupIsFinal, lookupsOf, type ReportLookupRunner } from "./lookups";
 import { datasetRows } from "./rows";
-import { reportFiles, reportTemplates, reportVersions } from "./schema";
-import { activeVersion, afterRunTemplates, inSpace } from "./service";
+import { reportFiles, reports, reportTemplates, reportVersions } from "./schema";
+import { activeVersion, inSpace } from "./service";
 import { writeCsvFile, type Written } from "./write-csv";
 import { writePdf } from "./write-pdf";
 import { txtLines, writeTxt } from "./write-txt";
 import { writeXlsx } from "./write-xlsx";
 
 const DAY = 86400_000;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** The preview's rows (it answers inside the request, one date). */
 export const PREVIEW_ROWS = 50;
+/** A preview's lookups connect within this (the request holds a transaction: idle_in_transaction 10 s). */
+const PREVIEW_CONNECT_SECONDS = 3;
 const EXT = { csv: "csv", xlsx: "xlsx", txt: "txt", pdf: "pdf" } as const;
 type FileRow = typeof reportFiles.$inferSelect;
 const PDF_TOO_MANY = `A PDF holds at most ${PDF_ROWS_MAX.toLocaleString("en-US")} rows. Use CSV or Excel for more.`;
@@ -48,7 +53,7 @@ export function datesOf(from: string, to: string): string[] {
   for (let t = Date.parse(`${from}T00:00:00Z`); t <= Date.parse(`${to}T00:00:00Z`); t += DAY) out.push(new Date(t).toISOString().slice(0, 10));
   return out;
 }
-function checkRange(from: string, to: string): void {
+export function checkRange(from: string, to: string): void {
   if (to < from) throw new ApiError("bad_request", "The end date is before the start date.");
   if (datesOf(from, to).length > REPORT_RANGE_MAX_DAYS) throw new ApiError("bad_request", `A report covers at most ${REPORT_RANGE_MAX_DAYS} days. Pick a shorter range.`);
 }
@@ -64,12 +69,13 @@ async function reportsDir(roots: readonly string[], spaceCode: string, sub = "")
 export const fileOnDisk = (dir: string, f: { id: string; format: string }) => path.join(dir, `${f.id}.${EXT[f.format as keyof typeof EXT]}`);
 export async function reportsDirOf(roots: readonly string[], spaceCode: string, sample: boolean) { return reportsDir(roots, spaceCode, sample ? "samples" : ""); }
 
-/** The next file version of a template over the same dates. */
-async function nextFileVersion(tx: InTx, spaceId: string, templateId: string, from: string, to: string): Promise<number> {
-  // the template's row locked first: two requests at once for the same dates count one after the other
-  await tx.select({ id: reportTemplates.id }).from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, templateId))).for("update");
-  const [r] = await tx.select({ n: count() }).from(reportFiles).where(and(eq(reportFiles.spaceId, spaceId), eq(reportFiles.templateId, templateId),
-    eq(reportFiles.fromDate, from), eq(reportFiles.toDate, to), eq(reportFiles.sample, false)));
+/** The next file version of a report over the same dates. */
+async function nextFileVersion(tx: InTx, spaceId: string, reportId: string, from: string, to: string): Promise<number> {
+  // the report's row locked first: two requests at once for the same dates count one after the other, and a delete of
+  // the report (deleteReport locks it too) either sees this file or finds the report gone
+  await tx.select({ id: reports.id }).from(reports).where(and(eq(reports.spaceId, spaceId), eq(reports.id, reportId))).for("update");
+  const [r] = await tx.select({ n: count() }).from(reportFiles).where(and(eq(reportFiles.spaceId, spaceId), eq(reportFiles.reportId, reportId),
+    eq(reportFiles.fromDate, from), eq(reportFiles.toDate, to)));
   return (r?.n ?? 0) + 1;
 }
 
@@ -81,57 +87,45 @@ async function names(tx: InTx, spaceId: string, configId: string, templateId: st
   return { recon: r?.name ?? "", template: t?.name ?? "" };
 }
 
-type NewFile = { spaceId: string; templateId: string; versionId: string; configId: string; spec: ReportSpec; from: string; to: string; askedBy: string | null; runId: string | null; sample: boolean };
-async function insertFile(tx: InTx, f: NewFile): Promise<FileRow | null> {
+/** `reportId` null = a Test's sample. */
+/** `askedBy` null with `auto` = made by the app at a sign-off (delivery.ts). */
+type NewFile = { spaceId: string; reportId: string | null; templateId: string; versionId: string; configId: string; spec: ReportSpec; from: string; to: string; askedBy: string | null; auto?: boolean };
+export async function insertFile(tx: InTx, f: NewFile): Promise<FileRow> {
   const n = await names(tx, f.spaceId, f.configId, f.templateId);
   const [row] = await tx.insert(reportFiles).values({
-    id: Bun.randomUUIDv7(), spaceId: f.spaceId, templateId: f.templateId, versionId: f.versionId, configId: f.configId, fromDate: f.from, toDate: f.to,
-    format: f.spec.output.format, masking: f.sample ? "masked" : f.spec.output.masking, status: "queued",
+    id: Bun.randomUUIDv7(), spaceId: f.spaceId, reportId: f.reportId, templateId: f.templateId, versionId: f.versionId, configId: f.configId, fromDate: f.from, toDate: f.to,
+    format: f.spec.output.format, masking: f.reportId ? f.spec.output.masking : "masked", status: "queued",
     fileName: `${fileNameOf(f.spec.output.fileName, { ...n, from: f.from, to: f.to })}.${EXT[f.spec.output.format]}`,
-    fileVersion: f.sample ? 1 : await nextFileVersion(tx, f.spaceId, f.templateId, f.from, f.to), askedBy: f.askedBy, runId: f.runId, sample: f.sample,
-  }).onConflictDoNothing().returning();
-  if (row) await enqueue(QUEUES.reportsMake, { spaceId: f.spaceId, fileId: row.id }, { key: row.id, tx });
-  return row ?? null;
+    fileVersion: f.reportId ? await nextFileVersion(tx, f.spaceId, f.reportId, f.from, f.to) : 1, askedBy: f.askedBy, auto: !!f.auto, sample: !f.reportId,
+  }).returning() as [FileRow];
+  await enqueue(QUEUES.reportsMake, { spaceId: f.spaceId, fileId: row.id }, { key: row.id, tx });
+  return row;
 }
 
-/** POST …/reports/files: a file of an active template over `from`..`to` (≤ 92 days), queued. */
+/** POST …/reports/files: a file of a report over `from`..`to` (≤ 92 days), from its design's active version, queued. */
 export function requestFile(ctx: Ctx, b: GenerateReportBody): Promise<ReportFileDto> {
   checkRange(b.from, b.to);
   return inSpace(ctx, async (tx, spaceId) => {
-    const [own] = await tx.select({ retiredAt: reportTemplates.retiredAt }).from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, b.templateId)));
-    if (!own) throw notFound("report template");
-    if (own.retiredAt) throw new ApiError("invalid_state", "This report template is retired, so it makes no more files.");
-    const v = await activeVersion(tx, spaceId, b.templateId);
-    if (!v) throw new ApiError("invalid_state", "This report has no active version yet. Send its draft first.");
-    const spec = parseStoredSpec(v.spec);
-    if (!spec.when.onRequest) throw new ApiError("invalid_state", "This report is made after runs only. Turn on On request in its template.");
-    const [t] = await tx.select().from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, b.templateId)));
-    const row = (await insertFile(tx, { spaceId, templateId: t!.id, versionId: v.id, configId: t!.configId, spec, from: b.from, to: b.to, askedBy: ctx.user.id, runId: null, sample: false }))!;
-    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: t!.id, label: t!.name }, after: { fileId: row.id, version: v.version, from: b.from, to: b.to, format: row.format, masking: row.masking, runId: null } });
+    const [r] = await tx.select().from(reports).where(and(eq(reports.spaceId, spaceId), eq(reports.id, b.reportId)));
+    if (!r) throw notFound("report");
+    const [t] = await tx.select().from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, r.templateId)));
+    if (t!.retiredAt) throw new ApiError("invalid_state", "This report's design is retired, so it makes no more files.");
+    const v = await activeVersion(tx, spaceId, t!.id);
+    if (!v) throw new ApiError("invalid_state", "This report's design has no active version yet. Activate its draft first.");
+    const row = await insertFile(tx, { spaceId, reportId: r.id, templateId: t!.id, versionId: v.id, configId: t!.configId, spec: parseStoredSpec(v.spec), from: b.from, to: b.to, askedBy: ctx.user.id });
+    await tx.update(reports).set({ updatedAt: sql`now()` }).where(eq(reports.id, r.id));
+    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: r.id, label: r.name }, after: { fileId: row.id, version: v.version, from: b.from, to: b.to, format: row.format, masking: row.masking } });
     return (await fileDtos(tx, spaceId, [row]))[0]!;
   });
 }
 
-/**
- * After a real run succeeded (the engine calls it after the run's commit): one queued file per active template of the
- * recon marked "after every run", for the run's dates; a run seen again adds nothing (unique per template and run).
- */
-export async function queueAfterRun(on: Tx, spaceId: string, configId: string, runId: string, from: string, to: string): Promise<void> {
-  const templates = await afterRunTemplates(on, spaceId, configId);
-  if (!templates.length) return;
-  await withSpace({ spaceIds: [spaceId], userId: null }, async (tx) => {
-    for (const t of templates) {
-      const [v] = await tx.select().from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), eq(reportVersions.id, t.versionId)));
-      await insertFile(tx, { spaceId, templateId: t.templateId, versionId: t.versionId, configId, spec: parseStoredSpec(v!.spec), from, to, askedBy: null, runId, sample: false });
-    }
-  }, on);
-}
-
 /** The rows of `spec` over the dates, rendered (cells masked per `spec.output.masking`), page by page. */
-async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize?: number, forceMask = false): AsyncGenerator<{ rows: RowIn[]; customer: Set<string>; problems: Problem[] }> {
+async function* renderedPages(on: Tx, spaceId: string, configId: string, spec: ReportSpec, from: string, to: string, pageSize?: number, forceMask = false, lookups: ReportLookupRunner | null = null): AsyncGenerator<{ rows: RowIn[]; customer: Set<string>; problems: Problem[] }> {
   let i = 0;
   let r: Renderer | null = null;
-  for await (const p of datasetRows(on, spaceId, configId, spec, from, to, pageSize)) {
+  for await (const page of datasetRows(on, spaceId, configId, spec, from, to, pageSize, lookups ? lookups.enrich : undefined)) {
+    // a lookup's columns marked customer data are masked as a source's are
+    const p = lookups ? { ...page, customer: new Set([...page.customer, ...lookups.customer()]) } : page;
     r ??= rendererOf(spec, p.customer, forceMask);
     const problems: Problem[] = [];
     const rows = p.rows.map((d): RowIn => { const x = renderRow(spec, d, i++, r!); if (x.problems) problems.push(...x.problems); return { ...x, data: d }; });
@@ -155,15 +149,20 @@ function headerNumbers(spec: ReportSpec, rows: RowIn[]): Pick<SheetCtx, "count" 
 
 async function* asPages(lines: Line[]) { yield lines; }
 
-/** Writes the file of row `f` (design `spec`) to `part`; answers what was written. */
+/** Writes the file of row `f` (design `spec`) to `part`; answers what was written. Its lookups' connections are closed after. */
 async function write(on: Tx, f: FileRow, stored: ReportSpec, part: string, chromium: string, progress: (p: number) => Promise<void>): Promise<Written> {
+  const lookups = await withSpace({ spaceIds: [f.spaceId], userId: null }, (tx) => lookupsOf(tx, f.spaceId, stored), on);
+  try { return await writeWith(on, f, stored, part, chromium, progress, lookups); } finally { await lookups?.close(); }
+}
+
+async function writeWith(on: Tx, f: FileRow, stored: ReportSpec, part: string, chromium: string, progress: (p: number) => Promise<void>, lookups: ReportLookupRunner | null): Promise<Written> {
   const spec: ReportSpec = { ...stored, output: { ...stored.output, masking: f.masking as "masked" | "full" } };
   const dates = datesOf(f.fromDate, f.toDate);
   const pct = (date: string | undefined) => progress(Math.min(95, Math.round(((dates.indexOf(date ?? f.fromDate) + 1) / dates.length) * 95)));
   const n = await withSpace({ spaceIds: [f.spaceId], userId: null }, (tx) => names(tx, f.spaceId, f.configId, f.templateId), on);
   const fd = await finalDates(on, f);
   const base = { ...n, from: f.fromDate, to: f.toDate, madeAt: new Date().toISOString(), final: fd.length > 0 && fd.every((d) => d.final), masking: spec.output.masking };
-  const pages = renderedPages(on, f.spaceId, f.configId, spec, f.fromDate, f.toDate);
+  const pages = renderedPages(on, f.spaceId, f.configId, spec, f.fromDate, f.toDate, undefined, false, lookups);
   const fmt = spec.output.format;
   const flat = !spec.groups.length && !spec.sections.header.lines.some((l) => l.value.kind !== "text" && l.value.kind !== "field");
   if ((fmt === "csv" || fmt === "txt") && flat) {
@@ -242,24 +241,21 @@ export async function makeFile(on: Tx, spaceId: string, fileId: string, env = lo
     await set({ status: "ready", progress: 100, rows: w.rows, size: w.size, sha256: w.sha256, dates, final: dates.every((d) => d.final), readyAt: new Date() });
   } catch (e) {
     await rm(part, { force: true });
-    const said = e instanceof ApiError ? e.message : FAILED;
-    if (!(e instanceof ApiError)) log.error({ err: e instanceof Error ? { name: e.name } : { type: typeof e }, fileId: f.id }, "report file failed");
+    // a lookup's failure says which lookup and why in its fixed sentence (never the database's words or a value)
+    const final = e instanceof ApiError || (e instanceof ConnectorError && lookupIsFinal(e));
+    const said = e instanceof ApiError || e instanceof ConnectorError ? e.message : FAILED;
+    if (!(e instanceof ApiError)) log.error({ err: e instanceof ConnectorError ? { name: e.name, kind: e.kind, code: e.code } : e instanceof Error ? { name: e.name } : { type: typeof e }, fileId: f.id }, "report file failed");
     await set({ status: "failed", error: said });
-    // the file's own reasons are final; anything else is thrown so the queue tries again (retryLimit)
-    if (!(e instanceof ApiError)) throw e;
+    // the file's own reasons are final, a lookup query its database refuses too; anything else (a lookup's database
+    // that doesn't answer) is thrown so the queue tries again (retryLimit)
+    if (!final) throw e;
   }
 }
 
-export const reportsHandlers = (on: Tx): Partial<Record<(typeof QUEUES)[keyof typeof QUEUES], JobHandler>> => ({
-  [QUEUES.reportsMake]: async (job) => {
-    const d = job.data as { spaceId: string; fileId: string };
-    await makeFile(on, d.spaceId, d.fileId);
-  },
-});
 
 async function versionOf(tx: InTx, spaceId: string, templateId: string, versionId: string) {
   const [t] = await tx.select().from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), eq(reportTemplates.id, templateId)));
-  if (!t) throw notFound("report template");
+  if (!t) throw notFound("report design");
   const [v] = await tx.select().from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), eq(reportVersions.templateId, t.id), eq(reportVersions.id, versionId)));
   if (!v) throw notFound("report version");
   return { t, v };
@@ -271,13 +267,13 @@ export function testFile(ctx: Ctx, templateId: string, versionId: string, b: Tes
   return inSpace(ctx, async (tx, spaceId) => {
     const { t, v } = await versionOf(tx, spaceId, templateId, versionId);
     const spec = parseStoredSpec(v.spec);
-    const sample = (await insertFile(tx, { spaceId, templateId: t.id, versionId: v.id, configId: t.configId, spec, from: b.from, to: b.to, askedBy: ctx.user.id, runId: null, sample: true }))!;
-    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: t.id, label: t.name }, after: { fileId: sample.id, version: v.version, from: b.from, to: b.to, format: sample.format, masking: "masked", runId: null, sample: true } });
+    const sample = await insertFile(tx, { spaceId, reportId: null, templateId: t.id, versionId: v.id, configId: t.configId, spec, from: b.from, to: b.to, askedBy: ctx.user.id });
+    await recordActivity(tx, ctx, { action: "report.make", target: { type: "report", id: t.id, label: t.name }, after: { fileId: sample.id, version: v.version, from: b.from, to: b.to, format: sample.format, masking: "masked", sample: true } });
     return { sampleId: sample.id };
   });
 }
 
-export type Preview = { columns: { id: string; header: string }[]; lines: { kind: Line["kind"]; cells: string[]; marks: Line["marks"] }[]; sheet: Sheet; text: string[] | null; problems: Problem[]; rows: number };
+export type Preview = { columns: { id: string; header: string }[]; lines: { kind: Line["kind"]; cells: string[]; marks: Line["marks"] }[]; sheet: Sheet; text: string[] | null; problems: Problem[]; /** What the lookups did on these rows, to know, not to fix (DEC-072 stage 4). */ notes: string[]; rows: number };
 
 /**
  * POST …/versions/:vid/preview (the stored design) and …/preview-draft (a draft's unsaved `spec`, its maker's view) on the first PREVIEW_ROWS rows
@@ -288,14 +284,25 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
     const { t, v } = await versionOf(tx, spaceId, templateId, versionId);
     if (b.spec && v.status !== "draft") throw new ApiError("invalid_state", "Only a draft previews unsaved changes.");
     const spec = b.spec ?? parseStoredSpec(v.spec);
+    if (b.spec) await checkLookups(tx, spaceId, spec);
     const rows: RowIn[] = [];
     const problems = new Map<string, Problem>();
     let customer = new Set<string>();
-    for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_ROWS, true)) {
-      rows.push(...p.rows);
-      customer = p.customer;
-      for (const x of p.problems) problems.set(x.columnId, x);
-      if (rows.length >= PREVIEW_ROWS) break;
+    // the lookups run for the previewed rows, each within a few seconds (the request holds a transaction); one that
+    // fails is 400 with its sentence, as the file would fail
+    const lookups = await lookupsOf(tx, spaceId, spec, { timeoutSeconds: REPORT_LOOKUP_PREVIEW_SECONDS, connectSeconds: PREVIEW_CONNECT_SECONDS });
+    try {
+      for await (const p of renderedPages(tx, spaceId, t.configId, spec, b.date, b.date, PREVIEW_ROWS, true, lookups)) {
+        rows.push(...p.rows);
+        customer = p.customer;
+        for (const x of p.problems) problems.set(x.columnId, x);
+        if (rows.length >= PREVIEW_ROWS) break;
+      }
+    } catch (e) {
+      if (!(e instanceof ConnectorError)) throw e;
+      throw new ApiError("bad_request", e.kind === "timeout" ? `${e.message.split(":")[0]}: it didn't answer within the preview's ${REPORT_LOOKUP_PREVIEW_SECONDS} s. A file waits the lookup's own timeout: use Test file.` : withServerText(e));
+    } finally {
+      await lookups?.close();
     }
     // a column on a field this recon's data doesn't have (an attribute its source dropped) is empty: say so on it
     const known = catalogRefs(await fieldCatalog(tx, spaceId, t.configId, spec.dataset));
@@ -306,6 +313,11 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
       if (refs.some(lost) && !problems.has(c.id)) problems.set(c.id, { columnId: c.id, message: `${c.header || "A column"}: Field not in the data.` });
     }
     // not a column's: said once each, without a column (the designer shows them above the table)
+    const notes = (lookups?.notes() ?? []).flatMap((n) => [
+      ...(n.sent > 0 && n.matched === 0 ? [`Lookup ${n.name} matched none of the ${n.sent} ${n.sent === 1 ? "key" : "keys"} of these rows: its columns are empty.`] : []),
+      ...(n.several > 0 ? [`Lookup ${n.name}: ${n.several === 1 ? "1 key has" : `${n.several} keys have`} more than one answer row; the first is used. Answer one row per key (MAX(…) with GROUP BY k._k) to choose which.`] : []),
+      ...(n.badKeys > 0 ? [`Lookup ${n.name}: ${n.badKeys === 1 ? "1 row has" : `${n.badKeys} rows have`} a key value that isn't of the key's type; ${n.badKeys === 1 ? "its" : "their"} columns are empty.`] : []),
+    ]);
     const other: Problem[] = [
       ...spec.rows.filters.filter((f) => lost(f.ref)).map((f) => ({ columnId: "", message: `A filter reads a field not in the data: ${f.ref}.` })),
       ...spec.groups.filter(lost).map((g) => ({ columnId: "", message: `Group by reads a field not in the data: ${g}.` })),
@@ -317,13 +329,13 @@ export function previewReport(ctx: Ctx, templateId: string, versionId: string, b
     const lines = linesOf(spec, rows.slice(0, PREVIEW_ROWS), mask, hiddenColumns(masked, customer));
     return {
       columns: spec.columns.map((c) => ({ id: c.id, header: c.header })), lines: lines.map((l) => ({ kind: l.kind, cells: l.cells, marks: l.marks })), sheet,
-      text: spec.output.format === "txt" ? txtLines(lines, sheet) : null, problems: [...problems.values(), ...other], rows: Math.min(rows.length, PREVIEW_ROWS),
+      text: spec.output.format === "txt" ? txtLines(lines, sheet) : null, problems: [...problems.values(), ...other], notes, rows: Math.min(rows.length, PREVIEW_ROWS),
     };
   });
 }
 
-/** The janitor's part: files past retention removed (row kept, `removed`), samples after 24 h, `.part` leftovers after 1 h. */
-export async function purgeReports(on: Tx, now = Date.now()): Promise<{ report_files: number }> {
+/** The janitor's part: files past retention removed (row kept, `removed`), samples after 24 h, `.part` leftovers and files without a row after 1 h. */
+export async function purgeReportFiles(on: Tx, now = Date.now()): Promise<{ report_files: number }> {
   const roots = config().INBOX_ROOTS;
   const days = config().REPORT_RETENTION_DAYS;
   let n = 0;
@@ -332,10 +344,6 @@ export async function purgeReports(on: Tx, now = Date.now()): Promise<{ report_f
     const scope = { spaceIds: [s.id], userId: null };
     const old = await withSpace(scope, (tx) => tx.select().from(reportFiles).where(and(eq(reportFiles.spaceId, s.id), inArray(reportFiles.status, ["ready", "failed"]), sql`(
       (${reportFiles.sample} and ${reportFiles.createdAt} < ${new Date(now - DAY)}) or (not ${reportFiles.sample} and ${reportFiles.createdAt} < ${new Date(now - days * DAY)}))`)).limit(1000), on);
-    // the report files of the last day's real runs that lack them (the run's hook failed): queued now, once
-    const runs = await withSpace(scope, (tx) => tx.select({ id: reconRuns.id, configId: reconRuns.configId, from: reconRuns.dateFrom, to: reconRuns.dateTo }).from(reconRuns)
-      .where(and(eq(reconRuns.spaceId, s.id), eq(reconRuns.status, "succeeded"), sql`${reconRuns.mode} <> 'simulation'`, sql`${reconRuns.finishedAt} > ${new Date(now - DAY)}`)), on);
-    for (const r of runs) await queueAfterRun(on, s.id, r.configId, r.id, r.from, r.to);
     // a file whose worker died on every attempt (its row unmoved past STALE_MS) is failed, so it can be made again
     await withSpace(scope, (tx) => tx.update(reportFiles).set({ status: "failed", error: FAILED, updatedAt: new Date(now) })
       .where(and(eq(reportFiles.spaceId, s.id), inArray(reportFiles.status, ["queued", "making"]), sql`${reportFiles.updatedAt} < ${new Date(now - 4 * 3600_000)}`)), on);
@@ -349,8 +357,17 @@ export async function purgeReports(on: Tx, now = Date.now()): Promise<{ report_f
     for (const sub of [false, true]) {
       const dir = spaceRoot(roots, s.code) ? await reportsDirOf(roots, s.code, sub) : null;
       if (!dir) continue;
-      for (const e of await readdir(dir, { withFileTypes: true }).catch(() => [])) {
-        if (!e.isFile() || !e.name.endsWith(".part")) continue;
+      const entries = (await readdir(dir, { withFileTypes: true }).catch(() => [])).filter((e) => e.isFile());
+      // a file without a row (its design or report was deleted, or every report was cleared): nobody can reach it
+      const ids = entries.filter((e) => !e.name.endsWith(".part")).map((e) => e.name.replace(/\.[a-z]+$/, "")).filter((id) => UUID.test(id));
+      const known = new Set<string>();
+      for (let i = 0; i < ids.length; i += 500) {
+        const part = ids.slice(i, i + 500);
+        for (const r of await withSpace(scope, (tx) => tx.select({ id: reportFiles.id }).from(reportFiles).where(and(eq(reportFiles.spaceId, s.id), inArray(reportFiles.id, part))), on)) known.add(r.id);
+      }
+      for (const e of entries) {
+        const part = e.name.endsWith(".part");
+        if (!part && (known.has(e.name.replace(/\.[a-z]+$/, "")) || !UUID.test(e.name.replace(/\.[a-z]+$/, "")))) continue;
         const st = await stat(path.join(dir, e.name)).catch(() => null);
         if (st && st.mtimeMs < now - 3600_000) { await rm(path.join(dir, e.name), { force: true }); n++; }
       }
@@ -364,19 +381,21 @@ export async function fileDtos(tx: InTx, spaceId: string, rows: FileRow[]): Prom
   if (!rows.length) return [];
   const tIds = [...new Set(rows.map((r) => r.templateId))], cIds = [...new Set(rows.map((r) => r.configId))], vIds = [...new Set(rows.map((r) => r.versionId))];
   const uIds = [...new Set(rows.flatMap((r) => (r.askedBy ? [r.askedBy] : [])))];
-  const [ts, cs, vs, us] = await Promise.all([
+  const rIds = [...new Set(rows.flatMap((r) => (r.reportId ? [r.reportId] : [])))];
+  const [ts, cs, vs, us, rs] = await Promise.all([
     tx.select({ id: reportTemplates.id, name: reportTemplates.name }).from(reportTemplates).where(and(eq(reportTemplates.spaceId, spaceId), inArray(reportTemplates.id, tIds))),
     tx.select({ id: reconConfigs.id, name: reconConfigs.name }).from(reconConfigs).where(and(eq(reconConfigs.spaceId, spaceId), inArray(reconConfigs.id, cIds))),
     tx.select({ id: reportVersions.id, version: reportVersions.version }).from(reportVersions).where(and(eq(reportVersions.spaceId, spaceId), inArray(reportVersions.id, vIds))),
     uIds.length ? tx.select({ id: users.id, name: users.name }).from(users).where(inArray(users.id, uIds)) : Promise.resolve([]),
+    rIds.length ? tx.select({ id: reports.id, name: reports.name }).from(reports).where(and(eq(reports.spaceId, spaceId), inArray(reports.id, rIds))) : Promise.resolve([]),
   ]);
   const by = <T extends { id: string }>(xs: T[]) => new Map(xs.map((x) => [x.id, x]));
-  const [tm, cm, vm, um] = [by(ts), by(cs), by(vs), by(us)];
+  const [tm, cm, vm, um, rm_] = [by(ts), by(cs), by(vs), by(us), by(rs)];
   return rows.map((r) => ({
-    id: r.id, templateId: r.templateId, template: tm.get(r.templateId)?.name ?? "", version: vm.get(r.versionId)?.version ?? 0, configId: r.configId, recon: cm.get(r.configId)?.name ?? "",
+    id: r.id, reportId: r.reportId ?? "", report: rm_.get(r.reportId ?? "")?.name ?? "", templateId: r.templateId, template: tm.get(r.templateId)?.name ?? "", version: vm.get(r.versionId)?.version ?? 0, configId: r.configId, recon: cm.get(r.configId)?.name ?? "",
     from: r.fromDate, to: r.toDate, format: r.format as ReportFileDto["format"], status: r.status as ReportFileDto["status"], progress: r.progress, final: r.final,
     dates: r.dates as ReportFileDto["dates"], rows: r.rows, size: r.size, masking: r.masking as ReportFileDto["masking"], fileName: r.fileName, fileVersion: r.fileVersion,
-    madeBy: r.runId ? { kind: "run" as const, runId: r.runId } : { kind: "user" as const, userId: r.askedBy!, name: um.get(r.askedBy!)?.name ?? "Unknown user" },
+    madeBy: r.auto ? { kind: "signoff" as const } : { kind: "user" as const, userId: r.askedBy ?? "", name: um.get(r.askedBy ?? "")?.name ?? "Unknown user" },
     error: r.error, madeAt: r.createdAt.toISOString(), readyAt: r.readyAt?.toISOString() ?? null,
   }));
 }
